@@ -175,13 +175,14 @@ cp "$FINAL_PKG" "$STAGE_DIR/dmg_root/Install NamStage ${VERSION}.pkg"
 if [ -f "$REPO_ROOT/docs/NamStage User Guide.pdf" ]; then
   cp "$REPO_ROOT/docs/NamStage User Guide.pdf" "$STAGE_DIR/dmg_root/NamStage User Guide.pdf"
 fi
-cp "$REPO_ROOT/installer/macos/Uninstall NamStage.command" "$STAGE_DIR/dmg_root/Uninstall NamStage.command"
-chmod +x "$STAGE_DIR/dmg_root/Uninstall NamStage.command"
 render_template "$REPO_ROOT/installer/macos/README.txt.in" "$STAGE_DIR/dmg_root/README.txt"
-cp "$REPO_ROOT/LICENSE" "$STAGE_DIR/dmg_root/LICENSE"
-cp "$REPO_ROOT/EULA.txt" "$STAGE_DIR/dmg_root/EULA.txt"
-cp "$REPO_ROOT/THIRD_PARTY_NOTICES.md" "$STAGE_DIR/dmg_root/THIRD_PARTY_NOTICES.md"
-cp "$REPO_ROOT/assets/ASSETS_LICENSES.md" "$STAGE_DIR/dmg_root/ASSETS_LICENSES.md"
+mkdir -p "$STAGE_DIR/dmg_root/Extras"
+cp "$REPO_ROOT/installer/macos/Uninstall NamStage.command" "$STAGE_DIR/dmg_root/Extras/Uninstall NamStage.command"
+chmod +x "$STAGE_DIR/dmg_root/Extras/Uninstall NamStage.command"
+cp "$REPO_ROOT/LICENSE" "$STAGE_DIR/dmg_root/Extras/LICENSE"
+cp "$REPO_ROOT/EULA.txt" "$STAGE_DIR/dmg_root/Extras/EULA.txt"
+cp "$REPO_ROOT/THIRD_PARTY_NOTICES.md" "$STAGE_DIR/dmg_root/Extras/THIRD_PARTY_NOTICES.md"
+cp "$REPO_ROOT/assets/ASSETS_LICENSES.md" "$STAGE_DIR/dmg_root/Extras/ASSETS_LICENSES.md"
 
 trash_if_exists "$FINAL_DMG"
 hdiutil create \

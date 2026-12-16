@@ -84,6 +84,8 @@ class DspChain {
     in_peak_r_.store(0.0f, std::memory_order_relaxed);
     out_peak_l_.store(0.0f, std::memory_order_relaxed);
     out_peak_r_.store(0.0f, std::memory_order_relaxed);
+    feedback_hot_samples_ = 0u;
+    feedback_ceil_samples_ = 0u;
   }
 
   void set_host_bpm(double bpm) noexcept {
@@ -98,8 +100,16 @@ class DspChain {
   bool output_mono_check() const noexcept { return output_mono_check_; }
   void set_output_dim_12db(bool dim) noexcept { output_dim_12db_ = dim; }
   bool output_dim_12db() const noexcept { return output_dim_12db_; }
-  void set_output_mute(bool muted) noexcept { output_mute_ = muted; }
-  bool output_mute() const noexcept { return output_mute_; }
+  void set_output_mute(bool muted) noexcept {
+    output_mute_.store(muted, std::memory_order_release);
+    if (!muted) {
+      feedback_muted_.store(false, std::memory_order_release);
+      feedback_cooldown_samples_.store(
+          static_cast<uint32_t>(std::max(1.0, sample_rate_ * 1.5)), std::memory_order_release);
+    }
+  }
+  bool output_mute() const noexcept { return output_mute_.load(std::memory_order_acquire); }
+  bool feedback_muted() const noexcept { return feedback_muted_.load(std::memory_order_acquire); }
 
   void publish_chain_plan(const ModularChainSnapshot& plan) { chain_.publish_plan(plan); }
   void pull_published_plan_no_xfade() noexcept { chain_.pull_published_plan_no_xfade(); }
@@ -558,8 +568,9 @@ class DspChain {
     const double target_byp = bypassed_ ? 1.0 : 0.0;
     const double target_in_gain = db_to_linear(in_gain_db_);
     const double target_out_gain = db_to_linear(out_gain_db_ + (output_dim_12db_ ? -12.0 : 0.0));
+    const bool is_out_muted = output_mute_.load(std::memory_order_acquire);
     const double target_tuner_gain =
-        ((tuner_.is_enabled() && tuner_.is_muted()) || output_mute_) ? 0.0 : 1.0;
+        ((tuner_.is_enabled() && tuner_.is_muted()) || is_out_muted) ? 0.0 : 1.0;
 
     double in_pk_l = static_cast<double>(in_peak_l_.load(std::memory_order_relaxed));
     double in_pk_r = static_cast<double>(in_peak_r_.load(std::memory_order_relaxed));
@@ -742,6 +753,51 @@ class DspChain {
     out_peak_l_.store(static_cast<float>(pk_l), std::memory_order_relaxed);
     out_peak_r_.store(static_cast<float>(pk_r), std::memory_order_relaxed);
 
+    // Acoustic feedback & runaway oscillation guard: auto-mutes output and raises alert banner
+    if (!bypassed_ && !is_out_muted && !(tuner_.is_enabled() && tuner_.is_muted())) {
+      uint32_t cd = feedback_cooldown_samples_.load(std::memory_order_acquire);
+      if (cd > 0u) {
+        cd = (nframes >= cd) ? 0u : (cd - nframes);
+        feedback_cooldown_samples_.store(cd, std::memory_order_release);
+        feedback_hot_samples_ = 0u;
+        feedback_ceil_samples_ = 0u;
+      } else {
+        float blk_in_pk = 0.0f;
+        float blk_out_pk = 0.0f;
+        for (uint32_t i = 0; i < nframes; ++i) {
+          const float il = std::abs(in_l[i]);
+          const float ir = in_r ? std::abs(in_r[i]) : il;
+          const float ol = std::abs(out_l[i]);
+          const float or_v = out_r ? std::abs(out_r[i]) : ol;
+          if (il > blk_in_pk) blk_in_pk = il;
+          if (ir > blk_in_pk) blk_in_pk = ir;
+          if (ol > blk_out_pk) blk_out_pk = ol;
+          if (or_v > blk_out_pk) blk_out_pk = or_v;
+        }
+        if (blk_in_pk >= 0.45f && blk_out_pk >= 0.90f) {
+          feedback_hot_samples_ += nframes;
+        } else {
+          feedback_hot_samples_ = 0u;
+        }
+        if (blk_out_pk >= 0.99f) {
+          feedback_ceil_samples_ += nframes;
+        } else {
+          feedback_ceil_samples_ = 0u;
+        }
+        const uint32_t hot_thresh = static_cast<uint32_t>(std::max(1.0, sample_rate_ * 0.20));
+        const uint32_t ceil_thresh = static_cast<uint32_t>(std::max(1.0, sample_rate_ * 0.32));
+        if (feedback_hot_samples_ >= hot_thresh || feedback_ceil_samples_ >= ceil_thresh) {
+          output_mute_.store(true, std::memory_order_release);
+          feedback_muted_.store(true, std::memory_order_release);
+          feedback_hot_samples_ = 0u;
+          feedback_ceil_samples_ = 0u;
+        }
+      }
+    } else {
+      feedback_hot_samples_ = 0u;
+      feedback_ceil_samples_ = 0u;
+    }
+
     // Smart Input Coach detector (pre/post Input Gain & NAM input trim headroom)
     const bool suppressed_or_tuner_mute =
         coach_suppressed_.load(std::memory_order_acquire) || tuner_.is_muted();
@@ -846,7 +902,11 @@ class DspChain {
   bool input_mode_stereo_ = false;
   bool output_mono_check_ = false;
   bool output_dim_12db_ = false;
-  bool output_mute_ = false;
+  std::atomic<bool> output_mute_{false};
+  std::atomic<bool> feedback_muted_{false};
+  std::atomic<uint32_t> feedback_cooldown_samples_{0u};
+  uint32_t feedback_hot_samples_ = 0u;
+  uint32_t feedback_ceil_samples_ = 0u;
   bool dual_enabled_ = false;
   int dual_split_mode_ = 0;
   bool mix_fader_link_ = false;

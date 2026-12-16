@@ -6997,6 +6997,25 @@ void UiRenderer::build_layout() {
     }
   }
 
+  // v1.0.2 Acoustic Feedback Auto-Mute Alert Banner (top of editor canvas)
+  layout_.feedback_banner_rect = {};
+  layout_.feedback_unmute_btn = {};
+  layout_.feedback_settings_btn = {};
+  if (snap_.feedback_muted) {
+    const float bw = std::min(560.0f, std::max(340.0f, layout_.editor_canvas.w - 32.0f));
+    const float bh = 40.0f;
+    const float bx = layout_.editor_canvas.x + (layout_.editor_canvas.w - bw) * 0.5f;
+    const float by = layout_.editor_canvas.y + 40.0f;
+    layout_.feedback_banner_rect = {bx, by, bw, bh};
+    const float unmute_w = 76.0f;
+    layout_.feedback_unmute_btn = {bx + bw - unmute_w - 8.0f, by + 7.0f, unmute_w, 26.0f};
+    if (snap_.is_standalone) {
+      const float set_w = 104.0f;
+      layout_.feedback_settings_btn = {
+          layout_.feedback_unmute_btn.x - set_w - 6.0f, by + 7.0f, set_w, 26.0f};
+    }
+  }
+
   // v1.3 MIDI Learn listening banner (bottom tooltip strip)
   layout_.midi_learn_banner_rect = {};
   layout_.midi_learn_cancel_btn = {};
@@ -14999,6 +15018,43 @@ void UiRenderer::draw_editor_canvas(BLContext& ctx, float scale) {
   }
   if (snap_.midi_learn_active) {
     draw_midi_learn_banner(ctx);
+  }
+  if (snap_.feedback_muted && !layout_.feedback_banner_rect.empty()) {
+    const UiRect& fb = layout_.feedback_banner_rect;
+    ctx.fill_round_rect(BLRoundRect(fb.x, fb.y, fb.w, fb.h, 8.0f), rgba(0xF02B1418u));
+    ctx.set_stroke_width(1.2);
+    ctx.stroke_round_rect(BLRoundRect(fb.x + 0.5f, fb.y + 0.5f, fb.w - 1.0f, fb.h - 1.0f, 8.0f),
+                          rgba(0xE0EF4444u));
+    // Red warning indicator dot
+    ctx.fill_circle(BLCircle(fb.x + 16.0f, fb.y + fb.h * 0.5f, 4.5f), rgba(0xFFEF4444u));
+    const float text_max_w =
+        std::max(100.0f, (layout_.feedback_settings_btn.empty() ? layout_.feedback_unmute_btn.x
+                                                                : layout_.feedback_settings_btn.x) -
+                             (fb.x + 30.0f) - 10.0f);
+    draw_text_line(ctx, fb.x + 28.0f, fb.y + 14.0f, "Feedback detected: Output muted", 12.2f, 700,
+                   0xFFFEE2E2u, -1, text_max_w);
+    draw_text_line(ctx, fb.x + 28.0f, fb.y + 28.0f,
+                   "Check your audio input or speakers before unmuting", 10.6f, 400, 0xFFFCA5A5u,
+                   -1, text_max_w);
+    if (!layout_.feedback_settings_btn.empty()) {
+      const UiRect& sb = layout_.feedback_settings_btn;
+      const bool hov = sb.contains(hover_x_, hover_y_);
+      ctx.fill_round_rect(BLRoundRect(sb.x, sb.y, sb.w, sb.h, 5.0f),
+                          rgba(hov ? 0xFF451E24u : 0xFF36181Du));
+      ctx.set_stroke_width(1.0);
+      ctx.stroke_round_rect(BLRoundRect(sb.x + 0.5f, sb.y + 0.5f, sb.w - 1.0f, sb.h - 1.0f, 5.0f),
+                            rgba(0x99F87171u));
+      draw_text_line(ctx, sb.x + sb.w * 0.5f, sb.y + sb.h * 0.5f, "Audio Settings", 11.2f, 600,
+                     0xFFFECACAu, 0);
+    }
+    if (!layout_.feedback_unmute_btn.empty()) {
+      const UiRect& ub = layout_.feedback_unmute_btn;
+      const bool hov = ub.contains(hover_x_, hover_y_);
+      ctx.fill_round_rect(BLRoundRect(ub.x, ub.y, ub.w, ub.h, 5.0f),
+                          rgba(hov ? 0xFFEF4444u : 0xFFDC2626u));
+      draw_text_line(ctx, ub.x + ub.w * 0.5f, ub.y + ub.h * 0.5f, "Unmute", 11.5f, 700,
+                     0xFFFFFFFFu, 0);
+    }
   }
 }
 
@@ -23340,6 +23396,8 @@ void UiRenderer::update_cursor_hint(float x, float y, uint32_t mods) {
       (!layout_.spotlight_t3k_explore_btn.empty() && layout_.spotlight_t3k_explore_btn.contains(x, y)) ||
       layout_.canvas_brand_btn.contains(x, y) ||
       (!layout_.midi_learn_cancel_btn.empty() && layout_.midi_learn_cancel_btn.contains(x, y)) ||
+      (!layout_.feedback_unmute_btn.empty() && layout_.feedback_unmute_btn.contains(x, y)) ||
+      (!layout_.feedback_settings_btn.empty() && layout_.feedback_settings_btn.contains(x, y)) ||
       (!layout_.preset_t3k_btn.empty() && layout_.preset_t3k_btn.contains(x, y)) ||
       (!layout_.spotlight_folder_btn.empty() && layout_.spotlight_folder_btn.contains(x, y)) ||
       (!layout_.input_coach_close_btn.empty() && layout_.input_coach_close_btn.contains(x, y)) ||
@@ -25040,6 +25098,27 @@ bool UiRenderer::on_pointer_down(float x, float y, uint32_t button, uint32_t mod
       }
       return true;
     }
+  }
+
+  // 4a. Feedback Auto-Mute Alert Banner (top of editor canvas)
+  if (snap_.feedback_muted && !layout_.feedback_banner_rect.empty() &&
+      layout_.feedback_banner_rect.contains(x, y)) {
+    if (button != 1u) return true;
+    if (!layout_.feedback_unmute_btn.empty() && layout_.feedback_unmute_btn.contains(x, y)) {
+      if (bridge_) bridge_->set_output_mute(false);
+      sync_from_bridge();
+      build_layout();
+      return true;
+    }
+    if (!layout_.feedback_settings_btn.empty() && layout_.feedback_settings_btn.contains(x, y)) {
+      if (bridge_) bridge_->refresh_audio_midi_devices();
+      sync_from_bridge();
+      audio_setup_first_launch_mode_ = false;
+      active_overlay_ = OverlayKind::kAudioSettingsModal;
+      build_layout();
+      return true;
+    }
+    return true;
   }
 
   // 4b. Smart Input Coach Callout (anchored over Input bay)

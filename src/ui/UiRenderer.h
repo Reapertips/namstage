@@ -708,6 +708,9 @@ struct UiLayout {
   UiRect input_unity_btn;
   UiRect input_pop_lock_btn;
   UiRect input_coach_rect;
+  UiRect feedback_banner_rect;
+  UiRect feedback_unmute_btn;
+  UiRect feedback_settings_btn;
   UiRect input_coach_close_btn;
   UiRect input_coach_primary_btn;
   UiRect input_coach_secondary_btn;

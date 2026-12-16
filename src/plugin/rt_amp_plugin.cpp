@@ -835,6 +835,7 @@ class RtAmpPlugin final : public ui::UiHostBridge {
     out.output_mono_check = dsp_.output_mono_check();
     out.output_dim_12db = dsp_.output_dim_12db();
     out.output_mute = dsp_.output_mute();
+    out.feedback_muted = dsp_.feedback_muted();
 
     out.metronome_on = dsp_.metronome().is_enabled();
     out.metronome_bpm = dsp_.metronome().bpm();

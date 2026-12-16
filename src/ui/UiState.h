@@ -174,6 +174,7 @@ struct UiSnapshot {
   bool output_mono_check = false;
   bool output_dim_12db = false;
   bool output_mute = false;
+  bool feedback_muted = false;
 
   // v1.4 Audio Engine Telemetry & Internal Metronome
   int active_sample_rate_hz = 48000;
