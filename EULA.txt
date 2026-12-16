@@ -1,0 +1,44 @@
+NAMSTAGE END-USER LICENSE AGREEMENT & DISCLAIMER
+================================================
+
+Copyright (c) 2026 Reapertips (https://namstage.com)
+
+1. Open-Source License
+NamStage is free, open-source software distributed under the MIT License
+(see LICENSE). Embedded third-party libraries, SDKs, neural amp models,
+and cabinet impulse responses are governed by their respective open-source
+and public-domain licenses (see THIRD_PARTY_NOTICES.md and ASSETS_LICENSES.md).
+
+2. Provided "AS IS" (No Warranty)
+NAMSTAGE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE, AND NONINFRINGEMENT.
+
+3. Limitation of Liability & Audio Safety Notice
+IN NO EVENT SHALL REAPERTIPS, THE AUTHORS, OR COPYRIGHT HOLDERS BE LIABLE
+FOR ANY CLAIM, DAMAGES, OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+TORT, OR OTHERWISE, ARISING FROM, OUT OF, OR IN CONNECTION WITH THE SOFTWARE
+OR THE USE OR OTHER DEALINGS IN THE SOFTWARE, INCLUDING BUT NOT LIMITED TO:
+- DAW crashes, freezes, or loss of audio projects, recordings, or presets.
+- Hearing damage or damage to speakers, headphones, amplifiers, or audio
+  hardware caused by sudden volume peaks, feedback loops, high-gain models,
+  or third-party NAM captures, IRs, and external VST3/AU plugins.
+
+Always verify your monitoring levels before loading new presets, neural
+models, or third-party plugins.
+
+4. Third-Party Services (TONE3000)
+Optional sign-in and tone downloads inside the built-in TONE3000 browser
+connect directly to TONE3000 (https://www.tone3000.com) and are subject to
+TONE3000's Terms of Service and individual creator licenses. NamStage does
+not collect personal accounts or telemetry.
+
+5. Trademarks & Non-Affiliation
+All product names, trademarks, and registered trademarks are the property of
+their respective owners. NamStage and Reapertips are not affiliated with,
+endorsed by, or sponsored by any amplifier, pedal, cabinet, or microphone
+manufacturer, Steven Atkinson (Neural Amp Modeler), TONE3000, Steinberg
+Media Technologies GmbH, or Cockos Incorporated (REAPER).
+
+VST is a trademark of Steinberg Media Technologies GmbH, registered in Europe
+and other countries.

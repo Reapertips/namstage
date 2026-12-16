@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <style>
+    :root {
+      color-scheme: light dark;
+      --text: #1d1d1f;
+      --muted: #515154;
+      --card-bg: rgba(0, 0, 0, 0.04);
+      --border: rgba(0, 0, 0, 0.1);
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --text: #f5f5f7;
+        --muted: #a1a1a6;
+        --card-bg: rgba(255, 255, 255, 0.06);
+        --border: rgba(255, 255, 255, 0.12);
+      }
+    }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif;
+      font-size: 12.5px;
+      line-height: 1.5;
+      color: var(--text);
+      margin: 0;
+      padding: 6px 4px;
+    }
+    h1 {
+      font-size: 18px;
+      font-weight: 700;
+      margin: 0 0 6px 0;
+    }
+    h2 {
+      font-size: 13px;
+      font-weight: 600;
+      margin: 12px 0 4px 0;
+    }
+    p, ul {
+      margin: 0 0 8px 0;
+    }
+    ul {
+      padding-left: 18px;
+    }
+    .muted {
+      color: var(--muted);
+      font-size: 11.5px;
+    }
+    .box {
+      background: var(--card-bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 12px;
+      margin: 10px 0;
+    }
+  </style>
+</head>
+<body>
+  <h1>NamStage @VERSION@ License &amp; Disclaimer</h1>
+  <p class="muted">Copyright &copy; 2026 Reapertips &middot; MIT License &middot; namstage.com</p>
+
+  <h2>1. Open-Source License</h2>
+  <p>
+    NamStage is free, open-source software licensed under the MIT License. Included open-source
+    libraries, SDKs, neural amp models, and cabinet impulse responses remain under their respective
+    permissive MIT, ISC, zlib, MPL-2.0, and CC0 1.0 licenses (see <code>THIRD_PARTY_NOTICES.md</code>
+    and <code>ASSETS_LICENSES.md</code>).
+  </p>
+
+  <div class="box">
+    <h2>2. Provided "AS IS" &amp; Audio Safety</h2>
+    <p>
+      NamStage is provided "AS IS", without warranty of any kind, express or implied. In no event
+      shall Reapertips or the authors be liable for any claim, damages, or liability, including:
+    </p>
+    <ul>
+      <li>DAW crashes, freezes, or loss of audio projects, recordings, or presets.</li>
+      <li>Hearing damage or damage to speakers, headphones, amplifiers, or audio hardware from
+          volume peaks, feedback loops, third-party NAM captures, IRs, or hosted VST3/AU plugins.</li>
+    </ul>
+    <p class="muted">Always check your output monitoring level before loading unfamiliar captures or plugins.</p>
+  </div>
+
+  <h2>3. Third-Party Services &amp; Non-Affiliation</h2>
+  <p>
+    Optional sign-in and tone downloads inside the built-in tone browser are powered by TONE3000
+    (tone3000.com) and subject to TONE3000's Terms of Service and creator licenses.
+  </p>
+  <p class="muted">
+    All product names and trademarks belong to their respective owners. NamStage and Reapertips are
+    not affiliated with, endorsed by, or sponsored by any hardware manufacturer, Steven Atkinson
+    (Neural Amp Modeler), TONE3000, Steinberg Media Technologies GmbH, or Cockos Incorporated (REAPER).
+    VST is a trademark of Steinberg Media Technologies GmbH, registered in Europe and other countries.
+  </p>
+</body>
+</html>

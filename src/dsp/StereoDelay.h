@@ -1,0 +1,633 @@
+#pragma once
+
+#include "dsp/Biquad.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <vector>
+
+namespace rt_amp::dsp {
+
+// Zero-allocation stereo / ping-pong delay with 12 host BPM tempo sync divisions
+// (Free, 1/16T, 1/16, 1/8T, 1/16D, 1/8, 1/4T, 1/8D, 1/4, 1/2T, 1/4D, 1/2, 1/2D) and voiced
+// character modes (Digital, Tape with wow+flutter+head bump+saturation, Analog BBD, Stereo Lead, Reverse, Ducking).
+class StereoDelay {
+ public:
+  void prepare(double sample_rate) {
+    sample_rate_ = std::max(8000.0, sample_rate);
+
+    const size_t min_samples = static_cast<size_t>(std::ceil(4.5 * sample_rate_)) + 64u;
+    size_t cap = 4096u;
+    while (cap < min_samples) {
+      cap <<= 1u;
+    }
+    buf_l_.assign(cap, 0.0);
+    buf_r_.assign(cap, 0.0);
+    mask_ = cap - 1u;
+    max_delay_samples_ = static_cast<double>(cap - 8u);
+
+    enable_smoother_.set_tau(0.008, sample_rate_);
+    mix_smoother_.set_tau(0.008, sample_rate_);
+    time_smoother_.set_tau(0.025, sample_rate_);
+    fb_smoother_.set_tau(0.008, sample_rate_);
+    pp_smoother_.set_tau(0.010, sample_rate_);
+    mod_smoother_.set_tau(0.015, sample_rate_);
+    hp_c_smoother_.set_tau(0.010, sample_rate_);
+    lp_c_smoother_.set_tau(0.010, sample_rate_);
+
+    fb_hp_c_ = std::exp(-kTwoPi * std::min(115.0, sample_rate_ * 0.40) / sample_rate_);
+    fb_hp_1mc_ = 1.0 - fb_hp_c_;
+    dc_out_l_.set_cutoff(sample_rate_, 15.0);
+    dc_out_r_.set_cutoff(sample_rate_, 15.0);
+    duck_atk_c_ = 1.0 - std::exp(-1.0 / std::max(1.0, 0.008 * sample_rate_));
+    duck_rel_c_ = 1.0 - std::exp(-1.0 / std::max(1.0, 0.110 * sample_rate_));
+    duck_atk5_c_ = 1.0 - std::exp(-1.0 / std::max(1.0, 0.005 * sample_rate_));
+    duck_rel5_c_ = 1.0 - std::exp(-1.0 / std::max(1.0, 0.160 * sample_rate_));
+
+    update_mode_filters();
+    sleep_hold_ = static_cast<uint32_t>(std::max(64.0, std::floor(3.0 * sample_rate_)));
+
+    snap_targets();
+    reset();
+  }
+
+  void set_enabled(bool enabled) noexcept { enabled_ = enabled; }
+  void set_trails(bool trails) noexcept { trails_ = trails; }
+  void set_mix_pct(double pct) noexcept { mix_pct_ = std::clamp(pct, 0.0, 100.0); }
+  void set_time_ms(double ms) noexcept { time_ms_ = std::clamp(ms, 40.0, 2000.0); }
+  void set_feedback_pct(double pct) noexcept { feedback_pct_ = std::clamp(pct, 0.0, 95.0); }
+  void set_sync(int sync_mode) noexcept { sync_mode_ = std::clamp(sync_mode, 0, 14); }
+  void set_ping_pong(bool pp) noexcept { ping_pong_ = pp; }
+  void set_mod_pct(double pct) noexcept {
+    const double c = std::clamp(pct, 0.0, 100.0);
+    if (c != mod_pct_) {
+      mod_pct_ = c;
+      update_mode_filters();
+    }
+  }
+  void set_low_cut_hz(double hz) noexcept {
+    const double c = std::clamp(hz, 20.0, 1000.0);
+    if (c != low_cut_hz_) {
+      low_cut_hz_ = c;
+      update_mode_filters();
+    }
+  }
+  void set_hi_cut_hz(double hz) noexcept {
+    const double c = std::clamp(hz, 1000.0, 20000.0);
+    if (c != hi_cut_hz_) {
+      hi_cut_hz_ = c;
+      update_mode_filters();
+    }
+  }
+  void set_mode(int mode) noexcept {
+    const int m = std::clamp(mode, 0, 5);
+    if (m != mode_) {
+      mode_ = m;
+      clear_mode_filter_state();
+      update_mode_filters();
+    }
+  }
+  void set_host_bpm(double bpm) noexcept {
+    if (std::isfinite(bpm) && bpm > 10.0) {
+      host_bpm_ = std::clamp(bpm, 20.0, 400.0);
+    }
+  }
+
+  void snap_targets() noexcept {
+    update_mode_filters();
+    enable_smoother_.snap(enabled_ ? 1.0 : 0.0);
+    mix_smoother_.snap(mix_pct_ * 0.01);
+    time_smoother_.snap(compute_target_delay_samples());
+    fb_smoother_.snap(feedback_pct_ * 0.01);
+    pp_smoother_.snap(ping_pong_ ? 1.0 : 0.0);
+    mod_smoother_.snap(target_mod_smp_);
+    hp_c_smoother_.snap(target_hp_c_);
+    lp_c_smoother_.snap(target_lp_c_);
+  }
+
+  void reset() noexcept {
+    clear_tail_state();
+    w_pos_ = 0;
+    lfo_ph_ = 0.0;
+    flt_ph_ = 0.0;
+    drf_ph_ = 0.0;
+    cleared_on_bypass_ = false;
+  }
+
+  void process(const float* in_l,
+               const float* in_r,
+               float* out_l,
+               float* out_r,
+               uint32_t nframes) noexcept {
+    const double target_enable = enabled_ ? 1.0 : 0.0;
+    if (!enabled_ && enable_smoother_.settled(0.0) && (!trails_ || is_sleeping_)) {
+      if (!trails_ && !cleared_on_bypass_) {
+        clear_tail_state();
+        is_sleeping_ = true;
+        cleared_on_bypass_ = true;
+      }
+      if (out_l != in_l) {
+        for (uint32_t i = 0; i < nframes; ++i) {
+          out_l[i] = sanitize_sample(in_l[i]);
+        }
+      }
+      if (out_r != in_r) {
+        for (uint32_t i = 0; i < nframes; ++i) {
+          out_r[i] = sanitize_sample(in_r[i]);
+        }
+      }
+      return;
+    }
+    cleared_on_bypass_ = false;
+
+    const double target_mix = mix_pct_ * 0.01;
+    const double target_delay_smp = compute_target_delay_samples();
+    const double target_fb = feedback_pct_ * 0.01;
+    const double target_pp = ping_pong_ ? 1.0 : 0.0;
+
+    sleep_hold_ = static_cast<uint32_t>(
+        std::max(3.0 * sample_rate_, target_delay_smp * 1.5 + sample_rate_));
+
+    const bool dry_wet_fixed =
+        enable_smoother_.settled(target_enable) && mix_smoother_.settled(target_mix);
+    double fixed_dry_g = 1.0;
+    double fixed_wet_g = 0.0;
+    if (dry_wet_fixed) {
+      compute_mix_gains(target_enable, target_mix, fixed_dry_g, fixed_wet_g);
+      if (trails_ && !enabled_) {
+        double dummy_d = 1.0;
+        compute_mix_gains(1.0, target_mix, dummy_d, fixed_wet_g);
+      }
+    }
+
+    for (uint32_t i = 0; i < nframes; ++i) {
+      const double en = enable_smoother_.next(target_enable);
+      const double mix = mix_smoother_.next(target_mix);
+      const double d_smp = time_smoother_.next(target_delay_smp);
+      const double fb = fb_smoother_.next(target_fb);
+      const double pp = pp_smoother_.next(target_pp);
+      const double cur_mod_smp = mod_smoother_.next(target_mod_smp_);
+      const double cur_hp_c = hp_c_smoother_.next(target_hp_c_);
+      const double cur_hp_1mc = 1.0 - cur_hp_c;
+      const double cur_lp_c = lp_c_smoother_.next(target_lp_c_);
+
+      const double raw_l = static_cast<double>(sanitize_sample(in_l[i]));
+      const double raw_r = static_cast<double>(sanitize_sample(in_r[i]));
+      const bool sending = (en > 1.0e-6);
+
+      if (sending && (std::abs(raw_l) >= kSleepThreshold || std::abs(raw_r) >= kSleepThreshold)) {
+        is_sleeping_ = false;
+        sleep_cnt_ = 0;
+      }
+
+      if (is_sleeping_) {
+        out_l[i] = static_cast<float>(raw_l);
+        out_r[i] = static_cast<float>(raw_r);
+        continue;
+      }
+
+      if (cur_mod_smp > 0.0) {
+        if (lfo_cnt_ == 0u) {
+          lfo_ph_ += lfo_inc16_;
+          if (lfo_ph_ >= kTwoPi) {
+            lfo_ph_ -= kTwoPi;
+          }
+          double t_sin = std::sin(lfo_ph_) * cur_mod_smp;
+          double t_cos = std::cos(lfo_ph_) * cur_mod_smp;
+          if (mode_ == 1) {
+            // Tape wow + flutter + slow motor drift
+            flt_ph_ += flt_inc16_;
+            if (flt_ph_ >= kTwoPi) {
+              flt_ph_ -= kTwoPi;
+            }
+            drf_ph_ += drf_inc16_;
+            if (drf_ph_ >= kTwoPi) {
+              drf_ph_ -= kTwoPi;
+            }
+            t_sin = (std::sin(lfo_ph_) + 0.14 * std::sin(flt_ph_) +
+                     0.24 * std::sin(drf_ph_)) *
+                    cur_mod_smp;
+            t_cos = (std::cos(lfo_ph_) + 0.14 * std::cos(flt_ph_ + 0.7) +
+                     0.24 * std::cos(drf_ph_ + 1.1)) *
+                    cur_mod_smp;
+          }
+          dm_sin_ = (t_sin - m_sin_) * 0.0625;
+          dm_cos_ = (t_cos - m_cos_) * 0.0625;
+        }
+        lfo_cnt_ = (lfo_cnt_ + 1u) & 15u;
+        m_sin_ += dm_sin_;
+        m_cos_ += dm_cos_;
+      } else {
+        lfo_cnt_ = 0;
+        m_sin_ = 0.0;
+        dm_sin_ = 0.0;
+        m_cos_ = 0.0;
+        dm_cos_ = 0.0;
+      }
+
+      const double d_l = std::clamp(d_smp + m_sin_, 8.0, max_delay_samples_);
+      double r_base = d_smp;
+      if (mode_ == 3) {
+        // Stereo Lead preserves wide L/R offset both in stereo and Ping-Pong
+        r_base = (pp < 0.5) ? (d_smp * 1.038) : (d_smp * 0.968);
+      } else if ((mode_ == 1 || mode_ == 2) && pp < 0.5) {
+        // Subtle stereo micro-spread on Tape/Analog when Ping-Pong is off so echoes open around a mono guitar
+        r_base = d_smp + std::min(0.012 * sample_rate_, d_smp * 0.018);
+      }
+      const double d_r = std::clamp(r_base + m_cos_, 8.0, max_delay_samples_);
+
+      double tap_l = 0.0;
+      double tap_r = 0.0;
+      if (mode_ == 4) {
+        // Reverse: two overlapping Hann-windowed reverse readers at -1.0x speed
+        const double rev_len = std::clamp(d_smp, 64.0, max_delay_samples_ * 0.45);
+        rev_ph_ += 1.0 / rev_len;
+        if (rev_ph_ >= 1.0) {
+          rev_ph_ -= 1.0;
+        }
+        const double p0 = rev_ph_;
+        double p1 = rev_ph_ + 0.5;
+        if (p1 >= 1.0) {
+          p1 -= 1.0;
+        }
+        const double w0 = 0.5 - 0.5 * std::cos(kTwoPi * p0);
+        const double w1 = 0.5 - 0.5 * std::cos(kTwoPi * p1);
+        const double d0_l = std::clamp(8.0 + 2.0 * p0 * rev_len + m_sin_, 8.0, max_delay_samples_);
+        const double d1_l = std::clamp(8.0 + 2.0 * p1 * rev_len + m_sin_, 8.0, max_delay_samples_);
+        const double d0_r = std::clamp(8.0 + 2.0 * p0 * rev_len + m_cos_, 8.0, max_delay_samples_);
+        const double d1_r = std::clamp(8.0 + 2.0 * p1 * rev_len + m_cos_, 8.0, max_delay_samples_);
+        tap_l = w0 * read_frac(buf_l_, d0_l) + w1 * read_frac(buf_l_, d1_l);
+        tap_r = w0 * read_frac(buf_r_, d0_r) + w1 * read_frac(buf_r_, d1_r);
+      } else {
+        tap_l = read_frac(buf_l_, d_l);
+        tap_r = read_frac(buf_r_, d_r);
+      }
+
+      // Input-side Low Cut so bass doesn't progressively vanish across repeats
+      in_hp_l_ = in_hp_l_ * cur_hp_c + raw_l * cur_hp_1mc;
+      in_hp_r_ = in_hp_r_ * cur_hp_c + raw_r * cur_hp_1mc;
+      const double lc_in_l = raw_l - in_hp_l_;
+      const double lc_in_r = raw_r - in_hp_r_;
+
+      // Gentle 70 Hz sub/DC guard inside feedback loop
+      fb_hp_l_ = fb_hp_l_ * fb_hp_c_ + tap_l * fb_hp_1mc_;
+      fb_hp_r_ = fb_hp_r_ * fb_hp_c_ + tap_r * fb_hp_1mc_;
+      const double vh_l = tap_l - fb_hp_l_;
+      const double vh_r = tap_r - fb_hp_r_;
+
+      // Mode voicing (filtering + calibrated musical saturation on repeat & feedback)
+      double voiced_l = vh_l;
+      double voiced_r = vh_r;
+      double filt_l = vh_l;
+      double filt_r = vh_r;
+
+      if (mode_ == 1) {
+        // Tape: progressive 1-pole head rolloff + calibrated asymmetric saturation + DC block + feedback darkening
+        lp_l_ += cur_lp_c * (vh_l - lp_l_);
+        const double sat_l = dc_out_l_.process(shape_tape(lp_l_));
+        tape_fb_lp_l_ += tape_fb_lp_c_ * (sat_l - tape_fb_lp_l_);
+        filt_l = tape_fb_lp_l_;
+        voiced_l = tape_bump_l_.process(sat_l, tape_bump_c_) * 1.12;
+
+        lp_r_ += cur_lp_c * (vh_r - lp_r_);
+        const double sat_r = dc_out_r_.process(shape_tape(lp_r_));
+        tape_fb_lp_r_ += tape_fb_lp_c_ * (sat_r - tape_fb_lp_r_);
+        filt_r = tape_fb_lp_r_;
+        voiced_r = tape_bump_r_.process(sat_r, tape_bump_c_) * 1.12;
+      } else if (mode_ == 2) {
+        // Analog BBD: subtle pre-emphasis -> resonant 2-pole BBD LPF + compander rounding -> de-emphasis
+        const double pre_l = bbd_pre_l_.process(vh_l, bbd_pre_c_);
+        const double pre_r = bbd_pre_r_.process(vh_r, bbd_pre_c_);
+        const double bbd_l = bbd_lp_l_.process(pre_l, bbd_lp_c_);
+        const double bbd_r = bbd_lp_r_.process(pre_r, bbd_lp_c_);
+        filt_l = bbd_de_l_.process(shape_bbd(bbd_l), bbd_de_c_);
+        filt_r = bbd_de_r_.process(shape_bbd(bbd_r), bbd_de_c_);
+        voiced_l = filt_l;
+        voiced_r = filt_r;
+      } else {
+        // Digital / Stereo Lead: transparent 1-pole Hi Cut
+        lp_l_ += cur_lp_c * (vh_l - lp_l_);
+        lp_r_ += cur_lp_c * (vh_r - lp_r_);
+        voiced_l = lp_l_;
+        voiced_r = lp_r_;
+        filt_l = soft_limit(voiced_l);
+        filt_r = soft_limit(voiced_r);
+      }
+
+      const double mono_in = 0.5 * (lc_in_l + lc_in_r);
+      const double in_feed_l = (lc_in_l + pp * (mono_in - lc_in_l)) * en;
+      const double in_feed_r = (lc_in_r * (1.0 - pp)) * en;
+
+      // Balanced Ping-Pong cross-bounce without excessive buildup into downstream Reverb
+      const double pp_target = (fb > 1.0e-6) ? std::min(0.95, 0.5 * (fb + std::sqrt(fb))) : 0.0;
+      const double pp_fb = (fb > 1.0e-6) ? (fb + pp * (pp_target - fb)) : 0.0;
+      const double fb_to_l = (1.0 - pp) * filt_l + pp * filt_r;
+      const double fb_to_r = (1.0 - pp) * filt_r + pp * filt_l;
+
+      buf_l_[w_pos_] = in_feed_l + fb_to_l * pp_fb + kAntiDenorm;
+      buf_r_[w_pos_] = in_feed_r + fb_to_r * pp_fb + kAntiDenorm;
+      w_pos_ = (w_pos_ + 1u) & mask_;
+
+      // Dynamic ducking: subtle pick-attack clarity on Tape/Analog (parallel mix), medium on Stereo Lead, deep on Ducking
+      double wet_duck = 1.0;
+      if (mode_ == 3) {
+        const double dry_pk = std::max(std::abs(raw_l), std::abs(raw_r));
+        const double dc = (dry_pk > duck_env_) ? duck_atk_c_ : duck_rel_c_;
+        duck_env_ += dc * (dry_pk - duck_env_);
+        const double excess = std::max(0.0, duck_env_ - 0.032);
+        wet_duck = 1.0 - 0.37 * std::min(1.0, excess / 0.22);
+      } else if ((mode_ == 1 || mode_ == 2) && mix < 0.95) {
+        const double dry_pk = std::max(std::abs(raw_l), std::abs(raw_r));
+        const double dc = (dry_pk > duck_env_) ? duck_atk_c_ : duck_rel_c_;
+        duck_env_ += dc * (dry_pk - duck_env_);
+        const double excess = std::max(0.0, duck_env_ - 0.040);
+        wet_duck = 1.0 - 0.24 * std::min(1.0, excess / 0.24);
+      } else if (mode_ == 5) {
+        // Soft-knee dB-domain sidechain ducking (threshold -38 dB, 10 dB knee, max -18 dB)
+        const double dry_pk = std::max(std::abs(raw_l), std::abs(raw_r));
+        const double dc = (dry_pk > duck_env_) ? duck_atk5_c_ : duck_rel5_c_;
+        duck_env_ += dc * (dry_pk - duck_env_);
+        const double env_db = 20.0 * std::log10(duck_env_ + 1.0e-7);
+        const double over_db = env_db - (-38.0);
+        constexpr double kHalfKnee = 5.0;
+        double duck_db = 0.0;
+        if (over_db > -kHalfKnee) {
+          if (over_db >= kHalfKnee) {
+            duck_db = over_db * 0.72;
+          } else {
+            const double u = over_db + kHalfKnee;
+            duck_db = 0.72 * (u * u) / (4.0 * kHalfKnee);
+          }
+        }
+        wet_duck = db_to_linear(-std::min(18.0, duck_db));
+      } else {
+        duck_env_ = 0.0;
+      }
+
+      double dry_g = fixed_dry_g;
+      double wet_g = fixed_wet_g;
+      if (!dry_wet_fixed) {
+        compute_mix_gains(en, mix, dry_g, wet_g);
+        if (trails_ && !enabled_) {
+          double dummy_d = 1.0;
+          compute_mix_gains(1.0, mix, dummy_d, wet_g);
+        }
+      }
+
+      double wet_out_l = voiced_l * wet_duck;
+      double wet_out_r = voiced_r * wet_duck;
+      if (mix < 0.95 && (pp > 0.5 || mode_ == 1 || mode_ == 2 || mode_ == 3)) {
+        // Gentle Mid/Side center pocket so echoes frame the dry guitar instead of crowding the center
+        const double w_mid = 0.5 * (wet_out_l + wet_out_r) * 0.90;
+        const double w_side = 0.5 * (wet_out_l - wet_out_r) * 1.12;
+        wet_out_l = w_mid + w_side;
+        wet_out_r = w_mid - w_side;
+      }
+      const double y_l = raw_l * dry_g + wet_out_l * wet_g;
+      const double y_r = raw_r * dry_g + wet_out_r * wet_g;
+
+      const bool input_quiet = !sending ||
+          (std::abs(raw_l) < kSleepThreshold && std::abs(raw_r) < kSleepThreshold);
+      if (input_quiet &&
+          std::abs(wet_out_l) < kSleepThreshold && std::abs(wet_out_r) < kSleepThreshold &&
+          std::abs(tap_l) < kSleepThreshold && std::abs(tap_r) < kSleepThreshold) {
+        ++sleep_cnt_;
+        if (sleep_cnt_ >= sleep_hold_) {
+          clear_tail_state();
+          is_sleeping_ = true;
+        }
+      } else {
+        sleep_cnt_ = 0;
+      }
+
+      out_l[i] = static_cast<float>(y_l);
+      out_r[i] = static_cast<float>(y_r);
+    }
+
+    if (!enabled_ && !trails_ && enable_smoother_.settled(0.0) && !cleared_on_bypass_) {
+      clear_tail_state();
+      cleared_on_bypass_ = true;
+    }
+  }
+
+ private:
+  void clear_mode_filter_state() noexcept {
+    lp_l_ = 0.0;
+    lp_r_ = 0.0;
+    tape_fb_lp_l_ = 0.0;
+    tape_fb_lp_r_ = 0.0;
+    bbd_lp_l_.reset();
+    bbd_lp_r_.reset();
+    bbd_pre_l_.reset();
+    bbd_pre_r_.reset();
+    bbd_de_l_.reset();
+    bbd_de_r_.reset();
+    tape_bump_l_.reset();
+    tape_bump_r_.reset();
+    dc_out_l_.reset();
+    dc_out_r_.reset();
+    duck_env_ = 0.0;
+  }
+
+  void clear_tail_state() noexcept {
+    std::fill(buf_l_.begin(), buf_l_.end(), 0.0);
+    std::fill(buf_r_.begin(), buf_r_.end(), 0.0);
+    in_hp_l_ = 0.0;
+    in_hp_r_ = 0.0;
+    fb_hp_l_ = 0.0;
+    fb_hp_r_ = 0.0;
+    clear_mode_filter_state();
+    rev_ph_ = 0.0;
+    lfo_cnt_ = 0;
+    m_sin_ = 0.0;
+    dm_sin_ = 0.0;
+    m_cos_ = 0.0;
+    dm_cos_ = 0.0;
+    sleep_cnt_ = 0;
+    is_sleeping_ = true;
+  }
+
+  static void compute_mix_gains(double en, double mix, double& dry_g, double& wet_g) noexcept {
+    // Preserve full dry signal up to 50% mix (50% = 1:1 dry/wet), then fade dry smoothly to 100% wet.
+    const double eff_dry = (mix <= 0.50) ? 1.0 : std::cos(((mix - 0.50) / 0.50) * kHalfPi);
+    const double u = std::clamp(mix / 0.50, 0.0, 1.0);
+    const double eff_wet = (mix <= 0.50) ? (u * u * (2.05 - 1.05 * u)) : 1.0;
+    dry_g = 1.0 - en + en * eff_dry;
+    wet_g = en * eff_wet;
+  }
+
+  void update_mode_filters() noexcept {
+    double mod_hz = 0.48;
+    double mod_depth_s = 0.0020;
+    switch (mode_) {
+      case 0: mod_hz = 0.48; mod_depth_s = 0.0020; break;  // Digital / Slap Tight
+      case 1: mod_hz = 0.42; mod_depth_s = 0.0042; break;  // Tape (wow + flutter + drift)
+      case 2: mod_hz = 0.58; mod_depth_s = 0.0036; break;  // Analog BBD
+      case 3: mod_hz = 0.38; mod_depth_s = 0.0024; break;  // Stereo Lead
+      case 4: mod_hz = 0.42; mod_depth_s = 0.0018; break;  // Reverse
+      default: mod_hz = 0.38; mod_depth_s = 0.0020; break; // Ducking
+    }
+    const double hp_hz = std::clamp(low_cut_hz_, 20.0, 1000.0);
+    double lp_hz = std::clamp(hi_cut_hz_, 1000.0, 20000.0);
+    if (mode_ == 1) {
+      lp_hz = std::min(lp_hz, 6000.0);
+    } else if (mode_ == 2) {
+      lp_hz = std::min(lp_hz, 3600.0);
+    } else if (mode_ == 4) {
+      lp_hz = std::min(lp_hz, 8500.0);
+    } else if (mode_ == 5) {
+      lp_hz = std::min(lp_hz, 8000.0);
+    }
+    target_hp_c_ = std::exp(-kTwoPi * std::min(hp_hz, sample_rate_ * 0.4) / sample_rate_);
+    target_lp_c_ = 1.0 - std::exp(-kTwoPi * std::min(lp_hz, sample_rate_ * 0.42) / sample_rate_);
+    tape_fb_lp_c_ = 1.0 - std::exp(-kTwoPi * std::min(3200.0, sample_rate_ * 0.42) / sample_rate_);
+    target_mod_smp_ = (mod_pct_ * 0.01) * mod_depth_s * sample_rate_;
+    lfo_inc16_ = 16.0 * kTwoPi * mod_hz / sample_rate_;
+    flt_inc16_ = 16.0 * kTwoPi * 5.30 / sample_rate_;
+    drf_inc16_ = 16.0 * kTwoPi * 0.17 / sample_rate_;
+
+    bbd_lp_c_ = BiquadCoeffs::make_lp2(sample_rate_, lp_hz, 0.78);
+    bbd_pre_c_ = BiquadCoeffs::make_highshelf(sample_rate_, 2200.0, 0.7071, 2.5);
+    bbd_de_c_ = BiquadCoeffs::make_highshelf(sample_rate_, 2200.0, 0.7071, -2.5);
+    tape_bump_c_ = BiquadCoeffs::make_peak(sample_rate_, 230.0, 0.75, 2.5);
+  }
+
+  static double shape_tape(double x) noexcept {
+    // Asymmetric oxide saturation (~2.5% THD at -10 dBFS) with small-signal gain <= 1.0.
+    static constexpr double kBias = 0.18;
+    static constexpr double kTanhBias = 0.178080868117;  // std::tanh(0.18)
+    return ((std::tanh(x * 2.45 + kBias) - kTanhBias) / 2.45) * 1.02;
+  }
+
+  static double shape_bbd(double x) noexcept {
+    // Warm BBD compander soft-clipping (~4% THD at -10 dBFS, unity small-signal slope).
+    return std::tanh(x * 2.6) / 2.6;
+  }
+
+  double compute_target_delay_samples() const noexcept {
+    double eff_ms = time_ms_;
+    if (sync_mode_ > 0) {
+      static constexpr double kMults[15] = {
+          0.0,         0.25,        0.5,         1.0 / 3.0,   0.75,        1.0,  1.5,
+          2.0,         1.0 / 6.0,   0.375,       2.0 / 3.0,   4.0 / 3.0,   3.0,
+          0.125,       0.0625};
+      const double mult = kMults[std::clamp(sync_mode_, 0, 14)];
+      eff_ms = (60000.0 / host_bpm_) * mult;
+    }
+    const double smp = eff_ms * 0.001 * sample_rate_;
+    return std::clamp(smp, 8.0, max_delay_samples_);
+  }
+
+  double read_frac(const std::vector<double>& buf, double delay_smp) const noexcept {
+    const double clamped = std::clamp(delay_smp, 4.0, max_delay_samples_ - 4.0);
+    const double rp = static_cast<double>(w_pos_) - clamped;
+    const double fl = std::floor(rp);
+    const double t = rp - fl;
+    const int64_t base = static_cast<int64_t>(fl);
+    const size_t im1 = static_cast<size_t>(base - 1) & mask_;
+    const size_t i0 = static_cast<size_t>(base) & mask_;
+    const size_t i1 = static_cast<size_t>(base + 1) & mask_;
+    const size_t i2 = static_cast<size_t>(base + 2) & mask_;
+    const double xm1 = buf[im1];
+    const double x0 = buf[i0];
+    const double x1 = buf[i1];
+    const double x2 = buf[i2];
+    const double c1 = 0.5 * (x1 - xm1);
+    const double c2 = xm1 - 2.5 * x0 + 2.0 * x1 - 0.5 * x2;
+    const double c3 = 0.5 * (x2 - xm1) + 1.5 * (x0 - x1);
+    return ((c3 * t + c2) * t + c1) * t + x0;
+  }
+
+  static double soft_limit(double x) noexcept {
+    if (std::abs(x) <= 2.0) {
+      return x;
+    }
+    return 2.5 * std::tanh(x * 0.4);
+  }
+
+  double sample_rate_ = 48000.0;
+  bool enabled_ = false;
+  double mix_pct_ = 25.0;
+  double time_ms_ = 350.0;
+  double feedback_pct_ = 35.0;
+  int sync_mode_ = 0;  // 0=Free, 1..7 legacy, 8=1/16T, 9=1/16D, 10=1/4T, 11=1/2T, 12=1/2D
+  bool ping_pong_ = false;
+  int mode_ = 0;       // 0=Slap Tight (Digital), 1=Vintage Tape, 2=Analog, 3=Stereo Lead
+  double mod_pct_ = 0.0;
+  double low_cut_hz_ = 160.0;
+  double hi_cut_hz_ = 12000.0;
+  double host_bpm_ = 120.0;
+
+  OnePoleSmoother enable_smoother_;
+  OnePoleSmoother mix_smoother_;
+  OnePoleSmoother time_smoother_;
+  OnePoleSmoother fb_smoother_;
+  OnePoleSmoother pp_smoother_;
+  OnePoleSmoother mod_smoother_;
+  OnePoleSmoother hp_c_smoother_;
+  OnePoleSmoother lp_c_smoother_;
+
+  std::vector<double> buf_l_;
+  std::vector<double> buf_r_;
+  size_t mask_ = 0;
+  size_t w_pos_ = 0;
+  double max_delay_samples_ = 48000.0;
+
+  double target_hp_c_ = 0.0;
+  double target_lp_c_ = 1.0;
+  double target_mod_smp_ = 0.0;
+  double fb_hp_c_ = 0.99;
+  double fb_hp_1mc_ = 0.01;
+  double in_hp_l_ = 0.0;
+  double in_hp_r_ = 0.0;
+  double fb_hp_l_ = 0.0;
+  double fb_hp_r_ = 0.0;
+  double lp_l_ = 0.0;
+  double lp_r_ = 0.0;
+  double tape_fb_lp_c_ = 0.35;
+  double tape_fb_lp_l_ = 0.0;
+  double tape_fb_lp_r_ = 0.0;
+
+  BiquadCoeffs bbd_lp_c_{};
+  BiquadCoeffs bbd_pre_c_{};
+  BiquadCoeffs bbd_de_c_{};
+  BiquadCoeffs tape_bump_c_{};
+  BiquadState bbd_lp_l_{};
+  BiquadState bbd_lp_r_{};
+  BiquadState bbd_pre_l_{};
+  BiquadState bbd_pre_r_{};
+  BiquadState bbd_de_l_{};
+  BiquadState bbd_de_r_{};
+  BiquadState tape_bump_l_{};
+  BiquadState tape_bump_r_{};
+  TptHpf1 dc_out_l_{};
+  TptHpf1 dc_out_r_{};
+
+  double duck_atk_c_ = 0.002;
+  double duck_rel_c_ = 0.0001;
+  double duck_atk5_c_ = 0.004;
+  double duck_rel5_c_ = 0.0001;
+  double duck_env_ = 0.0;
+  double rev_ph_ = 0.0;
+
+  double lfo_ph_ = 0.0;
+  double flt_ph_ = 0.0;
+  double drf_ph_ = 0.0;
+  uint32_t lfo_cnt_ = 0;
+  double lfo_inc16_ = 0.0;
+  double flt_inc16_ = 0.0;
+  double drf_inc16_ = 0.0;
+  double m_sin_ = 0.0;
+  double dm_sin_ = 0.0;
+  double m_cos_ = 0.0;
+  double dm_cos_ = 0.0;
+
+  uint32_t sleep_cnt_ = 0;
+  uint32_t sleep_hold_ = 120000;
+  bool is_sleeping_ = false;
+  bool cleared_on_bypass_ = false;
+  bool trails_ = false;
+};
+
+}  // namespace rt_amp::dsp

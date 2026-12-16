@@ -1,0 +1,15 @@
+build/
+out/
+dist/
+tools/
+.DS_Store
+compile_commands.json
+_claude/
+website/
+.agent/
+AGENTS.md
+CLAUDE.md
+STATUS.md
+*.user
+__pycache__/
+*.pyc

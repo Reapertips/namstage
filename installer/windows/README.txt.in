@@ -1,0 +1,32 @@
+NamStage @VERSION@ (Windows x64 Portable)
+=========================================
+64-bit Windows build (Windows 10 / 11).
+Includes: NamStage.exe (Standalone), NamStage.vst3, and NamStage.clap.
+
+MANUAL INSTALL
+--------------
+- Standalone: keep NamStage.exe and namstage_vst3_scanner.exe in the same folder and run NamStage.exe.
+- VST3 plugin: copy the NamStage.vst3 folder to C:\Program Files\Common Files\VST3\
+- CLAP plugin: copy NamStage.clap to C:\Program Files\Common Files\CLAP\
+
+If Microsoft Defender SmartScreen prompts on first launch (unsigned build),
+click "More info" -> "Run anyway".
+
+USER DATA
+---------
+Your presets, NAM captures, IRs, and settings are stored in:
+  %APPDATA%\Reapertips\NamStage
+
+LICENSES & TRADEMARKS
+---------------------
+NamStage is open-source software licensed under the MIT License (see LICENSE and EULA.txt).
+Third-party library and factory asset licenses are included in THIRD_PARTY_NOTICES.md
+and ASSETS_LICENSES.md.
+
+All product names and trademarks are the property of their respective owners.
+NamStage and Reapertips are not affiliated with, endorsed by, or sponsored by any
+hardware manufacturer, Steven Atkinson (Neural Amp Modeler), TONE3000, Steinberg
+Media Technologies GmbH, or Cockos Incorporated (REAPER).
+VST is a trademark of Steinberg Media Technologies GmbH, registered in Europe and other countries.
+
+Website & updates: https://namstage.com

@@ -1,0 +1,170 @@
+name: CI
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: 'Platform to build (local builds are preferred; use CI only as fallback)'
+        required: true
+        default: 'windows'
+        type: choice
+        options:
+          - windows
+          - macos
+          - both
+
+jobs:
+  macos-universal:
+    if: ${{ inputs.target == 'macos' || inputs.target == 'both' }}
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build Universal macOS App + Plugins + Smoke Test
+        env:
+          RT_AMP_BUILD_ROOT: ${{ github.workspace }}/build
+          RT_AMP_ALLOW_NO_T3K_KEY: "1"
+          TIPRIG_TONE3000_CLIENT_ID: ${{ secrets.TIPRIG_TONE3000_CLIENT_ID }}
+        run: bash scripts/build_macos_universal.sh
+
+      - name: Run Dependency Smoke Test
+        run: ${{ github.workspace }}/build/arm64/rt_amp_dep_smoke
+
+      - name: Run Embedded DSP & Asset Unit Tests
+        run: ${{ github.workspace }}/build/arm64/rt_amp_dsp_tests
+
+      - name: Run Looper Unit Tests
+        run: ${{ github.workspace }}/build/arm64/rt_amp_looper_tests
+
+      - name: Run clap-validator
+        run: |
+          mkdir -p tools/cv
+          curl -sfL "https://github.com/free-audio/clap-validator/releases/download/0.4.1/clap-validator-0.4.1-127-g152b982-macos-universal.zip" -o tools/cv.zip
+          unzip -oq tools/cv.zip -d tools/cv
+          INNER_TAR="$(find tools/cv -name '*.tar.gz' -type f | head -n 1)"
+          if [ -n "$INNER_TAR" ]; then
+            tar -xzf "$INNER_TAR" -C tools/cv
+          fi
+          CV_BIN="$(find tools/cv -name clap-validator -type f | head -n 1)"
+          chmod +x "$CV_BIN"
+          # Exclude preset-discovery-(crawl|load) due to upstream clap-validator 0.4.1 same-thread
+          # Mutex self-deadlock, and param-default-values because init loads calibrated factory preset #0.
+          "$CV_BIN" validate -x "^(preset-discovery-(crawl|load)|param-default-values)$" "${{ github.workspace }}/build/universal/NamStage.clap"
+
+      - name: Build macOS Universal Installer (.pkg + .dmg)
+        env:
+          SKIP_UNIVERSAL_BUILD: "1"
+          RT_AMP_BUILD_ROOT: ${{ github.workspace }}/build
+          RT_AMP_OUTPUT_DIR: ${{ github.workspace }}/dist/macos
+        run: bash scripts/build_macos_installer.sh
+
+      - name: Upload macOS Universal Installer Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: namstage-macos-universal
+          path: dist/macos
+          if-no-files-found: error
+
+  windows-x64:
+    if: ${{ inputs.target == 'windows' || inputs.target == 'both' }}
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure CMake (MSVC x64)
+        env:
+          TIPRIG_TONE3000_CLIENT_ID: ${{ secrets.TIPRIG_TONE3000_CLIENT_ID }}
+        run: |
+          cmake -S . -B build -A x64 `
+            -DFETCHCONTENT_BASE_DIR="${{ github.workspace }}/build/_deps"
+
+      - name: Build Release
+        run: cmake --build build --config Release --target rt_amp_clap rt_amp_vst3 tiprig_standalone namstage_vst3_scanner rt_amp_dep_smoke rt_amp_dsp_tests rt_amp_looper_tests
+
+      - name: Run Dependency Smoke Test
+        run: .\build\Release\rt_amp_dep_smoke.exe
+
+      - name: Run Embedded DSP & Asset Unit Tests
+        shell: pwsh
+        run: |
+          .\build\Release\rt_amp_dsp_tests.exe
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host ("rt_amp_dsp_tests.exe exited with code {0} (0x{0:X8})" -f $LASTEXITCODE)
+            exit $LASTEXITCODE
+          }
+          .\build\Release\rt_amp_looper_tests.exe
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host ("rt_amp_looper_tests.exe exited with code {0} (0x{0:X8})" -f $LASTEXITCODE)
+            exit $LASTEXITCODE
+          }
+
+      - name: Run clap-validator
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path tools | Out-Null
+          Invoke-WebRequest -Uri "https://github.com/free-audio/clap-validator/releases/download/0.4.1/clap-validator-0.4.1-127-g152b982-windows.zip" -OutFile tools\cv.zip
+          Expand-Archive -Path tools\cv.zip -DestinationPath tools\cv -Force
+          $cv = Get-ChildItem -Path tools\cv -Filter clap-validator.exe -Recurse | Select-Object -First 1 -ExpandProperty FullName
+          $clap = Get-ChildItem -Path build\artifacts -Filter "NamStage.clap" -Recurse | Select-Object -First 1 -ExpandProperty FullName
+          # Exclude preset-discovery-(crawl|load) due to upstream clap-validator 0.4.1 same-thread
+          # Mutex self-deadlock, and param-default-values because init loads calibrated factory preset #0.
+          & $cv validate -x "^(preset-discovery-(crawl|load)|param-default-values)$" $clap
+
+      - name: Stage Windows Plugin Artifacts
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist\windows | Out-Null
+          $vst3 = Get-ChildItem -Path build\artifacts -Filter "NamStage.vst3" -Recurse | Select-Object -First 1
+          $clap = Get-ChildItem -Path build\artifacts -Filter "NamStage.clap" -Recurse | Select-Object -First 1
+          $exe = Get-ChildItem -Path build\artifacts,build\Release -Filter "NamStage.exe" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+          $scanner = Get-ChildItem -Path build\artifacts,build\Release -Filter "namstage_vst3_scanner.exe" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $vst3) { throw "Missing NamStage.vst3 in build\artifacts" }
+          if (-not $clap) { throw "Missing NamStage.clap in build\artifacts" }
+          if (-not $exe) { throw "Missing NamStage.exe in build\artifacts or build\Release" }
+          if (-not $scanner) { throw "Missing namstage_vst3_scanner.exe in build\artifacts or build\Release" }
+          Copy-Item -Path $vst3.FullName -Destination "dist\windows\NamStage.vst3" -Recurse -Force
+          Copy-Item -Path $clap.FullName -Destination "dist\windows\NamStage.clap" -Recurse -Force
+          Copy-Item -Path $exe.FullName -Destination "dist\windows\NamStage.exe" -Force
+          Copy-Item -Path $scanner.FullName -Destination "dist\windows\namstage_vst3_scanner.exe" -Force
+          Copy-Item -Path "LICENSE" -Destination "dist\windows\LICENSE" -Force
+          Copy-Item -Path "EULA.txt" -Destination "dist\windows\EULA.txt" -Force
+          Copy-Item -Path "THIRD_PARTY_NOTICES.md" -Destination "dist\windows\THIRD_PARTY_NOTICES.md" -Force
+          Copy-Item -Path "assets\ASSETS_LICENSES.md" -Destination "dist\windows\ASSETS_LICENSES.md" -Force
+          Get-ChildItem -Path dist\windows
+
+      - name: Build Windows Installer (Inno Setup)
+        shell: pwsh
+        run: |
+          $iscc = @(
+            "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+            "${env:ProgramFiles}\Inno Setup 6\ISCC.exe"
+          ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $iscc) {
+            $cmd = Get-Command iscc -ErrorAction SilentlyContinue
+            if ($cmd) { $iscc = $cmd.Source }
+          }
+          if (-not $iscc) {
+            choco install innosetup --no-progress -y
+            $iscc = @(
+              "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+              "${env:ProgramFiles}\Inno Setup 6\ISCC.exe"
+            ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+          }
+          if (-not $iscc) { throw "ISCC.exe not found after Inno Setup install" }
+          $cmakeText = Get-Content -Raw "CMakeLists.txt"
+          if ($cmakeText -notmatch 'project\s*\(\s*RT_Amp\s+VERSION\s+([0-9]+\.[0-9]+\.[0-9]+)') {
+            throw "Could not parse project(RT_Amp VERSION ...) from CMakeLists.txt"
+          }
+          $appVersion = $Matches[1]
+          & $iscc "/DAppVersion=$appVersion" "installer\windows\NamStage.iss"
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
+          $installer = "dist\windows\NamStage-Setup-$appVersion-x64.exe"
+          if (-not (Test-Path $installer)) { throw "Missing $installer" }
+          Get-Item $installer
+
+      - name: Upload Windows Plugin Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: namstage-windows-x64
+          path: dist/windows
+          if-no-files-found: error

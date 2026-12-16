@@ -1,0 +1,31 @@
+NamStage @VERSION@ (macOS Universal)
+=======================================
+Universal binary (Apple Silicon + Intel) for macOS 11.0 or later.
+Includes: NamStage Standalone App, NamStage VST3 Plugin, and NamStage CLAP Plugin.
+
+INSTALL
+-------
+1. Double-click "Install NamStage @VERSION@.pkg".
+   - If macOS says the installer cannot be verified (unsigned build):
+     Open System Settings -> Privacy & Security -> scroll down -> click "Open Anyway".
+2. Review the license agreement and click Continue, or click Customize to choose
+   Standalone, VST3, or CLAP.
+3. Open NamStage from Applications, or search for "NamStage" in REAPER / your DAW.
+
+UNINSTALL
+---------
+Run "Uninstall NamStage.command" (your user presets, NAM captures, and IRs are kept).
+
+LICENSES & TRADEMARKS
+---------------------
+NamStage is open-source software licensed under the MIT License (see LICENSE and EULA.txt).
+Third-party library and factory asset licenses are included in THIRD_PARTY_NOTICES.md
+and ASSETS_LICENSES.md.
+
+All product names and trademarks are the property of their respective owners.
+NamStage and Reapertips are not affiliated with, endorsed by, or sponsored by any
+hardware manufacturer, Steven Atkinson (Neural Amp Modeler), TONE3000, Steinberg
+Media Technologies GmbH, or Cockos Incorporated (REAPER).
+VST is a trademark of Steinberg Media Technologies GmbH, registered in Europe and other countries.
+
+Website & updates: https://namstage.com

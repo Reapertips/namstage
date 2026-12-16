@@ -1,0 +1,45 @@
+#include <winver.h>
+
+#ifndef RT_AMP_VERSION_MAJOR
+#define RT_AMP_VERSION_MAJOR 1
+#endif
+#ifndef RT_AMP_VERSION_MINOR
+#define RT_AMP_VERSION_MINOR 0
+#endif
+#ifndef RT_AMP_VERSION_PATCH
+#define RT_AMP_VERSION_PATCH 0
+#endif
+#ifndef RT_AMP_VERSION_STRING
+#define RT_AMP_VERSION_STRING "1.0.0"
+#endif
+
+101 ICON "../../assets/AppIcon.ico"
+
+VS_VERSION_INFO VERSIONINFO
+ FILEVERSION RT_AMP_VERSION_MAJOR,RT_AMP_VERSION_MINOR,RT_AMP_VERSION_PATCH,0
+ PRODUCTVERSION RT_AMP_VERSION_MAJOR,RT_AMP_VERSION_MINOR,RT_AMP_VERSION_PATCH,0
+ FILEFLAGSMASK 0x3fL
+ FILEFLAGS 0x0L
+ FILEOS VOS_NT_WINDOWS32
+ FILETYPE VFT_APP
+ FILESUBTYPE VFT2_UNKNOWN
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904b0"
+        BEGIN
+            VALUE "CompanyName", "Reapertips\0"
+            VALUE "FileDescription", "NamStage Standalone Guitar Rig\0"
+            VALUE "FileVersion", RT_AMP_VERSION_STRING ".0\0"
+            VALUE "InternalName", "NamStage\0"
+            VALUE "LegalCopyright", "Copyright (c) 2026 Reapertips. MIT License.\0"
+            VALUE "OriginalFilename", "NamStage.exe\0"
+            VALUE "ProductName", "NamStage\0"
+            VALUE "ProductVersion", RT_AMP_VERSION_STRING "\0"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END
