@@ -5408,6 +5408,14 @@ class RtAmpPlugin final : public ui::UiHostBridge {
     assets::detail::platform_open_browser("https://namstage.com");
   }
 
+  void request_open_user_guide() override {
+    const std::string pdf = assets::detail::platform_find_user_guide_pdf();
+    if (!pdf.empty() && assets::detail::platform_open_file(pdf)) {
+      return;
+    }
+    assets::detail::platform_open_browser("https://github.com/Reapertips/namstage/releases/latest");
+  }
+
   bool request_copy_system_info() override {
     ui::UiSnapshot s{};
     read_snapshot(s);
@@ -6095,6 +6103,17 @@ class RtAmpPlugin final : public ui::UiHostBridge {
       t3k_gear_ = clamped_gear;
       t3k_fav_only_ = fav_only;
       t3k_query_ = query;
+      t3k_page_ = 1;
+      t3k_browse_error_.clear();
+    }
+    start_t3k_fetch(false);
+  }
+
+  void t3k_set_tags(const std::string& tags_csv) override {
+    {
+      std::lock_guard<std::mutex> lk(t3k_browser_mutex_);
+      if (t3k_tags_ == tags_csv) return;
+      t3k_tags_ = tags_csv;
       t3k_page_ = 1;
       t3k_browse_error_.clear();
     }
@@ -11519,6 +11538,7 @@ class RtAmpPlugin final : public ui::UiHostBridge {
     uint8_t src = 0, gear = 0;
     bool fav_only = false;
     std::string query;
+    std::string tags;
     int page = 1;
     assets::Tone3000AuthSession sess{};
     {
@@ -11527,6 +11547,7 @@ class RtAmpPlugin final : public ui::UiHostBridge {
       gear = t3k_gear_;
       fav_only = t3k_fav_only_;
       query = t3k_query_;
+      tags = t3k_tags_;
       page = t3k_page_;
       sess = t3k_session_;
     }
@@ -11631,12 +11652,12 @@ class RtAmpPlugin final : public ui::UiHostBridge {
     };
 
     const auto make_cache_key = [](uint8_t s_val, uint8_t g_val, bool f_val,
-                                   const std::string& q_val) -> std::string {
+                                   const std::string& q_val, const std::string& t_val) -> std::string {
       return std::to_string(s_val) + "|" + std::to_string(g_val) + "|" +
-             (f_val ? "1" : "0") + "|" + q_val;
+             (f_val ? "1" : "0") + "|" + q_val + "|" + t_val;
     };
 
-    const std::string cache_key = make_cache_key(src, gear, fav_only, query);
+    const std::string cache_key = make_cache_key(src, gear, fav_only, query, tags);
     bool cache_primed = false;
     if (!load_more && src != 8u) {
       std::lock_guard<std::mutex> lk(t3k_browser_mutex_);
@@ -11649,7 +11670,7 @@ class RtAmpPlugin final : public ui::UiHostBridge {
         ++t3k_items_rev_;
         cache_primed = true;
       } else if (gear != 0u) {
-        const auto it_all = t3k_browse_cache_.find(make_cache_key(src, 0u, fav_only, query));
+        const auto it_all = t3k_browse_cache_.find(make_cache_key(src, 0u, fav_only, query, tags));
         if (it_all != t3k_browse_cache_.end() && !it_all->second.items.empty()) {
           std::vector<assets::Tone3000ToneItem> filtered;
           for (const auto& candidate : it_all->second.items) {
@@ -11674,7 +11695,7 @@ class RtAmpPlugin final : public ui::UiHostBridge {
     }
     request_ui_redraw();
 
-    spawn_t3k_worker(1, [this, gen, src, gear, fav_only, query, page, load_more, cache_key](
+    spawn_t3k_worker(1, [this, gen, src, gear, fav_only, query, tags, page, load_more, cache_key](
                             const std::shared_ptr<std::atomic<bool>>& cancel) {
       assets::Tone3000AuthSession s{};
       {
@@ -11697,7 +11718,7 @@ class RtAmpPlugin final : public ui::UiHostBridge {
 
       const auto gf = static_cast<assets::Tone3000GearFilter>(gear);
       auto pg = assets::Tone3000Client::fetch_tones(
-          ep, s.access_token, api_src, gf, query, page, 20, cancel.get());
+          ep, s.access_token, api_src, gf, query, page, 20, cancel.get(), tags);
       if ((pg.status_code == 401 || pg.status_code == 403) && !s.refresh_token.empty() &&
           !cancel->load(std::memory_order_acquire)) {
         if (assets::Tone3000Client::refresh_access_token(
@@ -11708,7 +11729,7 @@ class RtAmpPlugin final : public ui::UiHostBridge {
             t3k_session_ = s;
           }
           pg = assets::Tone3000Client::fetch_tones(
-              ep, s.access_token, api_src, gf, query, page, 20, cancel.get());
+              ep, s.access_token, api_src, gf, query, page, 20, cancel.get(), tags);
         }
       }
 
@@ -11831,6 +11852,7 @@ class RtAmpPlugin final : public ui::UiHostBridge {
   uint8_t t3k_gear_ = 0;
   bool t3k_fav_only_ = false;
   std::string t3k_query_;
+  std::string t3k_tags_;
   int t3k_page_ = 1;
   bool t3k_loading_ = false;
   bool t3k_loading_more_ = false;

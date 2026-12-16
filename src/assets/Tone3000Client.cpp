@@ -1859,7 +1859,8 @@ Tone3000BrowsePage Tone3000Client::fetch_tones(const Tone3000Endpoints& endpoint
                                                const std::string& query,
                                                int page,
                                                int page_size,
-                                               const std::atomic<bool>* cancel_flag) {
+                                               const std::atomic<bool>* cancel_flag,
+                                               const std::string& tags_csv) {
   Tone3000BrowsePage out{};
   out.page = std::max(1, page);
   out.page_size = std::clamp(page_size, 1, 100);
@@ -1871,9 +1872,10 @@ Tone3000BrowsePage Tone3000Client::fetch_tones(const Tone3000Endpoints& endpoint
   const std::string api_base = strip_trailing_slash(
       endpoints.api_base_url.empty() ? default_endpoints().api_base_url : endpoints.api_base_url);
   const std::string gear_param = gear_filter_api_param(gear);
+  const bool has_search_filter = !query.empty() || !tags_csv.empty();
   const bool trending_search =
       (source == Tone3000BrowseSource::kTrending && !access_token.empty() &&
-       (out.page > 1 || !query.empty()));
+       (out.page > 1 || has_search_filter));
   const bool discover_search =
       !access_token.empty() &&
       (source == Tone3000BrowseSource::kLatest || source == Tone3000BrowseSource::kMostDownloaded ||
@@ -1884,11 +1886,12 @@ Tone3000BrowsePage Tone3000Client::fetch_tones(const Tone3000Endpoints& endpoint
   switch (source) {
     case Tone3000BrowseSource::kTrending:
       if (trending_search) {
-        const int search_page = query.empty() ? std::max(1, out.page - 1) : out.page;
+        const int search_page = !has_search_filter ? std::max(1, out.page - 1) : out.page;
         url << api_base << "/tones/search?page=" << search_page
             << "&page_size=" << out.page_size << "&sort=trending";
         if (!gear_param.empty()) url << "&gear=" << url_encode(gear_param);
         if (!query.empty()) url << "&query=" << url_encode(query);
+        if (!tags_csv.empty()) url << "&tags=" << url_encode(tags_csv);
       } else {
         url << api_base << "/tones/trending";
         if (!gear_param.empty()) url << "?gear=" << url_encode(gear_param);
@@ -1900,6 +1903,7 @@ Tone3000BrowsePage Tone3000Client::fetch_tones(const Tone3000Endpoints& endpoint
             << "&sort=newest";
         if (!gear_param.empty()) url << "&gear=" << url_encode(gear_param);
         if (!query.empty()) url << "&query=" << url_encode(query);
+        if (!tags_csv.empty()) url << "&tags=" << url_encode(tags_csv);
       } else {
         url << api_base << "/tones/latest";
         if (!gear_param.empty()) url << "?gear=" << url_encode(gear_param);
@@ -1911,6 +1915,7 @@ Tone3000BrowsePage Tone3000Client::fetch_tones(const Tone3000Endpoints& endpoint
             << "&sort=downloads";
         if (!gear_param.empty()) url << "&gear=" << url_encode(gear_param);
         if (!query.empty()) url << "&query=" << url_encode(query);
+        if (!tags_csv.empty()) url << "&tags=" << url_encode(tags_csv);
       } else {
         url << api_base << "/tones/trending";
         if (!gear_param.empty()) url << "?gear=" << url_encode(gear_param);
@@ -1922,6 +1927,7 @@ Tone3000BrowsePage Tone3000Client::fetch_tones(const Tone3000Endpoints& endpoint
             << "&sort=favorites";
         if (!gear_param.empty()) url << "&gear=" << url_encode(gear_param);
         if (!query.empty()) url << "&query=" << url_encode(query);
+        if (!tags_csv.empty()) url << "&tags=" << url_encode(tags_csv);
       } else {
         url << api_base << "/tones/trending";
         if (!gear_param.empty()) url << "?gear=" << url_encode(gear_param);
@@ -1930,11 +1936,12 @@ Tone3000BrowsePage Tone3000Client::fetch_tones(const Tone3000Endpoints& endpoint
     case Tone3000BrowseSource::kHiddenGems:
       if (discover_search) {
         // Offset past top mainstream page to surface high-ratio underrated captures
-        const int gem_page = query.empty() ? (out.page + 2) : out.page;
+        const int gem_page = !has_search_filter ? (out.page + 2) : out.page;
         url << api_base << "/tones/search?page=" << gem_page << "&page_size=" << out.page_size
             << "&sort=favorites";
         if (!gear_param.empty()) url << "&gear=" << url_encode(gear_param);
         if (!query.empty()) url << "&query=" << url_encode(query);
+        if (!tags_csv.empty()) url << "&tags=" << url_encode(tags_csv);
       } else {
         url << api_base << "/tones/latest";
         if (!gear_param.empty()) url << "?gear=" << url_encode(gear_param);
@@ -1944,11 +1951,12 @@ Tone3000BrowsePage Tone3000Client::fetch_tones(const Tone3000Endpoints& endpoint
       if (discover_search) {
         uint32_t rnd = 1u;
         detail::platform_random_bytes(reinterpret_cast<uint8_t*>(&rnd), sizeof(rnd));
-        const int shuf_page = query.empty() ? (1 + static_cast<int>(rnd % 8u) + (out.page - 1)) : out.page;
+        const int shuf_page = !has_search_filter ? (1 + static_cast<int>(rnd % 8u) + (out.page - 1)) : out.page;
         url << api_base << "/tones/search?page=" << shuf_page << "&page_size=" << out.page_size
             << "&sort=trending";
         if (!gear_param.empty()) url << "&gear=" << url_encode(gear_param);
         if (!query.empty()) url << "&query=" << url_encode(query);
+        if (!tags_csv.empty()) url << "&tags=" << url_encode(tags_csv);
       } else {
         url << api_base << "/tones/trending";
         if (!gear_param.empty()) url << "?gear=" << url_encode(gear_param);
@@ -1958,16 +1966,19 @@ Tone3000BrowsePage Tone3000Client::fetch_tones(const Tone3000Endpoints& endpoint
       url << api_base << "/tones/favorited?page=" << out.page << "&page_size=" << out.page_size;
       if (!gear_param.empty()) url << "&gear=" << url_encode(gear_param);
       if (!query.empty()) url << "&query=" << url_encode(query);
+      if (!tags_csv.empty()) url << "&tags=" << url_encode(tags_csv);
       break;
     case Tone3000BrowseSource::kDownloaded:
       url << api_base << "/tones/downloaded?page=" << out.page << "&page_size=" << out.page_size;
       if (!gear_param.empty()) url << "&gear=" << url_encode(gear_param);
       if (!query.empty()) url << "&query=" << url_encode(query);
+      if (!tags_csv.empty()) url << "&tags=" << url_encode(tags_csv);
       break;
     case Tone3000BrowseSource::kCreated:
       url << api_base << "/tones/created?page=" << out.page << "&page_size=" << out.page_size;
       if (!gear_param.empty()) url << "&gear=" << url_encode(gear_param);
       if (!query.empty()) url << "&query=" << url_encode(query);
+      if (!tags_csv.empty()) url << "&tags=" << url_encode(tags_csv);
       break;
   }
 
@@ -2822,6 +2833,8 @@ void ReleaseChecker::launch_worker(
     } else if (release_env_truthy("NAMSTAGE_SIMULATE_UPDATE")) {
       parse_release_manifest_json(make_simulated_release_manifest(cur_ver), cur_ver, true, next);
     } else {
+      bool parsed_ok = false;
+      std::string last_err;
       const auto resp = detail::platform_https_request(
           "GET", default_manifest_url(), {}, {}, {}, {}, cancel_flag_);
       if (cancel_flag_.load(std::memory_order_acquire)) {
@@ -2830,20 +2843,71 @@ void ReleaseChecker::launch_worker(
         active_run_manual_ = false;
         return;
       }
-      if (!resp.error.empty() || resp.status_code < 200 || resp.status_code >= 300 ||
-          resp.body.empty()) {
-        next.status = ReleaseCheckStatus::kError;
-        next.error_message = resp.error.empty()
-                                 ? ("HTTP " + std::to_string(resp.status_code))
-                                 : resp.error;
-      } else {
+      if (resp.error.empty() && resp.status_code >= 200 && resp.status_code < 300 &&
+          !resp.body.empty()) {
         const std::string body_str(reinterpret_cast<const char*>(resp.body.data()),
                                    resp.body.size());
         const auto j = nlohmann::json::parse(body_str, nullptr, false);
-        if (!parse_release_manifest_json(j, cur_ver, false, next)) {
-          next.status = ReleaseCheckStatus::kError;
-          next.error_message = "Invalid release manifest";
+        parsed_ok = parse_release_manifest_json(j, cur_ver, false, next);
+      } else {
+        last_err = resp.error.empty() ? ("HTTP " + std::to_string(resp.status_code)) : resp.error;
+      }
+
+      // Fallback to GitHub Releases API (Reapertips/namstage) if namstage.com manifest is unavailable
+      if (!parsed_ok && !cancel_flag_.load(std::memory_order_acquire)) {
+        const auto gh_resp = detail::platform_https_request(
+            "GET", "https://api.github.com/repos/Reapertips/namstage/releases/latest",
+            {}, {}, {}, {}, cancel_flag_);
+        if (cancel_flag_.load(std::memory_order_acquire)) {
+          std::lock_guard<std::mutex> lk(mu_);
+          worker_running_ = false;
+          active_run_manual_ = false;
+          return;
         }
+        if (gh_resp.error.empty() && gh_resp.status_code >= 200 && gh_resp.status_code < 300 &&
+            !gh_resp.body.empty()) {
+          const std::string gh_str(reinterpret_cast<const char*>(gh_resp.body.data()),
+                                   gh_resp.body.size());
+          const auto gh_j = nlohmann::json::parse(gh_str, nullptr, false);
+          if (gh_j.is_object()) {
+            std::string tag = gh_j.value("tag_name", std::string{});
+            if (!tag.empty() && (tag[0] == 'v' || tag[0] == 'V')) tag.erase(0, 1);
+            if (!tag.empty()) {
+              nlohmann::json synth = {{"version", tag}};
+              const std::string html_url = gh_j.value(
+                  "html_url", std::string("https://github.com/Reapertips/namstage/releases/latest"));
+              synth["mac_url"] = html_url;
+              synth["win_url"] = html_url;
+              nlohmann::json notes = nlohmann::json::array();
+              const std::string body = gh_j.value("body", std::string{});
+              std::istringstream iss(body);
+              std::string line;
+              while (std::getline(iss, line) && notes.size() < 6u) {
+                while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();
+                size_t p = 0;
+                while (p < line.size() && line[p] == ' ') ++p;
+                if (p + 2 < line.size() && (line[p] == '-' || line[p] == '*') && line[p + 1] == ' ') {
+                  std::string clean = line.substr(p + 2);
+                  // Strip basic markdown bold markers "**"
+                  size_t pos = 0;
+                  while ((pos = clean.find("**", pos)) != std::string::npos) clean.erase(pos, 2);
+                  if (!clean.empty()) notes.push_back(clean);
+                }
+              }
+              if (!notes.empty()) synth["release_notes"] = std::move(notes);
+              parsed_ok = parse_release_manifest_json(synth, cur_ver, false, next);
+            }
+          }
+        } else if (last_err.empty()) {
+          last_err = gh_resp.error.empty()
+                         ? ("HTTP " + std::to_string(gh_resp.status_code))
+                         : gh_resp.error;
+        }
+      }
+
+      if (!parsed_ok) {
+        next.status = ReleaseCheckStatus::kError;
+        next.error_message = last_err.empty() ? "Invalid release manifest" : last_err;
       }
     }
 

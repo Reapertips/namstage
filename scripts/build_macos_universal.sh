@@ -158,6 +158,10 @@ for ext in clap vst3; do
     "$SRC_ARM/Contents/MacOS/NamStage" \
     "$SRC_X86/Contents/MacOS/NamStage" \
     -output "$DST/Contents/MacOS/NamStage"
+  if [ -f "$REPO_ROOT/docs/NamStage User Guide.pdf" ]; then
+    mkdir -p "$DST/Contents/Resources"
+    cp "$REPO_ROOT/docs/NamStage User Guide.pdf" "$DST/Contents/Resources/NamStage User Guide.pdf"
+  fi
   sign_path --deep "$DST"
   touch "$DST"
 done
@@ -191,6 +195,11 @@ lipo -create \
   "$SCANNER_X86" \
   -output "$APP_DST/Contents/Helpers/namstage_vst3_scanner"
 chmod +x "$APP_DST/Contents/Helpers/namstage_vst3_scanner"
+
+if [ -f "$REPO_ROOT/docs/NamStage User Guide.pdf" ]; then
+  mkdir -p "$APP_DST/Contents/Resources"
+  cp "$REPO_ROOT/docs/NamStage User Guide.pdf" "$APP_DST/Contents/Resources/NamStage User Guide.pdf"
+fi
 
 sign_path --entitlements "$ENTITLEMENTS" "$APP_DST/Contents/Helpers/namstage_vst3_scanner"
 sign_path --deep --entitlements "$ENTITLEMENTS" "$APP_DST"

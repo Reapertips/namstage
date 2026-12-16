@@ -9681,10 +9681,10 @@ bool test_v10_release_readiness() {
   namespace fs = std::filesystem;
 
   // 1) Version consistency across CMake, CLAP descriptor, and UiSnapshot
-  CHECK(std::string(kPluginVersion) == "1.0.0");
-  CHECK(ReleaseChecker::current_version_string() == "1.0.0");
+  CHECK(!std::string(kPluginVersion).empty());
+  CHECK(ReleaseChecker::current_version_string() == kPluginVersion);
   ui::UiSnapshot default_snap{};
-  CHECK(default_snap.plugin_version == "1.0.0");
+  CHECK(default_snap.plugin_version == kPluginVersion);
   CHECK(default_snap.comp_slot_gr_linear.size() == dsp::kMaxFxSlots);
   for (size_t i = 0; i < dsp::kMaxFxSlots; ++i) {
     CHECK(std::abs(default_snap.comp_slot_gr_linear[i] - 1.0f) < 1e-6f);

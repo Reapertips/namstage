@@ -3720,9 +3720,12 @@ void UiRenderer::build_layout() {
                            item.id == snap_.t3k_selected_tone_id);
       const bool is_pedal_item = (item.gear == "pedal" || item.gear == "outboard");
       std::vector<UiLayout::T3kChipHit> chips;
+      std::vector<UiLayout::T3kChipHit> tag_chips;
       float row_h = kBaseRowH;
+      float next_chip_y = kPadY + kThumbPx + 8.0f;
       if (is_sel && !snap_.t3k_logged_in && item.local_model_path.empty()) {
         out_inline_signin = {kTextX, cy + kPadY + kThumbPx + 8.0f, std::min(158.0f, row_w - kTextX - 10.0f), 24.0f};
+        next_chip_y = kPadY + kThumbPx + 8.0f + 24.0f + 6.0f;
         row_h = kPadY + kThumbPx + 8.0f + 24.0f + kPadY;
       } else if (is_sel && !item.models.empty()) {
         const float cx_max = row_w - 28.0f;
@@ -3742,9 +3745,46 @@ void UiRenderer::build_layout() {
                             mv.id == snap_.t3k_active_model_id)});
           chx += cw + 5.0f;
         }
+        next_chip_y = chy + 20.0f + 6.0f;
         row_h = std::max(kBaseRowH, chy + 20.0f + kPadY);
       } else if (is_sel && (snap_.t3k_models_loading || !snap_.t3k_browse_error.empty())) {
+        next_chip_y = kPadY + kThumbPx + 8.0f + 16.0f + 6.0f;
         row_h = kPadY + kThumbPx + 8.0f + 16.0f + kPadY;
+      }
+      if (is_sel && !item.tags.empty()) {
+        const float tx_max = row_w - 14.0f;
+        float thx = kTextX;
+        float thy = next_chip_y;
+        int added_tags = 0;
+        for (const auto& raw_tg : item.tags) {
+          if (added_tags >= 6) break;
+          std::string low = raw_tg;
+          for (char& ch_c : low) ch_c = static_cast<char>(std::tolower(static_cast<unsigned char>(ch_c)));
+          if (low.empty() || low == "nam" || low == "ir" || low == "nam a2" || low == "full-rig") continue;
+          std::string lbl = raw_tg;
+          if (lbl.size() > 15u) lbl = lbl.substr(0, 13u) + "..";
+          const float cw = std::clamp(measure_text(lbl.c_str(), 10.0f, 500) + 12.0f, 28.0f,
+                                      std::max(36.0f, tx_max - kTextX));
+          if (thx > kTextX && thx + cw > tx_max) {
+            thx = kTextX;
+            thy += 20.0f;
+          }
+          bool is_tag_sel = false;
+          for (const auto& st : t3k_selected_tags_) {
+            std::string st_low = st;
+            for (char& ch_c : st_low) ch_c = static_cast<char>(std::tolower(static_cast<unsigned char>(ch_c)));
+            if (st_low == low) {
+              is_tag_sel = true;
+              break;
+            }
+          }
+          tag_chips.push_back({raw_tg, lbl, {thx, cy + thy, cw, 17.0f}, is_tag_sel});
+          thx += cw + 4.0f;
+          ++added_tags;
+        }
+        if (!tag_chips.empty()) {
+          row_h = std::max(row_h, thy + 17.0f + kPadY);
+        }
       }
       const UiRect cr{row_x, cy, row_w, row_h};
       const UiRect sr{sb_layout_w - 30.0f, cy + kPadY + 12.0f, 22.0f, 24.0f};
@@ -3769,7 +3809,7 @@ void UiRenderer::build_layout() {
       }
       out_cards.push_back(
           {idx, item.id, item.title, item.gear, item.format, cr, sr, stk_r, creator_r,
-           std::move(chips)});
+           std::move(chips), std::move(tag_chips)});
       cy += row_h;
     }
     if (snap_.t3k_loading_more && !item_indices.empty()) {
@@ -6134,6 +6174,12 @@ void UiRenderer::build_layout() {
   }
 
   {
+    const float help_w = std::ceil(measure_text("Help", 11.5f, 500)) + 12.0f;
+    layout_.util_help_btn = {ux, t2y + 2.0f, help_w, t2h - 4.0f};
+    ux += help_w + 13.0f;
+  }
+
+  {
     const int sr = std::max(8000, snap_.active_sample_rate_hz);
     const int buf = snap_.active_buffer_size_samples;
     const float cpu = std::clamp(cpu_display_initialized_ ? displayed_cpu_pct_ : snap_.dsp_cpu_pct,
@@ -8282,17 +8328,19 @@ bool UiRenderer::t3k_item_matches_local_filters(const assets::Tone3000ToneItem& 
     }
     if (!match_sz) return false;
   }
-  for (const auto& req_tag : t3k_selected_tags_) {
-    bool matched = contains_ci(item.title, req_tag) || contains_ci(item.make, req_tag);
-    if (!matched) {
-      for (const auto& tg : item.tags) {
-        if (contains_ci(tg, req_tag)) {
-          matched = true;
-          break;
+  if (!snap_.t3k_logged_in || snap_.t3k_source == 3u) {
+    for (const auto& req_tag : t3k_selected_tags_) {
+      bool matched = contains_ci(item.title, req_tag) || contains_ci(item.make, req_tag);
+      if (!matched) {
+        for (const auto& tg : item.tags) {
+          if (contains_ci(tg, req_tag)) {
+            matched = true;
+            break;
+          }
         }
       }
+      if (!matched) return false;
     }
-    if (!matched) return false;
   }
   return true;
 }
@@ -8522,6 +8570,17 @@ void UiRenderer::draw_t3k_list_rows(BLContext& ctx, const UiRect& lr,
         draw_text_line(ctx, ch.rect.x + ch.rect.w * 0.5f, ch.rect.y + ch.rect.h * 0.5f,
                        ch.label.c_str(), 11.0f, (ch.active || is_dl_chip) ? 600 : 500,
                        (ch.active || is_dl_chip) ? colors::kText : colors::kSoft, 0);
+      }
+      for (const auto& tc : card.tag_chips) {
+        const bool hov_tc = tc.rect.contains(hover_x_, hover_y_);
+        const uint32_t tbg = tc.active ? colors::kAccBg
+                                       : (hov_tc ? colors::kHoverRow : colors::kWhiteSoft);
+        const uint32_t tbrd = tc.active ? colors::kAccBorder
+                                        : (hov_tc ? colors::kBorderMid : colors::kBorderFaint);
+        draw_btn(tc.rect, tbg, tbrd, 4.0f);
+        draw_text_line(ctx, tc.rect.x + tc.rect.w * 0.5f, tc.rect.y + tc.rect.h * 0.5f,
+                       tc.label.c_str(), 10.0f, tc.active ? 600 : 500,
+                       tc.active ? colors::kAcc2 : (hov_tc ? colors::kText : colors::kMuted), 0);
       }
     }
 
@@ -13943,6 +14002,11 @@ void UiRenderer::compute_hover_tooltip(std::string& out_title, std::string& out_
     out_desc = "Choose audio interface, sample rate, buffer size, and MIDI inputs";
     return;
   }
+  if (!layout_.util_help_btn.empty() && layout_.util_help_btn.contains(hx, hy)) {
+    out_title = "User Guide";
+    out_desc = "Open the NamStage User Guide PDF";
+    return;
+  }
   if (layout_.util_cpu_btn.contains(hx, hy)) {
     out_title = "DSP CPU Usage";
     out_desc = "Click to inspect per-module CPU usage and toggle heavy pedals";
@@ -15423,6 +15487,15 @@ void UiRenderer::draw_bottom_bar(BLContext& ctx, float scale) {
     draw_text_line(ctx, st.x + st.w * 0.5f, t2cy, "Settings", 11.5f, 500,
                    (st_act || st.contains(hover_x_, hover_y_)) ? colors::kText : colors::kSoft, 0);
     draw_t2_sep(st.x + st.w + 6.0f);
+  }
+
+  // 2.52 Help (opens bundled User Guide PDF)
+  if (!layout_.util_help_btn.empty()) {
+    const UiRect& hlp = layout_.util_help_btn;
+    draw_t2_hov(hlp, false);
+    draw_text_line(ctx, hlp.x + hlp.w * 0.5f, t2cy, "Help", 11.5f, 500,
+                   hlp.contains(hover_x_, hover_y_) ? colors::kText : colors::kSoft, 0);
+    draw_t2_sep(hlp.x + hlp.w + 6.0f);
   }
 
   // 2.55 8 Gapless Stage Scenes (1 | 2 | 3 | 4 | 5 | 6 | 7 | 8)
@@ -23237,6 +23310,7 @@ void UiRenderer::update_cursor_hint(float x, float y, uint32_t mods) {
       layout_.util_metro_play_btn.contains(x, y) || layout_.util_midi_btn.contains(x, y) ||
       layout_.util_looper_btn.contains(x, y) ||
       (!layout_.util_settings_btn.empty() && layout_.util_settings_btn.contains(x, y)) ||
+      (!layout_.util_help_btn.empty() && layout_.util_help_btn.contains(x, y)) ||
       layout_.util_cpu_btn.contains(x, y) ||
       (snap_.is_standalone && layout_.util_audio_info_btn.contains(x, y)) ||
       layout_.tuner_pop_mute_btn.contains(x, y) || layout_.tuner_pop_close_btn.contains(x, y) ||
@@ -25535,6 +25609,7 @@ bool UiRenderer::on_pointer_down(float x, float y, uint32_t button, uint32_t mod
           layout_.t3k_tags_clear_btn.contains(x, y)) {
         t3k_selected_tags_.clear();
         t3k_scroll_ = 0.0f;
+        if (bridge_) bridge_->t3k_set_tags({});
         build_layout();
         return true;
       }
@@ -25548,6 +25623,14 @@ bool UiRenderer::on_pointer_down(float x, float y, uint32_t button, uint32_t mod
               t3k_selected_tags_.erase(it);
             } else {
               t3k_selected_tags_.push_back(tc.folder);
+            }
+            if (bridge_) {
+              std::string csv;
+              for (const auto& st : t3k_selected_tags_) {
+                if (!csv.empty()) csv.push_back(',');
+                for (char ch_c : st) csv.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(ch_c))));
+              }
+              bridge_->t3k_set_tags(csv);
             }
             t3k_scroll_ = 0.0f;
             build_layout();
@@ -25685,6 +25768,34 @@ bool UiRenderer::on_pointer_down(float x, float y, uint32_t button, uint32_t mod
             t3k_scroll_ = 0.0f;
             build_layout();
             return true;
+          }
+          for (const auto& tc : card.tag_chips) {
+            if (tc.rect.contains(x, y)) {
+              std::string clicked_low = tc.model_id;
+              for (char& ch_c : clicked_low) ch_c = static_cast<char>(std::tolower(static_cast<unsigned char>(ch_c)));
+              auto it = std::find_if(t3k_selected_tags_.begin(), t3k_selected_tags_.end(),
+                                     [&](const std::string& st) {
+                                       std::string s = st;
+                                       for (char& ch_c : s) ch_c = static_cast<char>(std::tolower(static_cast<unsigned char>(ch_c)));
+                                       return s == clicked_low;
+                                     });
+              if (it != t3k_selected_tags_.end()) {
+                t3k_selected_tags_.erase(it);
+              } else {
+                t3k_selected_tags_.push_back(tc.model_id);
+              }
+              if (bridge_) {
+                std::string csv;
+                for (const auto& st : t3k_selected_tags_) {
+                  if (!csv.empty()) csv.push_back(',');
+                  for (char ch_c : st) csv.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(ch_c))));
+                }
+                bridge_->t3k_set_tags(csv);
+              }
+              t3k_scroll_ = 0.0f;
+              build_layout();
+              return true;
+            }
           }
           drag_t3k_tone_id_ = card.tone_id;
           drag_t3k_model_id_.clear();
@@ -27975,6 +28086,10 @@ bool UiRenderer::on_pointer_down(float x, float y, uint32_t button, uint32_t mod
                             ? OverlayKind::kNone
                             : OverlayKind::kAudioSettingsModal;
       build_layout();
+      return true;
+    }
+    if (!layout_.util_help_btn.empty() && layout_.util_help_btn.contains(x, y)) {
+      if (bridge_) bridge_->request_open_user_guide();
       return true;
     }
     if (bridge_) {

@@ -130,6 +130,45 @@ bool platform_open_browser(const std::string& url) {
   return opened;
 }
 
+bool platform_open_file(const std::string& file_path) {
+  if (file_path.empty()) return false;
+  __block bool opened = false;
+  @autoreleasepool {
+    NSString* str = [NSString stringWithUTF8String:file_path.c_str()];
+    NSURL* nsurl = str ? [NSURL fileURLWithPath:str] : nil;
+    if (!nsurl) return false;
+    if ([NSThread isMainThread]) {
+      opened = [[NSWorkspace sharedWorkspace] openURL:nsurl] == YES;
+    } else {
+      dispatch_sync(dispatch_get_main_queue(), ^{
+        @autoreleasepool {
+          opened = [[NSWorkspace sharedWorkspace] openURL:nsurl] == YES;
+        }
+      });
+    }
+  }
+  return opened;
+}
+
+std::string platform_find_user_guide_pdf() {
+  std::error_code ec;
+  Dl_info dli{};
+  if (dladdr(reinterpret_cast<const void*>(&platform_find_user_guide_pdf), &dli) != 0 &&
+      dli.dli_fname) {
+    std::filesystem::path bin_path(dli.dli_fname);
+    // Inside .app / .vst3 / .clap: Contents/MacOS/<bin> -> Contents/Resources/NamStage User Guide.pdf
+    const auto res_pdf = bin_path.parent_path().parent_path() / "Resources" / "NamStage User Guide.pdf";
+    if (std::filesystem::exists(res_pdf, ec)) {
+      return res_pdf.string();
+    }
+  }
+  const std::filesystem::path app_pdf("/Applications/NamStage.app/Contents/Resources/NamStage User Guide.pdf");
+  if (std::filesystem::exists(app_pdf, ec)) {
+    return app_pdf.string();
+  }
+  return {};
+}
+
 bool platform_copy_to_clipboard(const std::string& text) {
   __block bool ok = false;
   auto copy_block = ^{

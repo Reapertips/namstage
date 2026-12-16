@@ -154,6 +154,8 @@ namespace detail {
 
 bool platform_random_bytes(uint8_t* dst, size_t len);
 bool platform_open_browser(const std::string& url);
+bool platform_open_file(const std::string& file_path);
+std::string platform_find_user_guide_pdf();
 bool platform_copy_to_clipboard(const std::string& text);
 std::string platform_detect_plugin_format();
 void platform_bring_app_to_front();
@@ -231,7 +233,8 @@ class Tone3000Client {
                                         const std::string& query = {},
                                         int page = 1,
                                         int page_size = 20,
-                                        const std::atomic<bool>* cancel_flag = nullptr);
+                                        const std::atomic<bool>* cancel_flag = nullptr,
+                                        const std::string& tags_csv = {});
 
   static std::vector<Tone3000ModelVariant> fetch_tone_models(
       const Tone3000Endpoints& endpoints,

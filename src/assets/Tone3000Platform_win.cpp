@@ -39,6 +39,37 @@ bool platform_open_browser(const std::string& url) {
   return rc > 32;
 }
 
+bool platform_open_file(const std::string& file_path) {
+  if (file_path.empty()) return false;
+  const std::wstring wpath = utf8_to_wide(file_path);
+  if (wpath.empty()) return false;
+  const INT_PTR rc = reinterpret_cast<INT_PTR>(
+      ShellExecuteW(nullptr, L"open", wpath.c_str(), nullptr, nullptr, SW_SHOWNORMAL));
+  return rc > 32;
+}
+
+std::string platform_find_user_guide_pdf() {
+  std::error_code ec;
+  HMODULE hmod = nullptr;
+  if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                             GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                         reinterpret_cast<LPCWSTR>(&platform_find_user_guide_pdf), &hmod) &&
+      hmod) {
+    std::vector<wchar_t> buf(1024u, L'\0');
+    const DWORD n = GetModuleFileNameW(hmod, buf.data(), static_cast<DWORD>(buf.size()));
+    if (n > 0 && n < buf.size()) {
+      const std::filesystem::path mod_dir = std::filesystem::path(std::wstring(buf.data(), n)).parent_path();
+      const auto near_pdf = mod_dir / "NamStage User Guide.pdf";
+      if (std::filesystem::exists(near_pdf, ec)) return near_pdf.string();
+      const auto parent_pdf = mod_dir.parent_path() / "NamStage User Guide.pdf";
+      if (std::filesystem::exists(parent_pdf, ec)) return parent_pdf.string();
+    }
+  }
+  const std::filesystem::path pf_pdf("C:\\Program Files\\NamStage\\NamStage User Guide.pdf");
+  if (std::filesystem::exists(pf_pdf, ec)) return pf_pdf.string();
+  return {};
+}
+
 bool platform_copy_to_clipboard(const std::string& text) {
   const std::wstring w = utf8_to_wide(text);
   if (!OpenClipboard(nullptr)) return false;

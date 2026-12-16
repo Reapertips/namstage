@@ -172,6 +172,9 @@ productbuild "${PB_ARGS[@]}" "$FINAL_PKG"
 
 echo "=== [4/5] Building compressed .dmg ==="
 cp "$FINAL_PKG" "$STAGE_DIR/dmg_root/Install NamStage ${VERSION}.pkg"
+if [ -f "$REPO_ROOT/docs/NamStage User Guide.pdf" ]; then
+  cp "$REPO_ROOT/docs/NamStage User Guide.pdf" "$STAGE_DIR/dmg_root/NamStage User Guide.pdf"
+fi
 cp "$REPO_ROOT/installer/macos/Uninstall NamStage.command" "$STAGE_DIR/dmg_root/Uninstall NamStage.command"
 chmod +x "$STAGE_DIR/dmg_root/Uninstall NamStage.command"
 render_template "$REPO_ROOT/installer/macos/README.txt.in" "$STAGE_DIR/dmg_root/README.txt"

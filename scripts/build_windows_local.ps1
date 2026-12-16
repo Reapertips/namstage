@@ -224,7 +224,10 @@ try {
         Copy-Item -Path $exe.FullName -Destination (Join-Path $distWin "NamStage.exe") -Force
         Copy-Item -Path $scanner.FullName -Destination (Join-Path $distWin "namstage_vst3_scanner.exe") -Force
 
-        # Include mandatory license, EULA, third-party notices, and README in portable zip
+        # Include mandatory license, EULA, third-party notices, User Guide PDF, and README in portable zip
+        if (Test-Path "docs\NamStage User Guide.pdf") {
+            Copy-Item -Path "docs\NamStage User Guide.pdf" -Destination (Join-Path $distWin "NamStage User Guide.pdf") -Force
+        }
         Copy-Item -Path "LICENSE" -Destination (Join-Path $distWin "LICENSE") -Force
         Copy-Item -Path "EULA.txt" -Destination (Join-Path $distWin "EULA.txt") -Force
         Copy-Item -Path "THIRD_PARTY_NOTICES.md" -Destination (Join-Path $distWin "THIRD_PARTY_NOTICES.md") -Force

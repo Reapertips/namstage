@@ -483,6 +483,7 @@ struct UiLayout {
     UiRect stack_rect;
     UiRect creator_rect;
     std::vector<T3kChipHit> chips;
+    std::vector<T3kChipHit> tag_chips;
   };
   std::vector<T3kCardHit> t3k_cards;
 
@@ -679,6 +680,7 @@ struct UiLayout {
   UiRect util_midi_btn;
   UiRect util_looper_btn;
   UiRect util_settings_btn;
+  UiRect util_help_btn;
   std::array<UiRect, kNumScenes> util_scene_btns{};
   UiRect util_cpu_btn;
   UiRect util_audio_info_btn;

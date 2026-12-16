@@ -191,7 +191,7 @@ struct UiSnapshot {
   std::vector<CpuModuleStat> cpu_breakdown;
 
   // Version, Diagnostics & Release Updates
-  std::string plugin_version = "1.0.0";
+  std::string plugin_version = kPluginVersion;
   std::string plugin_format = "CLAP";
   std::string platform_arch = "macOS arm64";
   bool update_available = false;
@@ -508,6 +508,7 @@ class UiHostBridge {
   virtual void t3k_set_auto_load(bool /*enabled*/) {}
   virtual void t3k_set_browse_params(uint8_t /*source*/, uint8_t /*gear*/, bool /*fav_only*/,
                                      const std::string& /*query*/) {}
+  virtual void t3k_set_tags(const std::string& /*tags_csv*/) {}
   virtual void t3k_load_more() {}
   virtual void t3k_refresh_catalog() {}
   virtual void t3k_select_tone(const std::string& /*tone_id*/, bool /*auto_load_if_enabled*/) {}
@@ -613,6 +614,7 @@ class UiHostBridge {
   virtual void request_open_presets_folder() {}
   virtual void request_open_user_data_folder() {}
   virtual void request_open_help_url() {}
+  virtual void request_open_user_guide() {}
   virtual bool request_copy_system_info() { return false; }
   virtual void request_check_for_updates() {}
   virtual void set_update_auto_check(bool /*enabled*/) {}
