@@ -16,7 +16,7 @@ inline constexpr const char* kPluginVendor = "Reapertips";
 inline constexpr const char* kPluginUrl = "https://namstage.com";
 inline constexpr const char* kPluginManualUrl = "https://namstage.com";
 inline constexpr const char* kPluginSupportUrl = "https://namstage.com";
-inline constexpr const char* kPluginVersion = "1.0.2";
+inline constexpr const char* kPluginVersion = "1.0.3";
 inline constexpr const char* kPluginDescription =
     "NamStage by Reapertips: Modular NAM guitar rig with Dual Cab IRs, Dual Split routing, 20+ FX, External VST3/AU hosting, TONE3000 browser, and Looper.";
 

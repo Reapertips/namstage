@@ -112,6 +112,7 @@ struct StandaloneAudioState {
   float raw_input_peak = 0.0f;
   bool input_muted = false;
   bool feedback_risk = false;
+  bool auto_muted_feedback = false;
   bool needs_first_launch_setup = false;
   std::vector<MidiDeviceEntry> midi_inputs;
 };
@@ -616,6 +617,7 @@ class UiHostBridge {
   virtual void request_open_user_data_folder() {}
   virtual void request_open_help_url() {}
   virtual void request_open_user_guide() {}
+  virtual void request_open_feedback_url() {}
   virtual bool request_copy_system_info() { return false; }
   virtual void request_check_for_updates() {}
   virtual void set_update_auto_check(bool /*enabled*/) {}

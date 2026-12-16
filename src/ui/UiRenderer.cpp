@@ -6997,22 +6997,28 @@ void UiRenderer::build_layout() {
     }
   }
 
-  // v1.0.2 Acoustic Feedback Auto-Mute Alert Banner (top of editor canvas)
+  // v1.0.2 Acoustic Feedback Auto-Mute / Laptop Mic Risk Alert Banner (top of editor canvas)
   layout_.feedback_banner_rect = {};
   layout_.feedback_unmute_btn = {};
   layout_.feedback_settings_btn = {};
-  if (snap_.feedback_muted) {
-    const float bw = std::min(560.0f, std::max(340.0f, layout_.editor_canvas.w - 32.0f));
-    const float bh = 40.0f;
+  const bool show_fb_banner =
+      snap_.feedback_muted ||
+      (snap_.is_standalone && (snap_.audio_state.feedback_risk ||
+                               (snap_.audio_state.auto_muted_feedback &&
+                                (coach_dismissed_mask_ & 0x80u) == 0u)));
+  if (show_fb_banner) {
+    const float bw = std::min(580.0f, std::max(360.0f, layout_.editor_canvas.w - 32.0f));
+    const float bh = 42.0f;
     const float bx = layout_.editor_canvas.x + (layout_.editor_canvas.w - bw) * 0.5f;
     const float by = layout_.editor_canvas.y + 40.0f;
     layout_.feedback_banner_rect = {bx, by, bw, bh};
-    const float unmute_w = 76.0f;
-    layout_.feedback_unmute_btn = {bx + bw - unmute_w - 8.0f, by + 7.0f, unmute_w, 26.0f};
+    const float primary_w =
+        snap_.feedback_muted ? 76.0f : (snap_.audio_state.feedback_risk ? 88.0f : 56.0f);
+    layout_.feedback_unmute_btn = {bx + bw - primary_w - 8.0f, by + 8.0f, primary_w, 26.0f};
     if (snap_.is_standalone) {
       const float set_w = 104.0f;
       layout_.feedback_settings_btn = {
-          layout_.feedback_unmute_btn.x - set_w - 6.0f, by + 7.0f, set_w, 26.0f};
+          layout_.feedback_unmute_btn.x - set_w - 6.0f, by + 8.0f, set_w, 26.0f};
     }
   }
 
@@ -15019,40 +15025,56 @@ void UiRenderer::draw_editor_canvas(BLContext& ctx, float scale) {
   if (snap_.midi_learn_active) {
     draw_midi_learn_banner(ctx);
   }
-  if (snap_.feedback_muted && !layout_.feedback_banner_rect.empty()) {
+  if (!layout_.feedback_banner_rect.empty()) {
     const UiRect& fb = layout_.feedback_banner_rect;
-    ctx.fill_round_rect(BLRoundRect(fb.x, fb.y, fb.w, fb.h, 8.0f), rgba(0xF02B1418u));
+    const bool is_danger = snap_.feedback_muted || snap_.audio_state.feedback_risk;
+    ctx.fill_round_rect(BLRoundRect(fb.x, fb.y, fb.w, fb.h, 8.0f),
+                        rgba(is_danger ? 0xF02B1418u : 0xF0292014u));
     ctx.set_stroke_width(1.2);
     ctx.stroke_round_rect(BLRoundRect(fb.x + 0.5f, fb.y + 0.5f, fb.w - 1.0f, fb.h - 1.0f, 8.0f),
-                          rgba(0xE0EF4444u));
-    // Red warning indicator dot
-    ctx.fill_circle(BLCircle(fb.x + 16.0f, fb.y + fb.h * 0.5f, 4.5f), rgba(0xFFEF4444u));
+                          rgba(is_danger ? 0xE0EF4444u : 0xD8F59E0Bu));
+    ctx.fill_circle(BLCircle(fb.x + 16.0f, fb.y + fb.h * 0.5f, 4.5f),
+                    rgba(is_danger ? 0xFFEF4444u : 0xFFF59E0Bu));
     const float text_max_w =
         std::max(100.0f, (layout_.feedback_settings_btn.empty() ? layout_.feedback_unmute_btn.x
                                                                 : layout_.feedback_settings_btn.x) -
                              (fb.x + 30.0f) - 10.0f);
-    draw_text_line(ctx, fb.x + 28.0f, fb.y + 14.0f, "Feedback detected: Output muted", 12.2f, 700,
-                   0xFFFEE2E2u, -1, text_max_w);
-    draw_text_line(ctx, fb.x + 28.0f, fb.y + 28.0f,
-                   "Check your audio input or speakers before unmuting", 10.6f, 400, 0xFFFCA5A5u,
-                   -1, text_max_w);
+    const char* title_txt =
+        snap_.feedback_muted
+            ? "Feedback detected: Output muted"
+            : (snap_.audio_state.feedback_risk ? "Feedback risk: Built-in mic + speakers active"
+                                               : "Input muted to prevent laptop feedback");
+    const char* sub_txt =
+        snap_.feedback_muted
+            ? "Check your audio input or speakers before unmuting"
+            : (snap_.audio_state.feedback_risk
+                   ? "Use headphones or an audio interface, or mute input"
+                   : "Connect your audio interface or headphones, or open Audio Settings");
+    draw_text_line(ctx, fb.x + 28.0f, fb.y + 15.0f, title_txt, 12.2f, 700,
+                   is_danger ? 0xFFFEE2E2u : 0xFFFEF3C7u, -1, text_max_w);
+    draw_text_line(ctx, fb.x + 28.0f, fb.y + 29.0f, sub_txt, 10.6f, 400,
+                   is_danger ? 0xFFFCA5A5u : 0xFFFDE68Au, -1, text_max_w);
     if (!layout_.feedback_settings_btn.empty()) {
       const UiRect& sb = layout_.feedback_settings_btn;
       const bool hov = sb.contains(hover_x_, hover_y_);
       ctx.fill_round_rect(BLRoundRect(sb.x, sb.y, sb.w, sb.h, 5.0f),
-                          rgba(hov ? 0xFF451E24u : 0xFF36181Du));
+                          rgba(hov ? (is_danger ? 0xFF451E24u : 0xFF42311Au)
+                                   : (is_danger ? 0xFF36181Du : 0xFF342716u)));
       ctx.set_stroke_width(1.0);
       ctx.stroke_round_rect(BLRoundRect(sb.x + 0.5f, sb.y + 0.5f, sb.w - 1.0f, sb.h - 1.0f, 5.0f),
-                            rgba(0x99F87171u));
+                            rgba(is_danger ? 0x99F87171u : 0x99FBBF24u));
       draw_text_line(ctx, sb.x + sb.w * 0.5f, sb.y + sb.h * 0.5f, "Audio Settings", 11.2f, 600,
-                     0xFFFECACAu, 0);
+                     is_danger ? 0xFFFECACAu : 0xFFFEF3C7u, 0);
     }
     if (!layout_.feedback_unmute_btn.empty()) {
       const UiRect& ub = layout_.feedback_unmute_btn;
       const bool hov = ub.contains(hover_x_, hover_y_);
+      const char* act_lbl =
+          snap_.feedback_muted ? "Unmute" : (snap_.audio_state.feedback_risk ? "Mute Input" : "OK");
       ctx.fill_round_rect(BLRoundRect(ub.x, ub.y, ub.w, ub.h, 5.0f),
-                          rgba(hov ? 0xFFEF4444u : 0xFFDC2626u));
-      draw_text_line(ctx, ub.x + ub.w * 0.5f, ub.y + ub.h * 0.5f, "Unmute", 11.5f, 700,
+                          rgba(is_danger ? (hov ? 0xFFEF4444u : 0xFFDC2626u)
+                                         : (hov ? 0xFFF59E0Bu : 0xFFD97706u)));
+      draw_text_line(ctx, ub.x + ub.w * 0.5f, ub.y + ub.h * 0.5f, act_lbl, 11.5f, 700,
                      0xFFFFFFFFu, 0);
     }
   }
@@ -16193,7 +16215,8 @@ void UiRenderer::draw_menu_popup(BLContext& ctx) {
     rows.push_back({"Copy System & Plugin Info", 30, 3, false, false, true, {}});
     rows.push_back({"Open User Data Folder", 30, 4, false, false, false, {}});
     rows.push_back({"Restore Factory Presets...", 30, 5, false, false, false, {}});
-    rows.push_back({"Help & Support", 30, 6, false, false, true, {}});
+    rows.push_back({"Send Feedback / Report Issue...", 30, 9, false, false, true, {}});
+    rows.push_back({"Help & Support", 30, 6, false, false, false, {}});
     rows.push_back({"About & Licenses...", 30, 7, false, false, false, {}});
   } else if (active_overlay_ == OverlayKind::kBoardCanvasMenu) {
     rows.push_back({"+ Add Pedal ->", 31, 0, false, false, false, {}});
@@ -22810,6 +22833,10 @@ void UiRenderer::execute_menu_action(const UiMenuItemHit& item) {
       reactive_backdrop_enabled_ = !reactive_backdrop_enabled_;
       active_overlay_ = OverlayKind::kNone;
       return;
+    } else if (item.item_index == 9) {
+      bridge_->request_open_feedback_url();
+      active_overlay_ = OverlayKind::kNone;
+      return;
     }
   }
   if ((active_overlay_ == OverlayKind::kUiZoomMenu ||
@@ -25100,12 +25127,17 @@ bool UiRenderer::on_pointer_down(float x, float y, uint32_t button, uint32_t mod
     }
   }
 
-  // 4a. Feedback Auto-Mute Alert Banner (top of editor canvas)
-  if (snap_.feedback_muted && !layout_.feedback_banner_rect.empty() &&
-      layout_.feedback_banner_rect.contains(x, y)) {
+  // 4a. Feedback Auto-Mute / Laptop Mic Risk Alert Banner (top of editor canvas)
+  if (!layout_.feedback_banner_rect.empty() && layout_.feedback_banner_rect.contains(x, y)) {
     if (button != 1u) return true;
     if (!layout_.feedback_unmute_btn.empty() && layout_.feedback_unmute_btn.contains(x, y)) {
-      if (bridge_) bridge_->set_output_mute(false);
+      if (snap_.feedback_muted) {
+        if (bridge_) bridge_->set_output_mute(false);
+      } else if (snap_.audio_state.feedback_risk) {
+        if (bridge_) bridge_->set_audio_input_device(-1);
+      } else {
+        coach_dismissed_mask_ |= 0x80u;
+      }
       sync_from_bridge();
       build_layout();
       return true;

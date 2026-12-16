@@ -456,16 +456,43 @@ struct MacAudioMidiEngine::Impl {
         if (in_is_builtin && out_is_speakers) {
           active_in_idx_ = -1;
           saved_input_uid_ = kInputMutedUid;
+          auto_muted_feedback_ = true;
         } else {
           active_in_idx_ = cand_in;
+          auto_muted_feedback_ = false;
         }
       }
     } else {
       active_out_idx_ = pick_device(output_devices_, saved_output_uid_, def_out);
       if (saved_input_uid_ == kInputMutedUid) {
         active_in_idx_ = -1;
+        auto_muted_feedback_ = false;
       } else {
-        active_in_idx_ = pick_device(input_devices_, saved_input_uid_, def_in);
+        const int cand_in = pick_device(input_devices_, saved_input_uid_, def_in);
+        bool saved_in_found = false;
+        if (!saved_input_uid_.empty()) {
+          for (const auto& d : input_devices_) {
+            if (d.uid == saved_input_uid_) {
+              saved_in_found = true;
+              break;
+            }
+          }
+        }
+        const bool in_is_builtin =
+            (cand_in >= 0 && static_cast<size_t>(cand_in) < input_devices_.size() &&
+             input_devices_[static_cast<size_t>(cand_in)].is_builtin_mic);
+        const bool out_is_speakers =
+            (active_out_idx_ >= 0 && static_cast<size_t>(active_out_idx_) < output_devices_.size() &&
+             output_devices_[static_cast<size_t>(active_out_idx_)].is_builtin_speakers);
+        if (!saved_in_found && in_is_builtin && out_is_speakers) {
+          // Saved external interface was disconnected; auto-mute built-in mic to prevent laptop feedback
+          // without overwriting saved_input_uid_ so reconnecting the interface restores it automatically.
+          active_in_idx_ = -1;
+          auto_muted_feedback_ = true;
+        } else {
+          active_in_idx_ = cand_in;
+          auto_muted_feedback_ = false;
+        }
       }
     }
 
@@ -1087,6 +1114,7 @@ struct MacAudioMidiEngine::Impl {
   std::string saved_input_uid_;
   std::string saved_output_uid_;
   bool audio_setup_completed_ = false;
+  bool auto_muted_feedback_ = false;
   bool has_saved_midi_prefs_ = false;
   std::vector<std::string> saved_enabled_midi_;
   std::string last_preset_id_;
@@ -1199,6 +1227,7 @@ void MacAudioMidiEngine::read_state(ui::StandaloneAudioState& out) {
        static_cast<size_t>(impl_->active_out_idx_) < impl_->output_devices_.size() &&
        impl_->output_devices_[static_cast<size_t>(impl_->active_out_idx_)].is_builtin_speakers);
   out.feedback_risk = (!out.input_muted && in_builtin && out_speakers);
+  out.auto_muted_feedback = (out.input_muted && impl_->auto_muted_feedback_);
   out.needs_first_launch_setup = !impl_->audio_setup_completed_;
   out.midi_inputs.clear();
   const uint64_t now_ms = midi::monotonic_ms_now();
@@ -1218,6 +1247,7 @@ void MacAudioMidiEngine::select_input_device(int index) {
   if (index < 0) {
     impl_->active_in_idx_ = -1;
     impl_->saved_input_uid_ = kInputMutedUid;
+    impl_->auto_muted_feedback_ = false;
     impl_->raw_in_peak_.store(0.0f, std::memory_order_relaxed);
     impl_->rebuild_channel_and_rate_options_locked();
     impl_->start_audio_locked();
@@ -1227,6 +1257,7 @@ void MacAudioMidiEngine::select_input_device(int index) {
   if (static_cast<size_t>(index) >= impl_->input_devices_.size()) return;
   impl_->active_in_idx_ = index;
   impl_->saved_input_uid_ = impl_->input_devices_[static_cast<size_t>(index)].uid;
+  impl_->auto_muted_feedback_ = false;
   impl_->rebuild_channel_and_rate_options_locked();
   impl_->start_audio_locked();
   impl_->save_config();

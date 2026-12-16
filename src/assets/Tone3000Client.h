@@ -322,7 +322,7 @@ struct ReleaseCheckSnapshot {
 
 class ReleaseChecker {
  public:
-  static constexpr int64_t kAutoCheckIntervalSec = 24 * 60 * 60;
+  static constexpr int64_t kAutoCheckIntervalSec = 5 * 60;
 
   ReleaseChecker();
   ~ReleaseChecker();

@@ -2651,7 +2651,9 @@ bool release_env_truthy(const char* name) {
 
 bool is_allowed_release_url(const std::string& url) {
   const std::string prefix = std::string("https://") + kNamStageHost;
-  return url == prefix || url.rfind(prefix + "/", 0) == 0;
+  if (url == prefix || url.rfind(prefix + "/", 0) == 0) return true;
+  const std::string gh_prefix = "https://github.com/Reapertips/namstage";
+  return url == gh_prefix || url.rfind(gh_prefix + "/", 0) == 0;
 }
 
 bool parse_release_manifest_json(const nlohmann::json& j,
@@ -2886,11 +2888,17 @@ void ReleaseChecker::launch_worker(
                 while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();
                 size_t p = 0;
                 while (p < line.size() && line[p] == ' ') ++p;
+                // Stop before trailing sections like "### Checksums (SHA-256)" once we have notes
+                if (p < line.size() && line[p] == '#') {
+                  if (!notes.empty()) break;
+                  continue;
+                }
                 if (p + 2 < line.size() && (line[p] == '-' || line[p] == '*') && line[p + 1] == ' ') {
                   std::string clean = line.substr(p + 2);
-                  // Strip basic markdown bold markers "**"
+                  // Strip basic markdown bold markers "**" and inline backticks "`"
                   size_t pos = 0;
                   while ((pos = clean.find("**", pos)) != std::string::npos) clean.erase(pos, 2);
+                  clean.erase(std::remove(clean.begin(), clean.end(), '`'), clean.end());
                   if (!clean.empty()) notes.push_back(clean);
                 }
               }

@@ -5417,6 +5417,10 @@ class RtAmpPlugin final : public ui::UiHostBridge {
     assets::detail::platform_open_browser("https://github.com/Reapertips/namstage/releases/latest");
   }
 
+  void request_open_feedback_url() override {
+    assets::detail::platform_open_browser("https://github.com/Reapertips/namstage/issues/new");
+  }
+
   bool request_copy_system_info() override {
     ui::UiSnapshot s{};
     read_snapshot(s);

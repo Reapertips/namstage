@@ -774,7 +774,7 @@ class DspChain {
           if (ol > blk_out_pk) blk_out_pk = ol;
           if (or_v > blk_out_pk) blk_out_pk = or_v;
         }
-        if (blk_in_pk >= 0.45f && blk_out_pk >= 0.90f) {
+        if (blk_in_pk >= 0.25f && blk_out_pk >= 0.85f) {
           feedback_hot_samples_ += nframes;
         } else {
           feedback_hot_samples_ = 0u;
@@ -784,7 +784,7 @@ class DspChain {
         } else {
           feedback_ceil_samples_ = 0u;
         }
-        const uint32_t hot_thresh = static_cast<uint32_t>(std::max(1.0, sample_rate_ * 0.20));
+        const uint32_t hot_thresh = static_cast<uint32_t>(std::max(1.0, sample_rate_ * 0.18));
         const uint32_t ceil_thresh = static_cast<uint32_t>(std::max(1.0, sample_rate_ * 0.32));
         if (feedback_hot_samples_ >= hot_thresh || feedback_ceil_samples_ >= ceil_thresh) {
           output_mute_.store(true, std::memory_order_release);
