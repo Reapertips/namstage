@@ -348,7 +348,6 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, PWSTR /*pC
   app.engine = std::make_unique<rt_amp::standalone::WinAudioMidiEngine>(app.plugin);
   rt_amp::attach_standalone_audio_bridge(app.plugin, app.engine.get());
   rt_amp::set_standalone_resize_callback(app.plugin, &on_standalone_plugin_resize, &app);
-  app.engine->start();
 
   if (!rt_amp::standalone::load_standalone_session(app.plugin)) {
     const std::string last_pid = app.engine->saved_last_preset_id();
@@ -422,6 +421,10 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, PWSTR /*pC
   }
 
   SetWindowLongPtrW(app.hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(&app));
+  if (app.engine) {
+    app.engine->set_parent_window(app.hwnd);
+    app.engine->start();
+  }
   enable_dark_titlebar(app.hwnd);
   DragAcceptFiles(app.hwnd, TRUE);
 

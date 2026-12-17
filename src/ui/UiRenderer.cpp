@@ -18,10 +18,17 @@
 #include <nlohmann/json.hpp>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 namespace rt_amp::ui {
 namespace {
+
+float cpu_logical_cores() noexcept {
+  static const float kCores =
+      static_cast<float>(std::max(1u, std::thread::hardware_concurrency()));
+  return kCores;
+}
 
 constexpr double kPi = 3.14159265358979323846;
 constexpr double kStartAngleDeg = 135.0;
@@ -6205,8 +6212,9 @@ void UiRenderer::build_layout() {
   {
     const int sr = std::max(8000, snap_.active_sample_rate_hz);
     const int buf = snap_.active_buffer_size_samples;
-    const float cpu = std::clamp(cpu_display_initialized_ ? displayed_cpu_pct_ : snap_.dsp_cpu_pct,
-                                 0.0f, 999.0f);
+    const float rt_cpu = std::clamp(cpu_display_initialized_ ? displayed_cpu_pct_ : snap_.dsp_cpu_pct,
+                                    0.0f, 999.0f);
+    const float cpu = rt_cpu / cpu_logical_cores();
     char cinfo[24]{};
     std::snprintf(cinfo, sizeof(cinfo), "CPU %.1f%%", cpu);
     char ainfo[64]{};
@@ -7141,30 +7149,37 @@ void UiRenderer::build_layout() {
   // v1.3 Audio & MIDI Settings Sheet + First-Launch Audio Setup (Standalone)
   layout_.audio_sheet_rect = {};
   layout_.audio_close_btn = {};
+  layout_.audio_driver_dd = {};
   layout_.audio_in_dd = {};
   layout_.audio_ch_dd = {};
   layout_.audio_out_dd = {};
   layout_.audio_test_btn = {};
   layout_.audio_sr_dd = {};
   layout_.audio_buf_dd = {};
+  layout_.audio_ctrl_panel_btn = {};
   layout_.audio_midi_devs.clear();
   layout_.audio_extfx_rescan_btn = {};
   layout_.audio_setup_mute_btn = {};
   layout_.audio_setup_continue_btn = {};
   if (active_overlay_ == OverlayKind::kAudioSettingsModal ||
+      active_overlay_ == OverlayKind::kAudioDriverMenu ||
       active_overlay_ == OverlayKind::kAudioInputMenu ||
       active_overlay_ == OverlayKind::kAudioChannelMenu ||
       active_overlay_ == OverlayKind::kAudioOutputMenu ||
       active_overlay_ == OverlayKind::kAudioSampleRateMenu ||
       active_overlay_ == OverlayKind::kAudioBufferMenu) {
-    const float sw = 448.0f;
+    const bool has_driver_row = (snap_.audio_state.audio_drivers.size() > 1u);
+    const bool has_ctrl_panel = snap_.audio_state.driver_has_control_panel;
+    const float sw = has_ctrl_panel ? 472.0f : 448.0f;
     const bool has_status_line =
-        (snap_.audio_state.input_muted || snap_.audio_state.feedback_risk);
+        (snap_.audio_state.input_muted || snap_.audio_state.feedback_risk ||
+         !snap_.audio_state.status_note.empty());
     const float status_h = has_status_line ? 24.0f : 0.0f;
+    const float driver_h = has_driver_row ? 40.0f : 0.0f;
     const size_t n_midi = std::clamp<size_t>(snap_.audio_state.midi_inputs.size(), 1u, 3u);
     const float sh = audio_setup_first_launch_mode_
-                         ? (272.0f + status_h)
-                         : (322.0f + status_h + static_cast<float>(n_midi) * 34.0f);
+                         ? (272.0f + driver_h + status_h)
+                         : (322.0f + driver_h + status_h + static_cast<float>(n_midi) * 34.0f);
     const float sx = (layout_.width - sw) * 0.5f;
     const float sy = (layout_.height - sh) * 0.5f;
     layout_.audio_sheet_rect = {sx, sy, sw, sh};
@@ -7173,6 +7188,10 @@ void UiRenderer::build_layout() {
     const float fx = sx + 140.0f;
     const float fw = sw - 156.0f;
     float ry = sy + 58.0f;
+    if (has_driver_row) {
+      layout_.audio_driver_dd = {fx, ry, fw, 28.0f};
+      ry += 40.0f;
+    }
     layout_.audio_in_dd = {fx, ry, fw - 62.0f, 28.0f};
     ry += 40.0f;
     layout_.audio_ch_dd = {fx, ry, fw, 28.0f};
@@ -7180,9 +7199,18 @@ void UiRenderer::build_layout() {
     layout_.audio_out_dd = {fx, ry, fw - 56.0f, 28.0f};
     layout_.audio_test_btn = {fx + fw - 48.0f, ry + 1.0f, 48.0f, 26.0f};
     ry += 40.0f;
-    const float half_w = (fw - 8.0f) * 0.5f;
-    layout_.audio_sr_dd = {fx, ry, half_w, 28.0f};
-    layout_.audio_buf_dd = {fx + half_w + 8.0f, ry, half_w, 28.0f};
+    if (has_ctrl_panel) {
+      const float cp_w = 94.0f;
+      const float sr_w = 96.0f;
+      const float buf_w = std::max(80.0f, fw - sr_w - cp_w - 12.0f);
+      layout_.audio_sr_dd = {fx, ry, sr_w, 28.0f};
+      layout_.audio_buf_dd = {fx + sr_w + 6.0f, ry, buf_w, 28.0f};
+      layout_.audio_ctrl_panel_btn = {fx + sr_w + 6.0f + buf_w + 6.0f, ry + 1.0f, cp_w, 26.0f};
+    } else {
+      const float half_w = (fw - 8.0f) * 0.5f;
+      layout_.audio_sr_dd = {fx, ry, half_w, 28.0f};
+      layout_.audio_buf_dd = {fx + half_w + 8.0f, ry, half_w, 28.0f};
+    }
     if (audio_setup_first_launch_mode_) {
       const float fy = ry + 42.0f + status_h + 12.0f;
       layout_.audio_setup_mute_btn = {sx + 16.0f, fy, 92.0f, 28.0f};
@@ -15579,6 +15607,7 @@ void UiRenderer::draw_bottom_bar(BLContext& ctx, float scale) {
   if (!layout_.util_settings_btn.empty()) {
     const UiRect& st = layout_.util_settings_btn;
     const bool st_act = (active_overlay_ == OverlayKind::kAudioSettingsModal ||
+                         active_overlay_ == OverlayKind::kAudioDriverMenu ||
                          active_overlay_ == OverlayKind::kAudioInputMenu ||
                          active_overlay_ == OverlayKind::kAudioChannelMenu ||
                          active_overlay_ == OverlayKind::kAudioOutputMenu ||
@@ -15647,8 +15676,9 @@ void UiRenderer::draw_bottom_bar(BLContext& ctx, float scale) {
     }
     const int sr = std::max(8000, snap_.active_sample_rate_hz);
     const int buf = snap_.active_buffer_size_samples;
-    const float cpu = std::clamp(cpu_display_initialized_ ? displayed_cpu_pct_ : snap_.dsp_cpu_pct,
-                                 0.0f, 999.0f);
+    const float rt_cpu = std::clamp(cpu_display_initialized_ ? displayed_cpu_pct_ : snap_.dsp_cpu_pct,
+                                    0.0f, 999.0f);
+    const float cpu = rt_cpu / cpu_logical_cores();
     char cinfo[24]{};
     std::snprintf(cinfo, sizeof(cinfo), "CPU %.1f%%", cpu);
     char ainfo[64]{};
@@ -15669,9 +15699,9 @@ void UiRenderer::draw_bottom_bar(BLContext& ctx, float scale) {
       }
     }
     const uint32_t cpu_col =
-        (cpu >= 80.0f) ? colors::kRedText
-                       : ((cpu >= 50.0f) ? colors::kAmber
-                                         : ((cpu_hov || cpu_pop_open) ? colors::kSoft : colors::kDim));
+        (rt_cpu >= 80.0f) ? colors::kRedText
+                          : ((rt_cpu >= 50.0f) ? colors::kAmber
+                                               : ((cpu_hov || cpu_pop_open) ? colors::kSoft : colors::kDim));
     draw_text_line(ctx, cr.x + cr.w - 3.0f, t2cy, cinfo, 11.0f, 500, cpu_col, 1);
     draw_text_line(ctx, ai.x + ai.w - 2.0f, t2cy, ainfo, 11.0f, 500,
                    ai_hov ? colors::kSoft : colors::kDim, 1);
@@ -15685,14 +15715,16 @@ void UiRenderer::draw_cpu_breakdown_popover(BLContext& ctx) {
   if (r.empty()) return;
   draw_floating_popover_surface(ctx, r, kPopRadius);
 
-  const float total_cpu =
+  const float cores = cpu_logical_cores();
+  const float rt_cpu =
       std::clamp(cpu_display_initialized_ ? displayed_cpu_pct_ : snap_.dsp_cpu_pct, 0.0f, 999.0f);
+  const float total_cpu = rt_cpu / cores;
   char tot_buf[24]{};
   std::snprintf(tot_buf, sizeof(tot_buf), "%.1f%%", total_cpu);
   const uint32_t tot_col =
-      (total_cpu >= 80.0f) ? colors::kRedText
-                           : ((total_cpu >= 50.0f) ? colors::kAmber : colors::kSoft);
-  draw_text_line(ctx, r.x + 14.0f, r.y + 18.0f, "DSP CPU Breakdown", 12.0f, 600, colors::kText, -1);
+      (rt_cpu >= 80.0f) ? colors::kRedText
+                        : ((rt_cpu >= 50.0f) ? colors::kAmber : colors::kSoft);
+  draw_text_line(ctx, r.x + 14.0f, r.y + 18.0f, "CPU Breakdown", 12.0f, 600, colors::kText, -1);
   draw_text_line(ctx, r.x + r.w - 14.0f, r.y + 18.0f, tot_buf, 11.5f, 600, tot_col, 1);
   ctx.fill_rect(BLRect(r.x + 10.0f, r.y + 35.5f, r.w - 20.0f, 1.0f), rgba(colors::kPopLine));
 
@@ -15703,7 +15735,7 @@ void UiRenderer::draw_cpu_breakdown_popover(BLContext& ctx) {
   for (const auto& s : sorted) {
     if (s.enabled && s.cpu_pct > max_pct) max_pct = s.cpu_pct;
   }
-  max_pct = std::max(max_pct, total_cpu);
+  max_pct = std::max(max_pct, rt_cpu);
 
   if (layout_.cpu_popover_rows.empty()) {
     draw_text_line(ctx, r.x + r.w * 0.5f, r.y + 54.0f, "No active modules in chain", 11.0f, 500,
@@ -15748,8 +15780,13 @@ void UiRenderer::draw_cpu_breakdown_popover(BLContext& ctx) {
 
       // Percentage or Off
       if (st.enabled) {
+        const float mod_cpu = std::clamp(st.cpu_pct, 0.0f, 999.0f) / cores;
         char pbuf[16]{};
-        std::snprintf(pbuf, sizeof(pbuf), "%.1f%%", std::clamp(st.cpu_pct, 0.0f, 999.0f));
+        if (mod_cpu < 0.05f && st.cpu_pct > 0.01f) {
+          std::snprintf(pbuf, sizeof(pbuf), "<0.1%%");
+        } else {
+          std::snprintf(pbuf, sizeof(pbuf), "%.1f%%", mod_cpu);
+        }
         draw_text_line(ctx, hit.pwr_btn.x - 8.0f, cy, pbuf, 11.0f, 500, colors::kSoft, 1);
       } else {
         draw_text_line(ctx, hit.pwr_btn.x - 8.0f, cy, "Off", 10.5f, 500, colors::kDim, 1);
@@ -15761,12 +15798,15 @@ void UiRenderer::draw_cpu_breakdown_popover(BLContext& ctx) {
 
   const float ftr_y = r.y + r.h - 28.0f;
   ctx.fill_rect(BLRect(r.x + 10.0f, ftr_y, r.w - 20.0f, 1.0f), rgba(colors::kPopLine));
-  std::string ftr_msg = "Bypassed modules use ~0% CPU";
+  char ftr_buf[96]{};
   if (sorted.size() > layout_.cpu_popover_rows.size()) {
-    ftr_msg = "+" + std::to_string(sorted.size() - layout_.cpu_popover_rows.size()) +
-              " more \xC2\xB7 Bypassed use ~0% CPU";
+    std::snprintf(ftr_buf, sizeof(ftr_buf), "+%zu more \xC2\xB7 Audio thread: %.0f%%",
+                  sorted.size() - layout_.cpu_popover_rows.size(), rt_cpu);
+  } else {
+    std::snprintf(ftr_buf, sizeof(ftr_buf), "Audio thread: %.0f%% \xC2\xB7 Bypassed use ~0%%",
+                  rt_cpu);
   }
-  draw_text_line(ctx, r.x + 14.0f, ftr_y + 14.5f, ftr_msg.c_str(), 10.5f, 500,
+  draw_text_line(ctx, r.x + 14.0f, ftr_y + 14.5f, ftr_buf, 10.5f, 500,
                  colors::kDim, -1, r.w - 28.0f);
 }
 
@@ -16270,19 +16310,31 @@ void UiRenderer::draw_menu_popup(BLContext& ctx) {
           (std::abs((snap_.ui_zoom / kUiZoomBaseline) * 100.0f - static_cast<float>(kZooms[i])) < 2.0f);
       rows.push_back({zbuf, 9, kZooms[i], sel_z, false, false, {}});
     }
+  } else if (active_overlay_ == OverlayKind::kAudioDriverMenu) {
+    for (size_t i = 0; i < snap_.audio_state.audio_drivers.size(); ++i) {
+      rows.push_back({snap_.audio_state.audio_drivers[i], 17, static_cast<int>(i),
+                      static_cast<int>(i) == snap_.audio_state.active_audio_driver, false, false,
+                      {}});
+    }
   } else if (active_overlay_ == OverlayKind::kAudioInputMenu) {
-    rows.push_back({"None (Muted)", 10, -1, snap_.audio_state.active_input_device < 0, false, false,
-                    {}});
+    if (!snap_.audio_state.driver_is_single_device) {
+      rows.push_back({"None (Muted)", 10, -1, snap_.audio_state.active_input_device < 0, false,
+                      false, {}});
+    }
     for (size_t i = 0; i < snap_.audio_state.input_devices.size(); ++i) {
       rows.push_back({snap_.audio_state.input_devices[i], 10, static_cast<int>(i),
                       static_cast<int>(i) == snap_.audio_state.active_input_device, false,
-                      i == 0, {}});
+                      (!snap_.audio_state.driver_is_single_device && i == 0), {}});
     }
   } else if (active_overlay_ == OverlayKind::kAudioChannelMenu) {
+    if (snap_.audio_state.driver_is_single_device) {
+      rows.push_back({"None (Muted)", 11, -1, snap_.audio_state.active_input_channel < 0, false,
+                      false, {}});
+    }
     for (size_t i = 0; i < snap_.audio_state.input_channels.size(); ++i) {
       rows.push_back({snap_.audio_state.input_channels[i], 11, static_cast<int>(i),
-                      static_cast<int>(i) == snap_.audio_state.active_input_channel, false, false,
-                      {}});
+                      static_cast<int>(i) == snap_.audio_state.active_input_channel, false,
+                      (snap_.audio_state.driver_is_single_device && i == 0), {}});
     }
   } else if (active_overlay_ == OverlayKind::kAudioOutputMenu) {
     for (size_t i = 0; i < snap_.audio_state.output_devices.size(); ++i) {
@@ -16419,7 +16471,8 @@ void UiRenderer::draw_menu_popup(BLContext& ctx) {
   const float base_row_h = board_anchored_add ? 20.5f : (is_cat_mod_menu ? 24.0f : 26.0f);
   const float hdr_row_h = board_anchored_add ? 17.0f : 19.0f;
   const bool is_audio_menu =
-      (active_overlay_ == OverlayKind::kAudioInputMenu ||
+      (active_overlay_ == OverlayKind::kAudioDriverMenu ||
+       active_overlay_ == OverlayKind::kAudioInputMenu ||
        active_overlay_ == OverlayKind::kAudioChannelMenu ||
        active_overlay_ == OverlayKind::kAudioOutputMenu ||
        active_overlay_ == OverlayKind::kAudioSampleRateMenu ||
@@ -19014,18 +19067,35 @@ void UiRenderer::draw_audio_settings_modal(BLContext& ctx) {
   };
 
   const auto& as = snap_.audio_state;
-  const bool input_muted = as.input_muted || as.active_input_device < 0;
+  const bool single_dev = as.driver_is_single_device;
+  const bool input_muted = as.input_muted || (!single_dev && as.active_input_device < 0) ||
+                           (single_dev && as.active_input_channel < 0);
+  const std::string drv_name =
+      (as.active_audio_driver >= 0 &&
+       static_cast<size_t>(as.active_audio_driver) < as.audio_drivers.size())
+          ? as.audio_drivers[static_cast<size_t>(as.active_audio_driver)]
+          : std::string("Default");
   const std::string in_name =
-      (!input_muted && static_cast<size_t>(as.active_input_device) < as.input_devices.size())
-          ? as.input_devices[static_cast<size_t>(as.active_input_device)]
-          : std::string("None (Muted)");
+      single_dev
+          ? ((as.active_input_device >= 0 &&
+              static_cast<size_t>(as.active_input_device) < as.input_devices.size())
+                 ? as.input_devices[static_cast<size_t>(as.active_input_device)]
+                 : std::string("No ASIO Driver"))
+          : ((!input_muted && static_cast<size_t>(as.active_input_device) < as.input_devices.size())
+                 ? as.input_devices[static_cast<size_t>(as.active_input_device)]
+                 : std::string("None (Muted)"));
   const std::string ch_name =
-      input_muted
-          ? std::string("—")
-          : ((as.active_input_channel >= 0 &&
+      single_dev
+          ? ((as.active_input_channel >= 0 &&
               static_cast<size_t>(as.active_input_channel) < as.input_channels.size())
                  ? as.input_channels[static_cast<size_t>(as.active_input_channel)]
-                 : std::string("Input 1 (Mono)"));
+                 : std::string("None (Muted)"))
+          : (input_muted
+                 ? std::string("-")
+                 : ((as.active_input_channel >= 0 &&
+                     static_cast<size_t>(as.active_input_channel) < as.input_channels.size())
+                        ? as.input_channels[static_cast<size_t>(as.active_input_channel)]
+                        : std::string("Input 1 (Mono)")));
   const std::string out_name =
       (as.active_output_device >= 0 &&
        static_cast<size_t>(as.active_output_device) < as.output_devices.size())
@@ -19040,10 +19110,16 @@ void UiRenderer::draw_audio_settings_modal(BLContext& ctx) {
       1000.0;
   std::snprintf(buf_buf, sizeof(buf_buf), "%d (%.1f ms)", as.active_buffer_size, ms);
 
-  draw_text_line(ctx, r.x + 16.0f, layout_.audio_in_dd.y + 14.0f, "Audio Input", 12.5f, 600,
+  if (!layout_.audio_driver_dd.empty()) {
+    draw_text_line(ctx, r.x + 16.0f, layout_.audio_driver_dd.y + 14.0f, "Driver", 12.5f, 600,
+                   colors::kMuted, -1);
+    draw_dd(layout_.audio_driver_dd, drv_name, active_overlay_ == OverlayKind::kAudioDriverMenu);
+  }
+
+  draw_text_line(ctx, r.x + 16.0f, layout_.audio_in_dd.y + 14.0f, "Audio Device", 12.5f, 600,
                  colors::kMuted, -1);
-  draw_dd(layout_.audio_in_dd, in_name, active_overlay_ == OverlayKind::kAudioInputMenu, false,
-          input_muted);
+  draw_dd(layout_.audio_in_dd, in_name, active_overlay_ == OverlayKind::kAudioInputMenu,
+          single_dev && as.input_devices.empty(), !single_dev && input_muted);
 
   // Mini live input meter
   const UiRect mr{layout_.audio_in_dd.x + layout_.audio_in_dd.w + 8.0f,
@@ -19063,12 +19139,14 @@ void UiRenderer::draw_audio_settings_modal(BLContext& ctx) {
 
   draw_text_line(ctx, r.x + 16.0f, layout_.audio_ch_dd.y + 14.0f, "Input Channel", 12.5f, 600,
                  colors::kMuted, -1);
+  const bool ch_disabled = single_dev ? as.input_channels.empty() : input_muted;
   draw_dd(layout_.audio_ch_dd, ch_name, active_overlay_ == OverlayKind::kAudioChannelMenu,
-          input_muted);
+          ch_disabled, single_dev && input_muted);
 
-  draw_text_line(ctx, r.x + 16.0f, layout_.audio_out_dd.y + 14.0f, "Audio Output", 12.5f, 600,
-                 colors::kMuted, -1);
-  draw_dd(layout_.audio_out_dd, out_name, active_overlay_ == OverlayKind::kAudioOutputMenu);
+  draw_text_line(ctx, r.x + 16.0f, layout_.audio_out_dd.y + 14.0f,
+                 single_dev ? "Output Channels" : "Audio Output", 12.5f, 600, colors::kMuted, -1);
+  draw_dd(layout_.audio_out_dd, out_name, active_overlay_ == OverlayKind::kAudioOutputMenu,
+          as.output_devices.empty());
   {
     const UiRect& tb = layout_.audio_test_btn;
     const bool hov = tb.contains(hover_x_, hover_y_);
@@ -19086,18 +19164,42 @@ void UiRenderer::draw_audio_settings_modal(BLContext& ctx) {
                  colors::kMuted, -1);
   draw_dd(layout_.audio_sr_dd, sr_buf, active_overlay_ == OverlayKind::kAudioSampleRateMenu);
   draw_dd(layout_.audio_buf_dd, buf_buf, active_overlay_ == OverlayKind::kAudioBufferMenu);
+  if (!layout_.audio_ctrl_panel_btn.empty()) {
+    const UiRect& cp = layout_.audio_ctrl_panel_btn;
+    const bool hov = cp.contains(hover_x_, hover_y_);
+    ctx.fill_round_rect(BLRoundRect(cp.x, cp.y, cp.w, cp.h, kPillRadius),
+                        rgba(hov ? colors::kSel : colors::kCard));
+    ctx.set_stroke_width(1.0);
+    ctx.stroke_round_rect(
+        BLRoundRect(cp.x + 0.5f, cp.y + 0.5f, cp.w - 1.0f, cp.h - 1.0f, kPillRadius),
+        rgba(colors::kBorderMid));
+    draw_text_line(ctx, cp.x + cp.w * 0.5f, cp.y + cp.h * 0.5f, "Control Panel", 11.5f, 600,
+                   hov ? colors::kText : colors::kSoft, 0);
+  }
 
-  // Single quiet inline status line (muted or laptop feedback risk)
-  const bool has_status_line = (input_muted || as.feedback_risk);
+  // Single quiet inline status line (muted, feedback risk, or driver status note)
+  const bool has_status_line = (input_muted || as.feedback_risk || !as.status_note.empty());
   const float status_h = has_status_line ? 24.0f : 0.0f;
   if (has_status_line) {
     const float sy_status = layout_.audio_sr_dd.y + 44.0f;
-    const uint32_t dot_col = input_muted ? colors::kAmber : colors::kRed;
-    const uint32_t txt_col = input_muted ? colors::kSoft : colors::kRedText;
-    const char* msg = input_muted ? "Input muted to prevent laptop mic feedback."
-                                  : "Built-in mic + speakers will cause feedback.";
+    const uint32_t dot_col = as.feedback_risk ? colors::kRed : colors::kAmber;
+    const uint32_t txt_col = as.feedback_risk ? colors::kRedText : colors::kSoft;
+    std::string msg;
+    if (as.feedback_risk) {
+      msg = "Built-in mic + speakers will cause feedback.";
+    } else if (!as.status_note.empty()) {
+      msg = as.status_note;
+    } else if (audio_setup_first_launch_mode_ && input_muted) {
+      msg = single_dev ? "Input starts muted to prevent feedback. Pick an Input Channel."
+                       : "Input starts muted to prevent feedback. Select your Audio Device.";
+    } else if (as.auto_muted_feedback) {
+      msg = "Input muted to prevent built-in mic feedback.";
+    } else {
+      msg = single_dev ? "Input is muted. Pick an Input Channel to play."
+                       : "Input is muted. Select an Audio Device to play.";
+    }
     ctx.fill_circle(BLCircle(r.x + 20.0f, sy_status, 3.0f), rgba(dot_col));
-    draw_text_line(ctx, r.x + 31.0f, sy_status, msg, 12.0f, 500, txt_col, -1, r.w - 48.0f);
+    draw_text_line(ctx, r.x + 31.0f, sy_status, msg.c_str(), 11.5f, 500, txt_col, -1, r.w - 48.0f);
   }
 
   const float div_y = layout_.audio_sr_dd.y + 42.0f + status_h;
@@ -20150,7 +20252,8 @@ void UiRenderer::draw_overlay(BLContext& ctx) {
     draw_menu_popup(ctx);
   } else if (active_overlay_ == OverlayKind::kAudioSettingsModal) {
     draw_audio_settings_modal(ctx);
-  } else if (active_overlay_ == OverlayKind::kAudioInputMenu ||
+  } else if (active_overlay_ == OverlayKind::kAudioDriverMenu ||
+             active_overlay_ == OverlayKind::kAudioInputMenu ||
              active_overlay_ == OverlayKind::kAudioChannelMenu ||
              active_overlay_ == OverlayKind::kAudioOutputMenu ||
              active_overlay_ == OverlayKind::kAudioSampleRateMenu ||
@@ -22871,8 +22974,9 @@ void UiRenderer::execute_menu_action(const UiMenuItemHit& item) {
     active_overlay_ = OverlayKind::kNone;
     return;
   }
-  if (item.action_kind >= 10 && item.action_kind <= 14) {
-    if (item.action_kind == 10) bridge_->set_audio_input_device(item.item_index);
+  if ((item.action_kind >= 10 && item.action_kind <= 14) || item.action_kind == 17) {
+    if (item.action_kind == 17) bridge_->set_audio_driver(item.item_index);
+    else if (item.action_kind == 10) bridge_->set_audio_input_device(item.item_index);
     else if (item.action_kind == 11) bridge_->set_audio_input_channel(item.item_index);
     else if (item.action_kind == 12) bridge_->set_audio_output_device(item.item_index);
     else if (item.action_kind == 13) bridge_->set_audio_sample_rate(item.item_index);
@@ -23353,11 +23457,15 @@ void UiRenderer::update_cursor_hint(float x, float y, uint32_t mods) {
   }
   if (active_overlay_ == OverlayKind::kAudioSettingsModal) {
     const bool ch_clickable =
-        !snap_.audio_state.input_muted && layout_.audio_ch_dd.contains(x, y);
-    if (layout_.audio_close_btn.contains(x, y) || layout_.audio_in_dd.contains(x, y) ||
-        ch_clickable || layout_.audio_out_dd.contains(x, y) ||
+        (snap_.audio_state.driver_is_single_device
+             ? !snap_.audio_state.input_channels.empty()
+             : !snap_.audio_state.input_muted) &&
+        layout_.audio_ch_dd.contains(x, y);
+    if (layout_.audio_close_btn.contains(x, y) || layout_.audio_driver_dd.contains(x, y) ||
+        layout_.audio_in_dd.contains(x, y) || ch_clickable || layout_.audio_out_dd.contains(x, y) ||
         layout_.audio_test_btn.contains(x, y) || layout_.audio_sr_dd.contains(x, y) ||
-        layout_.audio_buf_dd.contains(x, y) || layout_.audio_extfx_rescan_btn.contains(x, y) ||
+        layout_.audio_buf_dd.contains(x, y) || layout_.audio_ctrl_panel_btn.contains(x, y) ||
+        layout_.audio_extfx_rescan_btn.contains(x, y) ||
         layout_.audio_setup_mute_btn.contains(x, y) ||
         layout_.audio_setup_continue_btn.contains(x, y)) {
       cursor_hint_ = UiCursorHint::kPointer;
@@ -24001,14 +24109,22 @@ bool UiRenderer::on_pointer_down(float x, float y, uint32_t button, uint32_t mod
       build_layout();
       return true;
     }
-    if (layout_.audio_in_dd.contains(x, y)) {
+    if (!layout_.audio_driver_dd.empty() && layout_.audio_driver_dd.contains(x, y) &&
+        !snap_.audio_state.audio_drivers.empty()) {
+      menu_anchor_ = layout_.audio_driver_dd;
+      active_overlay_ = OverlayKind::kAudioDriverMenu;
+      build_layout();
+      return true;
+    }
+    if (layout_.audio_in_dd.contains(x, y) &&
+        (!snap_.audio_state.driver_is_single_device || !snap_.audio_state.input_devices.empty())) {
       menu_anchor_ = layout_.audio_in_dd;
       active_overlay_ = OverlayKind::kAudioInputMenu;
       build_layout();
       return true;
     }
-    if (!snap_.audio_state.input_muted && layout_.audio_ch_dd.contains(x, y) &&
-        !snap_.audio_state.input_channels.empty()) {
+    if ((snap_.audio_state.driver_is_single_device || !snap_.audio_state.input_muted) &&
+        layout_.audio_ch_dd.contains(x, y) && !snap_.audio_state.input_channels.empty()) {
       menu_anchor_ = layout_.audio_ch_dd;
       active_overlay_ = OverlayKind::kAudioChannelMenu;
       build_layout();
@@ -24030,10 +24146,22 @@ bool UiRenderer::on_pointer_down(float x, float y, uint32_t button, uint32_t mod
       build_layout();
       return true;
     }
-    if (layout_.audio_buf_dd.contains(x, y) && !snap_.audio_state.buffer_sizes.empty()) {
-      menu_anchor_ = layout_.audio_buf_dd;
-      active_overlay_ = OverlayKind::kAudioBufferMenu;
-      build_layout();
+    if (layout_.audio_buf_dd.contains(x, y)) {
+      if (snap_.audio_state.buffer_size_managed_by_driver &&
+          snap_.audio_state.driver_has_control_panel && bridge_) {
+        bridge_->open_audio_driver_control_panel();
+        return true;
+      }
+      if (!snap_.audio_state.buffer_sizes.empty()) {
+        menu_anchor_ = layout_.audio_buf_dd;
+        active_overlay_ = OverlayKind::kAudioBufferMenu;
+        build_layout();
+        return true;
+      }
+    }
+    if (!layout_.audio_ctrl_panel_btn.empty() && layout_.audio_ctrl_panel_btn.contains(x, y) &&
+        bridge_) {
+      bridge_->open_audio_driver_control_panel();
       return true;
     }
     if (!audio_setup_first_launch_mode_ && layout_.audio_extfx_rescan_btn.contains(x, y) &&
@@ -24321,6 +24449,7 @@ bool UiRenderer::on_pointer_down(float x, float y, uint32_t button, uint32_t mod
       active_overlay_ == OverlayKind::kT3kAccountMenu ||
       active_overlay_ == OverlayKind::kT3kToneContextMenu ||
       active_overlay_ == OverlayKind::kBoardCanvasMenu ||
+      active_overlay_ == OverlayKind::kAudioDriverMenu ||
       active_overlay_ == OverlayKind::kAudioInputMenu ||
       active_overlay_ == OverlayKind::kAudioChannelMenu ||
       active_overlay_ == OverlayKind::kAudioOutputMenu ||
@@ -24329,7 +24458,8 @@ bool UiRenderer::on_pointer_down(float x, float y, uint32_t button, uint32_t mod
       active_overlay_ == OverlayKind::kMetronomeSoundMenu ||
       active_overlay_ == OverlayKind::kMetronomeRhythmMenu) {
     const bool was_audio_menu =
-        (active_overlay_ == OverlayKind::kAudioInputMenu ||
+        (active_overlay_ == OverlayKind::kAudioDriverMenu ||
+         active_overlay_ == OverlayKind::kAudioInputMenu ||
          active_overlay_ == OverlayKind::kAudioChannelMenu ||
          active_overlay_ == OverlayKind::kAudioOutputMenu ||
          active_overlay_ == OverlayKind::kAudioSampleRateMenu ||
@@ -30910,6 +31040,7 @@ bool UiRenderer::on_key_down(uint32_t key, uint32_t mods) {
        active_overlay_ == OverlayKind::kRenameAssetModal ||
        active_overlay_ == OverlayKind::kFullRigDropModal ||
        active_overlay_ == OverlayKind::kAudioSettingsModal ||
+       active_overlay_ == OverlayKind::kAudioDriverMenu ||
        active_overlay_ == OverlayKind::kAudioInputMenu ||
        active_overlay_ == OverlayKind::kAudioChannelMenu ||
        active_overlay_ == OverlayKind::kAudioOutputMenu ||
@@ -30942,7 +31073,8 @@ bool UiRenderer::on_key_down(uint32_t key, uint32_t mods) {
       build_layout();
       return true;
     }
-    if (active_overlay_ == OverlayKind::kAudioInputMenu ||
+    if (active_overlay_ == OverlayKind::kAudioDriverMenu ||
+        active_overlay_ == OverlayKind::kAudioInputMenu ||
         active_overlay_ == OverlayKind::kAudioChannelMenu ||
         active_overlay_ == OverlayKind::kAudioOutputMenu ||
         active_overlay_ == OverlayKind::kAudioSampleRateMenu ||

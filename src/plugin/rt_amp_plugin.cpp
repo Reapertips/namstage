@@ -23,6 +23,7 @@
 #include <clap/ext/gui.h>
 #include <clap/ext/latency.h>
 #include <clap/ext/note-ports.h>
+#include <thread>
 #include <clap/ext/preset-load.h>
 #include <clap/factory/preset-discovery.h>
 #include <nlohmann/json.hpp>
@@ -886,10 +887,12 @@ class RtAmpPlugin final : public ui::UiHostBridge {
       out.active_sample_rate_hz = out.audio_state.active_sample_rate;
       out.active_buffer_size_samples = out.audio_state.active_buffer_size;
       out.roundtrip_latency_ms =
-          (out.active_sample_rate_hz > 0 && out.active_buffer_size_samples > 0)
-              ? (static_cast<float>(out.active_buffer_size_samples) /
-                 static_cast<float>(out.active_sample_rate_hz) * 1000.0f)
-              : 0.0f;
+          (out.audio_state.reported_latency_ms > 0.0f)
+              ? out.audio_state.reported_latency_ms
+              : ((out.active_sample_rate_hz > 0 && out.active_buffer_size_samples > 0)
+                     ? (static_cast<float>(out.active_buffer_size_samples) /
+                        static_cast<float>(out.active_sample_rate_hz) * 1000.0f)
+                     : 0.0f);
     } else {
       out.is_standalone = false;
       out.audio_state = {};
@@ -5434,9 +5437,10 @@ class RtAmpPlugin final : public ui::UiHostBridge {
     }
     os << "Audio: " << s.active_sample_rate_hz << " Hz, " << s.active_buffer_size_samples
        << " smp, ";
-    char lat_buf[32]{};
-    std::snprintf(lat_buf, sizeof(lat_buf), "%.1f ms, CPU %.1f%%", s.roundtrip_latency_ms,
-                  s.dsp_cpu_pct);
+    const float cores = static_cast<float>(std::max(1u, std::thread::hardware_concurrency()));
+    char lat_buf[64]{};
+    std::snprintf(lat_buf, sizeof(lat_buf), "%.1f ms, CPU %.1f%% (%.1f%% 1-core)",
+                  s.roundtrip_latency_ms, s.dsp_cpu_pct / cores, s.dsp_cpu_pct);
     os << lat_buf << "\n";
     os << "UI Zoom: " << static_cast<int>(std::lround((s.ui_zoom / ui::kUiZoomBaseline) * 100.0f)) << "%\n";
     os << "Active Preset: " << (s.active_preset_name.empty() ? "(none)" : s.active_preset_name)
@@ -5718,6 +5722,11 @@ class RtAmpPlugin final : public ui::UiHostBridge {
   }
 
   // Standalone Audio & MIDI Device Settings overrides
+  void set_audio_driver(int index) override {
+    if (standalone_audio_bridge_) standalone_audio_bridge_->select_audio_driver(index);
+    if (gui_view_) gui_view_->request_redraw();
+  }
+
   void set_audio_input_device(int index) override {
     if (standalone_audio_bridge_) standalone_audio_bridge_->select_input_device(index);
     if (gui_view_) gui_view_->request_redraw();
@@ -5740,6 +5749,11 @@ class RtAmpPlugin final : public ui::UiHostBridge {
 
   void set_audio_buffer_size(int buffer_size) override {
     if (standalone_audio_bridge_) standalone_audio_bridge_->select_buffer_size(buffer_size);
+    if (gui_view_) gui_view_->request_redraw();
+  }
+
+  void open_audio_driver_control_panel() override {
+    if (standalone_audio_bridge_) standalone_audio_bridge_->open_audio_control_panel();
     if (gui_view_) gui_view_->request_redraw();
   }
 

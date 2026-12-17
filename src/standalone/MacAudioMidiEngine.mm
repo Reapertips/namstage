@@ -321,7 +321,8 @@ struct MacAudioMidiEngine::Impl {
     saved_output_uid_ = j.value("output_uid", std::string());
     active_input_channel_ = std::max(0, j.value("input_channel", 0));
     active_sample_rate_ = j.value("sample_rate", 48000);
-    active_buffer_size_ = j.value("buffer_size", 64);
+    preferred_buffer_size_ = std::clamp(j.value("buffer_size", 64), 32, 512);
+    active_buffer_size_ = preferred_buffer_size_;
     last_preset_id_ = j.value("last_preset_id", std::string());
     audio_setup_completed_ =
         j.contains("audio_setup_completed") ? j.value("audio_setup_completed", true) : true;
@@ -353,7 +354,7 @@ struct MacAudioMidiEngine::Impl {
         {"output_uid", out_uid},
         {"input_channel", active_input_channel_},
         {"sample_rate", active_sample_rate_},
-        {"buffer_size", active_buffer_size_},
+        {"buffer_size", preferred_buffer_size_},
         {"audio_setup_completed", audio_setup_completed_},
         {"enabled_midi_names", std::move(midi_arr)},
         {"last_preset_id", last_preset_id_},
@@ -423,45 +424,21 @@ struct MacAudioMidiEngine::Impl {
     const AudioObjectID def_out = default_system_device(kAudioHardwarePropertyDefaultOutputDevice);
     const AudioObjectID def_in = default_system_device(kAudioHardwarePropertyDefaultInputDevice);
 
-    if (!audio_setup_completed_ && saved_input_uid_.empty()) {
-      // First launch: prefer an external audio interface if connected; otherwise auto-mute
-      // built-in mic when built-in speakers are active to prevent laptop feedback loops.
-      int ext_in = -1;
-      for (size_t i = 0; i < input_devices_.size(); ++i) {
-        if (input_devices_[i].is_external_interface) {
-          ext_in = static_cast<int>(i);
+    if (!audio_setup_completed_) {
+      // First launch: ALWAYS start with input muted to prevent acoustic/mic feedback loops,
+      // while picking the best output (preferring an external interface if connected).
+      int ext_out = -1;
+      for (size_t i = 0; i < output_devices_.size(); ++i) {
+        if (output_devices_[i].is_external_interface) {
+          ext_out = static_cast<int>(i);
           break;
         }
       }
-      if (ext_in >= 0) {
-        active_in_idx_ = ext_in;
-        const std::string& ext_uid = input_devices_[static_cast<size_t>(ext_in)].uid;
-        int ext_out = -1;
-        for (size_t i = 0; i < output_devices_.size(); ++i) {
-          if (output_devices_[i].uid == ext_uid) {
-            ext_out = static_cast<int>(i);
-            break;
-          }
-        }
-        active_out_idx_ = (ext_out >= 0) ? ext_out : pick_device(output_devices_, saved_output_uid_, def_out);
-      } else {
-        active_out_idx_ = pick_device(output_devices_, saved_output_uid_, def_out);
-        const int cand_in = pick_device(input_devices_, std::string(), def_in);
-        const bool in_is_builtin =
-            (cand_in >= 0 && static_cast<size_t>(cand_in) < input_devices_.size() &&
-             input_devices_[static_cast<size_t>(cand_in)].is_builtin_mic);
-        const bool out_is_speakers =
-            (active_out_idx_ >= 0 && static_cast<size_t>(active_out_idx_) < output_devices_.size() &&
-             output_devices_[static_cast<size_t>(active_out_idx_)].is_builtin_speakers);
-        if (in_is_builtin && out_is_speakers) {
-          active_in_idx_ = -1;
-          saved_input_uid_ = kInputMutedUid;
-          auto_muted_feedback_ = true;
-        } else {
-          active_in_idx_ = cand_in;
-          auto_muted_feedback_ = false;
-        }
-      }
+      active_out_idx_ =
+          (ext_out >= 0) ? ext_out : pick_device(output_devices_, saved_output_uid_, def_out);
+      active_in_idx_ = -1;
+      saved_input_uid_ = kInputMutedUid;
+      auto_muted_feedback_ = false;
     } else {
       active_out_idx_ = pick_device(output_devices_, saved_output_uid_, def_out);
       if (saved_input_uid_ == kInputMutedUid) {
@@ -534,9 +511,13 @@ struct MacAudioMidiEngine::Impl {
       }
     }
     buffer_sizes_ = {32, 64, 128, 256, 512};
+    if (std::find(buffer_sizes_.begin(), buffer_sizes_.end(), preferred_buffer_size_) ==
+        buffer_sizes_.end()) {
+      preferred_buffer_size_ = 64;
+    }
     if (std::find(buffer_sizes_.begin(), buffer_sizes_.end(), active_buffer_size_) ==
         buffer_sizes_.end()) {
-      active_buffer_size_ = 64;
+      active_buffer_size_ = preferred_buffer_size_;
     }
   }
 
@@ -697,9 +678,23 @@ struct MacAudioMidiEngine::Impl {
     }
     const int hw_sr = get_device_sample_rate(out_dev_);
     const int hw_buf = get_device_buffer_size(out_dev_);
-    if (hw_sr != active_sample_rate_ || hw_buf != active_buffer_size_) {
+    if (hw_sr != active_sample_rate_) {
       sample_rates_ = audio_device_sample_rates(out_dev_);
       start_audio_locked(false);
+    } else if (hw_buf != active_buffer_size_) {
+      // If another app or driver wake-up bumped buffer size larger than our preference,
+      // re-assert preferred_buffer_size_ once instead of silently drifting to 512 samples!
+      if (hw_buf > preferred_buffer_size_ && !buf_reasserted_for_session_) {
+        buf_reasserted_for_session_ = true;
+        set_device_buffer_size(out_dev_, preferred_buffer_size_);
+        if (in_dev_ != kAudioObjectUnknown && in_dev_ != out_dev_) {
+          set_device_buffer_size(in_dev_, preferred_buffer_size_);
+        }
+        const int settled = get_device_buffer_size(out_dev_);
+        if (settled > 0) active_buffer_size_ = settled;
+      } else if (hw_buf > 0) {
+        active_buffer_size_ = hw_buf;
+      }
     }
   }
 
@@ -775,10 +770,10 @@ struct MacAudioMidiEngine::Impl {
     if (apply_hw_props) {
       if (want_in != kAudioObjectUnknown && want_in != want_out) {
         set_device_sample_rate(want_in, active_sample_rate_);
-        set_device_buffer_size(want_in, active_buffer_size_);
+        set_device_buffer_size(want_in, preferred_buffer_size_);
       }
       set_device_sample_rate(want_out, active_sample_rate_);
-      set_device_buffer_size(want_out, active_buffer_size_);
+      set_device_buffer_size(want_out, preferred_buffer_size_);
     }
 
     const int actual_sr = get_device_sample_rate(want_out);
@@ -786,7 +781,11 @@ struct MacAudioMidiEngine::Impl {
     active_sample_rate_ = actual_sr;
     if (!apply_hw_props && actual_buf > 0) {
       active_buffer_size_ = actual_buf;
+    } else {
+      active_buffer_size_ = preferred_buffer_size_;
     }
+    buf_reasserted_for_session_ = false;
+    rt_actual_block_frames_.store(0u, std::memory_order_relaxed);
     rt_sr_ = static_cast<double>(actual_sr);
     rt_in_channel_mode_.store(active_input_channel_, std::memory_order_relaxed);
 
@@ -813,14 +812,18 @@ struct MacAudioMidiEngine::Impl {
         return false;
       }
       if (apply_hw_props) {
-        set_device_buffer_size(out_dev_, active_buffer_size_);
+        set_device_buffer_size(out_dev_, preferred_buffer_size_);
       }
       if (AudioDeviceStart(out_dev_, out_ioproc_) != noErr) {
         stop_audio_locked();
         return false;
       }
+      if (apply_hw_props && get_device_buffer_size(out_dev_) != preferred_buffer_size_) {
+        set_device_buffer_size(out_dev_, preferred_buffer_size_);
+      }
       const int started_buf = get_device_buffer_size(out_dev_);
       if (started_buf > 0) active_buffer_size_ = started_buf;
+      schedule_post_start_buffer_check_locked();
       listened_out_dev_ = out_dev_;
       attach_dev_listeners(out_dev_);
       return true;
@@ -835,11 +838,14 @@ struct MacAudioMidiEngine::Impl {
       return false;
     }
     if (apply_hw_props) {
-      set_device_buffer_size(out_dev_, active_buffer_size_);
+      set_device_buffer_size(out_dev_, preferred_buffer_size_);
     }
     if (AudioDeviceStart(out_dev_, out_ioproc_) != noErr) {
       stop_audio_locked();
       return false;
+    }
+    if (apply_hw_props && get_device_buffer_size(out_dev_) != preferred_buffer_size_) {
+      set_device_buffer_size(out_dev_, preferred_buffer_size_);
     }
     {
       const int started_buf = get_device_buffer_size(out_dev_);
@@ -856,7 +862,7 @@ struct MacAudioMidiEngine::Impl {
         has_separate_in_.store(false, std::memory_order_relaxed);
       } else {
         if (apply_hw_props) {
-          set_device_buffer_size(in_dev_, active_buffer_size_);
+          set_device_buffer_size(in_dev_, preferred_buffer_size_);
         }
         if (AudioDeviceStart(in_dev_, in_ioproc_) != noErr) {
           AudioDeviceDestroyIOProcID(in_dev_, in_ioproc_);
@@ -864,12 +870,40 @@ struct MacAudioMidiEngine::Impl {
           in_dev_ = kAudioObjectUnknown;
           has_separate_in_.store(false, std::memory_order_relaxed);
         } else {
+          if (apply_hw_props && get_device_buffer_size(in_dev_) != preferred_buffer_size_) {
+            set_device_buffer_size(in_dev_, preferred_buffer_size_);
+          }
           listened_in_dev_ = in_dev_;
           attach_dev_listeners(in_dev_);
         }
       }
     }
+    schedule_post_start_buffer_check_locked();
     return true;
+  }
+
+  void schedule_post_start_buffer_check_locked() {
+    const auto tok = alive_token_;
+    const int want_buf = preferred_buffer_size_;
+    Impl* self = this;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, static_cast<int64_t>(180 * NSEC_PER_MSEC)),
+                   dispatch_get_main_queue(), ^{
+                     if (!tok || !tok->load(std::memory_order_acquire)) return;
+                     std::lock_guard<std::mutex> lk(self->mutex_);
+                     if (!tok->load(std::memory_order_acquire) ||
+                         self->out_dev_ == kAudioObjectUnknown) {
+                       return;
+                     }
+                     const int cur = get_device_buffer_size(self->out_dev_);
+                     if (cur > want_buf) {
+                       set_device_buffer_size(self->out_dev_, want_buf);
+                       if (self->in_dev_ != kAudioObjectUnknown && self->in_dev_ != self->out_dev_) {
+                         set_device_buffer_size(self->in_dev_, want_buf);
+                       }
+                       const int updated = get_device_buffer_size(self->out_dev_);
+                       if (updated > 0) self->active_buffer_size_ = updated;
+                     }
+                   });
   }
 
   static void extract_input_stereo(const AudioBufferList* abl, int ch_mode, float* dst_l,
@@ -1019,6 +1053,7 @@ struct MacAudioMidiEngine::Impl {
         outOutputData->mBuffers[0].mDataByteSize /
             std::max<UInt32>(1u, outOutputData->mBuffers[0].mNumberChannels) / sizeof(float));
     if (nframes == 0) return noErr;
+    self->rt_actual_block_frames_.store(nframes, std::memory_order_relaxed);
 
     extract_input_stereo(inInputData, self->rt_in_channel_mode_.load(std::memory_order_relaxed),
                          self->rt_in_l_.data(), self->rt_in_r_.data(), nframes);
@@ -1038,6 +1073,7 @@ struct MacAudioMidiEngine::Impl {
         inInputData->mBuffers[0].mDataByteSize /
             std::max<UInt32>(1u, inInputData->mBuffers[0].mNumberChannels) / sizeof(float));
     if (nframes == 0) return noErr;
+    self->rt_actual_block_frames_.store(nframes, std::memory_order_relaxed);
 
     extract_input_stereo(inInputData, self->rt_in_channel_mode_.load(std::memory_order_relaxed),
                          self->in_thread_l_.data(), self->in_thread_r_.data(), nframes);
@@ -1061,12 +1097,14 @@ struct MacAudioMidiEngine::Impl {
         outOutputData->mBuffers[0].mDataByteSize /
             std::max<UInt32>(1u, outOutputData->mBuffers[0].mNumberChannels) / sizeof(float));
     if (nframes == 0) return noErr;
+    self->rt_actual_block_frames_.store(nframes, std::memory_order_relaxed);
 
     if (self->has_separate_in_.load(std::memory_order_relaxed)) {
       const uint32_t w = self->cross_w_.load(std::memory_order_acquire);
       uint32_t r = self->cross_r_.load(std::memory_order_relaxed);
       uint32_t avail = w - r;
-      const uint32_t max_ring_lead = std::max<uint32_t>(nframes * 3u, 512u);
+      // Keep cross-device ring lead tightly bounded to <= 2 blocks (avoids 10+ ms stuck lag)
+      const uint32_t max_ring_lead = std::max<uint32_t>(nframes * 2u, 128u);
       if (avail > max_ring_lead) {
         r = w - nframes;
         avail = w - r;
@@ -1110,6 +1148,9 @@ struct MacAudioMidiEngine::Impl {
   int active_input_channel_ = 0;
   int active_sample_rate_ = 48000;
   int active_buffer_size_ = 64;
+  int preferred_buffer_size_ = 64;
+  bool buf_reasserted_for_session_ = false;
+  std::atomic<uint32_t> rt_actual_block_frames_{0};
 
   std::string saved_input_uid_;
   std::string saved_output_uid_;
@@ -1214,7 +1255,9 @@ void MacAudioMidiEngine::read_state(ui::StandaloneAudioState& out) {
   out.sample_rates = impl_->sample_rates_;
   out.active_sample_rate = impl_->active_sample_rate_;
   out.buffer_sizes = impl_->buffer_sizes_;
-  out.active_buffer_size = impl_->active_buffer_size_;
+  const uint32_t live_blk = impl_->rt_actual_block_frames_.load(std::memory_order_relaxed);
+  out.active_buffer_size =
+      (live_blk >= 16u && live_blk <= 4096u) ? static_cast<int>(live_blk) : impl_->active_buffer_size_;
   out.input_muted = (impl_->active_in_idx_ < 0);
   out.raw_input_peak =
       out.input_muted ? 0.0f : impl_->raw_in_peak_.load(std::memory_order_relaxed);
@@ -1298,6 +1341,7 @@ void MacAudioMidiEngine::select_buffer_size(int buffer_size) {
       impl_->buffer_sizes_.end()) {
     return;
   }
+  impl_->preferred_buffer_size_ = buffer_size;
   impl_->active_buffer_size_ = buffer_size;
   impl_->start_audio_locked();
   impl_->save_config();

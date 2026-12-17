@@ -197,6 +197,7 @@ enum class OverlayKind {
   kRenameAssetModal,
   kFullRigDropModal,
   kAudioSettingsModal,
+  kAudioDriverMenu,
   kAudioInputMenu,
   kAudioChannelMenu,
   kAudioOutputMenu,
@@ -854,12 +855,14 @@ struct UiLayout {
 
   UiRect audio_sheet_rect;
   UiRect audio_close_btn;
+  UiRect audio_driver_dd;
   UiRect audio_in_dd;
   UiRect audio_ch_dd;
   UiRect audio_out_dd;
   UiRect audio_test_btn;
   UiRect audio_sr_dd;
   UiRect audio_buf_dd;
+  UiRect audio_ctrl_panel_btn;
   struct AudioMidiDevHit {
     int index = 0;
     bool enabled = false;

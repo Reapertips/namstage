@@ -163,6 +163,7 @@ struct LinuxAudioMidiEngine::Impl {
   std::string saved_input_id;
   std::string saved_output_id;
   std::string last_preset_id;
+  bool audio_setup_completed = false;
 
   std::vector<std::unique_ptr<AlsaMidiDevice>> midi_devices;
   std::atomic<float> raw_input_peak{0.0f};
@@ -184,6 +185,7 @@ struct LinuxAudioMidiEngine::Impl {
       sample_rate = std::clamp(j.value("sample_rate", 48000), 44100, 96000);
       buffer_size = std::clamp(j.value("buffer_size", 128), 32, 1024);
       last_preset_id = j.value("last_preset_id", std::string{});
+      audio_setup_completed = j.value("audio_setup_completed", false);
     } catch (...) {
     }
   }
@@ -202,6 +204,7 @@ struct LinuxAudioMidiEngine::Impl {
     j["sample_rate"] = sample_rate;
     j["buffer_size"] = buffer_size;
     j["last_preset_id"] = last_preset_id;
+    j["audio_setup_completed"] = audio_setup_completed;
 
     const auto p = prefs_file_path();
     std::error_code ec;
@@ -223,7 +226,7 @@ struct LinuxAudioMidiEngine::Impl {
     }
 
     active_input_idx = -1;
-    if (!saved_input_id.empty()) {
+    if (audio_setup_completed && !saved_input_id.empty()) {
       for (size_t i = 0; i < input_devices.size(); ++i) {
         if (input_devices[i].id == saved_input_id) {
           active_input_idx = static_cast<int>(i);
@@ -530,7 +533,7 @@ void LinuxAudioMidiEngine::read_state(ui::StandaloneAudioState& out) {
   out.input_muted = (impl_->active_input_idx < 0);
   out.feedback_risk = false;
   out.auto_muted_feedback = false;
-  out.needs_first_launch_setup = false;
+  out.needs_first_launch_setup = !impl_->audio_setup_completed;
 
   out.midi_inputs.clear();
   const uint64_t now = steady_ms_now();
@@ -615,6 +618,12 @@ void LinuxAudioMidiEngine::refresh_devices() {
     impl_->scan_devices();
   }
   impl_->restart_audio();
+}
+
+void LinuxAudioMidiEngine::complete_first_launch_setup() {
+  std::lock_guard<std::mutex> lk(impl_->state_mu);
+  impl_->audio_setup_completed = true;
+  impl_->save_prefs();
 }
 
 }  // namespace rt_amp::standalone

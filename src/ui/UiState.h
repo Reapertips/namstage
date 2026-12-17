@@ -99,16 +99,23 @@ struct MidiDeviceEntry {
 
 struct StandaloneAudioState {
   bool is_standalone = false;
+  std::vector<std::string> audio_drivers;
+  int active_audio_driver = 0;
+  bool driver_is_single_device = false;
+  bool driver_has_control_panel = false;
+  bool buffer_size_managed_by_driver = false;
   std::vector<std::string> input_devices;
-  int active_input_device = -1;  // -1 = None (Muted)
+  int active_input_device = -1;  // -1 = None (Muted); on single-device ASIO: driver index
   std::vector<std::string> input_channels;
-  int active_input_channel = 0;
+  int active_input_channel = 0;  // On single-device ASIO: -1 = None (Muted)
   std::vector<std::string> output_devices;
   int active_output_device = -1;
   std::vector<int> sample_rates;
   int active_sample_rate = 48000;
   std::vector<int> buffer_sizes;
   int active_buffer_size = 64;
+  float reported_latency_ms = 0.0f;
+  std::string status_note;
   float raw_input_peak = 0.0f;
   bool input_muted = false;
   bool feedback_risk = false;
@@ -121,11 +128,13 @@ class StandaloneAudioBridge {
  public:
   virtual ~StandaloneAudioBridge() = default;
   virtual void read_state(StandaloneAudioState& out) = 0;
+  virtual void select_audio_driver(int /*index*/) {}
   virtual void select_input_device(int index) = 0;
   virtual void select_input_channel(int index) = 0;
   virtual void select_output_device(int index) = 0;
   virtual void select_sample_rate(int sample_rate) = 0;
   virtual void select_buffer_size(int buffer_size) = 0;
+  virtual void open_audio_control_panel() {}
   virtual void trigger_test_tone() = 0;
   virtual void set_midi_input_enabled(int index, bool enabled) = 0;
   virtual void refresh_devices() = 0;
@@ -690,11 +699,13 @@ class UiHostBridge {
   virtual void trigger_midi_note_from_ui(int /*midi_note*/) {}
 
   // Standalone Audio & MIDI Device Settings
+  virtual void set_audio_driver(int /*index*/) {}
   virtual void set_audio_input_device(int /*index*/) {}
   virtual void set_audio_input_channel(int /*index*/) {}
   virtual void set_audio_output_device(int /*index*/) {}
   virtual void set_audio_sample_rate(int /*sample_rate*/) {}
   virtual void set_audio_buffer_size(int /*buffer_size*/) {}
+  virtual void open_audio_driver_control_panel() {}
   virtual void trigger_audio_test_tone() {}
   virtual void set_midi_input_enabled(int /*index*/, bool /*enabled*/) {}
   virtual void refresh_audio_midi_devices() {}

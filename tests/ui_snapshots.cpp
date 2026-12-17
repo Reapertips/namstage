@@ -3913,6 +3913,34 @@ int main(int argc, char** argv) {
     CHECK(ui.layout().audio_sheet_rect.h > 280.0f);
     CHECK(ui.layout().audio_midi_devs.size() == 2u);
 
+    // 3b. Windows ASIO Audio & MIDI Settings sheet (Driver + Audio Device + Control Panel)
+    {
+      const auto saved_audio = s.audio_state;
+      s.audio_state.audio_drivers = {"ASIO", "WASAPI (Exclusive)", "WASAPI (Shared)"};
+      s.audio_state.active_audio_driver = 0;
+      s.audio_state.driver_is_single_device = true;
+      s.audio_state.driver_has_control_panel = true;
+      s.audio_state.buffer_size_managed_by_driver = true;
+      s.audio_state.input_devices = {"Tandem ASIO", "Audient USB Audio ASIO Driver"};
+      s.audio_state.active_input_device = 0;
+      s.audio_state.input_channels = {"GX MAIN (Mono)", "GX DRY (Mono)", "GX DRY / GX DRY(R) (Stereo)"};
+      s.audio_state.active_input_channel = 1;
+      s.audio_state.output_devices = {"EVO Main Output 1 / 2", "EVO Line 3 / 4"};
+      s.audio_state.active_output_device = 0;
+      s.audio_state.sample_rates = {44100, 48000, 96000};
+      s.audio_state.active_sample_rate = 48000;
+      s.audio_state.buffer_sizes = {64};
+      s.audio_state.active_buffer_size = 64;
+      s.audio_state.input_muted = false;
+      s.audio_state.raw_input_peak = 0.42f;
+      ui.sync_from_bridge();
+      if (!render_png(ui, v11_dir / "v14_audio_settings_win_asio_2x.png")) return false;
+      CHECK(!ui.layout().audio_driver_dd.empty());
+      CHECK(!ui.layout().audio_ctrl_panel_btn.empty());
+      s.audio_state = saved_audio;
+      ui.sync_from_bridge();
+    }
+
     // 4. MIDI Learn Listening Banner
     ui.on_key_down(27u, 0u);  // Esc closes Audio modal
     s.midi_learn_active = true;

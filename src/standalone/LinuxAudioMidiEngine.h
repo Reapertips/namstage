@@ -30,6 +30,7 @@ class LinuxAudioMidiEngine final : public ui::StandaloneAudioBridge {
   void trigger_test_tone() override;
   void set_midi_input_enabled(int index, bool enabled) override;
   void refresh_devices() override;
+  void complete_first_launch_setup() override;
 
  private:
   struct Impl;
