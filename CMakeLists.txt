@@ -95,6 +95,10 @@ elseif(WIN32)
   list(APPEND RT_AMP_VST3_HOST_SOURCES
     "${VST3_SDK_ROOT}/public.sdk/source/vst/hosting/module_win32.cpp"
   )
+elseif(UNIX AND NOT APPLE)
+  list(APPEND RT_AMP_VST3_HOST_SOURCES
+    "${VST3_SDK_ROOT}/public.sdk/source/vst/hosting/module_linux.cpp"
+  )
 endif()
 
 add_library(rt_amp_vst3_host STATIC ${RT_AMP_VST3_HOST_SOURCES})
@@ -122,6 +126,9 @@ elseif(WIN32)
   if(MSVC)
     target_compile_options(rt_amp_vst3_host PRIVATE /Zc:char8_t-)
   endif()
+elseif(UNIX AND NOT APPLE)
+  find_package(Threads REQUIRED)
+  target_link_libraries(rt_amp_vst3_host PUBLIC ${CMAKE_DL_LIBS} Threads::Threads)
 endif()
 
 # Minimal base/common/IID definitions for targets that do NOT link clap-wrapper's base-sdk-vst3
@@ -195,6 +202,12 @@ elseif(WIN32)
     src/ui/UiPlatformView_win.cpp
     src/ui/ExtFxEditorWindow_win.cpp
     src/assets/Tone3000Platform_win.cpp
+  )
+elseif(UNIX AND NOT APPLE)
+  list(APPEND RT_AMP_UI_SOURCES
+    src/ui/UiPlatformView_linux.cpp
+    src/ui/ExtFxEditorWindow_linux.cpp
+    src/assets/Tone3000Platform_linux.cpp
   )
 endif()
 
@@ -311,6 +324,19 @@ if(APPLE)
   )
 elseif(WIN32)
   target_link_libraries(rt_amp_impl PRIVATE winhttp ws2_32 bcrypt shell32)
+elseif(UNIX AND NOT APPLE)
+  find_package(X11 REQUIRED)
+  find_package(CURL REQUIRED)
+  find_package(Threads REQUIRED)
+  target_link_libraries(rt_amp_impl PRIVATE
+    ${X11_LIBRARIES}
+    Xext
+    Xcursor
+    Xrandr
+    CURL::libcurl
+    ${CMAKE_DL_LIBS}
+    Threads::Threads
+  )
 endif()
 target_compile_features(rt_amp_impl PUBLIC cxx_std_20)
 if(MSVC)
@@ -336,7 +362,7 @@ make_clapfirst_plugins(
   ASSET_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/artifacts"
 )
 if(TARGET rt_amp_clap)
-  target_link_libraries(rt_amp_clap PRIVATE rt_amp_vst3_base_compat)
+  target_link_libraries(rt_amp_clap PRIVATE rt_amp_vst3_host rt_amp_vst3_base_compat)
 endif()
 
 # ------------------------------------------------------------------------------
@@ -385,6 +411,7 @@ if(APPLE)
   )
   target_link_libraries(tiprig_standalone PRIVATE
     rt_amp_impl
+    rt_amp_vst3_host
     rt_amp_vst3_base_compat
     nlohmann_json_headers
     "-framework AppKit"
@@ -415,6 +442,7 @@ elseif(WIN32)
   )
   target_link_libraries(tiprig_standalone PRIVATE
     rt_amp_impl
+    rt_amp_vst3_host
     rt_amp_vst3_base_compat
     nlohmann_json_headers
     ole32
@@ -436,6 +464,42 @@ elseif(WIN32)
       "$<TARGET_FILE:namstage_vst3_scanner>"
       "$<TARGET_FILE_DIR:tiprig_standalone>/namstage_vst3_scanner.exe"
     COMMENT "Copying namstage_vst3_scanner.exe alongside NamStage.exe"
+  )
+elseif(UNIX AND NOT APPLE)
+  find_package(ALSA REQUIRED)
+  find_package(X11 REQUIRED)
+  find_package(Threads REQUIRED)
+  add_executable(tiprig_standalone
+    src/standalone/LinuxAudioMidiEngine.h
+    src/standalone/LinuxAudioMidiEngine.cpp
+    src/standalone/TipRigStandaloneApp_linux.cpp
+  )
+  set_target_properties(tiprig_standalone PROPERTIES
+    OUTPUT_NAME "NamStage"
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/artifacts"
+  )
+  target_include_directories(tiprig_standalone PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${RT_AMP_GENERATED_DIR}"
+  )
+  target_link_libraries(tiprig_standalone PRIVATE
+    rt_amp_impl
+    rt_amp_vst3_host
+    rt_amp_vst3_base_compat
+    nlohmann_json_headers
+    ALSA::ALSA
+    ${X11_LIBRARIES}
+    ${CMAKE_DL_LIBS}
+    Threads::Threads
+  )
+  target_compile_features(tiprig_standalone PRIVATE cxx_std_20)
+  target_compile_options(tiprig_standalone PRIVATE -Wall -Wextra -Wpedantic)
+  add_dependencies(tiprig_standalone namstage_vst3_scanner)
+  add_custom_command(TARGET tiprig_standalone POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+      "$<TARGET_FILE:namstage_vst3_scanner>"
+      "$<TARGET_FILE_DIR:tiprig_standalone>/namstage_vst3_scanner"
+    COMMENT "Copying namstage_vst3_scanner alongside NamStage"
   )
 endif()
 
@@ -466,6 +530,7 @@ add_executable(rt_amp_dsp_tests tests/dsp_tests.cpp)
 target_include_directories(rt_amp_dsp_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(rt_amp_dsp_tests PRIVATE
   rt_amp_impl
+  rt_amp_vst3_host
   rt_amp_vst3_base_compat
   eigen_headers
   fftconvolver
@@ -501,6 +566,7 @@ add_executable(rt_amp_ui_snapshots tests/ui_snapshots.cpp)
 target_include_directories(rt_amp_ui_snapshots PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(rt_amp_ui_snapshots PRIVATE
   rt_amp_impl
+  rt_amp_vst3_host
   rt_amp_vst3_base_compat
   blend2d::blend2d
   clap

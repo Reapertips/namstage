@@ -1402,6 +1402,9 @@ bool test_clap_ext_gui_contract() {
 #elif defined(_WIN32)
   CHECK(gui->is_api_supported(plug, CLAP_WINDOW_API_WIN32, false));
   CHECK(!gui->is_api_supported(plug, CLAP_WINDOW_API_WIN32, true));
+#elif defined(__linux__)
+  CHECK(gui->is_api_supported(plug, CLAP_WINDOW_API_X11, false));
+  CHECK(!gui->is_api_supported(plug, CLAP_WINDOW_API_X11, true));
 #endif
 
   const char* pref_api = nullptr;
@@ -1414,7 +1417,7 @@ bool test_clap_ext_gui_contract() {
   CHECK(gui->get_size(plug, &w, &h));
   // Initial size uses kUiZoomBaseline (1186x711) on clean install or persisted user ui_zoom
   CHECK(w >= 780 && w <= 1872 && h >= 468 && h <= 1124);
-#if defined(__APPLE__) || defined(_WIN32)
+#if defined(__APPLE__) || defined(_WIN32) || defined(__linux__)
   CHECK(gui->can_resize(plug));
 
   clap_gui_resize_hints_t hints{};

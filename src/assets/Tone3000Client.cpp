@@ -2683,6 +2683,8 @@ bool parse_release_manifest_json(const nlohmann::json& j,
   url = j.value("mac_url", std::string{});
 #elif defined(_WIN32)
   url = j.value("win_url", std::string{});
+#elif defined(__linux__)
+  url = j.value("linux_url", std::string{});
 #endif
   if (url.empty()) {
     url = j.value("download_url", std::string{});

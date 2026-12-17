@@ -35,7 +35,7 @@
 #include <cmath>
 #include <cstdint>
 #include <sstream>
-#ifdef __APPLE__
+#if defined(__APPLE__) || defined(__linux__)
 #include <dlfcn.h>
 #include <unistd.h>
 #elif defined(_WIN32)
@@ -3085,7 +3085,7 @@ class RtAmpPlugin final : public ui::UiHostBridge {
         standalone_resize_cb_(standalone_resize_ctx_, w, h);
         if (!gui_set_size_called_) {
           ui_zoom_.store(clamped, std::memory_order_relaxed);
-#if defined(__APPLE__) || defined(_WIN32)
+#if defined(__APPLE__) || defined(_WIN32) || defined(__linux__)
           gui_view_->set_scale(gui_dpi_scale() * static_cast<double>(clamped));
 #endif
           gui_view_->set_size(w, h);
@@ -3130,7 +3130,7 @@ class RtAmpPlugin final : public ui::UiHostBridge {
       uint32_t w = 0;
       uint32_t h = 0;
       compute_gui_size(w, h);
-#if defined(__APPLE__) || defined(_WIN32)
+#if defined(__APPLE__) || defined(_WIN32) || defined(__linux__)
       gui_view_->set_scale(gui_dpi_scale() * static_cast<double>(clamped));
 #endif
       gui_view_->set_size(w, h);
@@ -6595,7 +6595,7 @@ class RtAmpPlugin final : public ui::UiHostBridge {
   }
 
   double gui_dpi_scale() const noexcept {
-#if defined(_WIN32)
+#if defined(_WIN32) || defined(__linux__)
     return std::clamp(gui_scale_, 1.0, 4.0);
 #else
     return 1.0;
@@ -6603,7 +6603,7 @@ class RtAmpPlugin final : public ui::UiHostBridge {
   }
 
   void compute_gui_size(uint32_t& out_w, uint32_t& out_h) const noexcept {
-#if defined(_WIN32) || defined(__APPLE__)
+#if defined(_WIN32) || defined(__APPLE__) || defined(__linux__)
     const double s =
         gui_dpi_scale() *
         std::clamp(static_cast<double>(ui_zoom_.load(std::memory_order_relaxed)),
@@ -10433,6 +10433,8 @@ class RtAmpPlugin final : public ui::UiHostBridge {
     return std::strcmp(api, CLAP_WINDOW_API_COCOA) == 0;
 #elif defined(_WIN32)
     return std::strcmp(api, CLAP_WINDOW_API_WIN32) == 0;
+#elif defined(__linux__)
+    return std::strcmp(api, CLAP_WINDOW_API_X11) == 0;
 #else
     return false;
 #endif
@@ -10451,6 +10453,9 @@ class RtAmpPlugin final : public ui::UiHostBridge {
 #elif defined(_WIN32)
     *api = CLAP_WINDOW_API_WIN32;
     return true;
+#elif defined(__linux__)
+    *api = CLAP_WINDOW_API_X11;
+    return true;
 #else
     return false;
 #endif
@@ -10468,7 +10473,7 @@ class RtAmpPlugin final : public ui::UiHostBridge {
       self->gui_view_.reset();
     }
     auto view = ui::UiPlatformView::create_native();
-#if defined(__APPLE__) || defined(_WIN32)
+#if defined(__APPLE__) || defined(_WIN32) || defined(__linux__)
     const double init_scale =
         self->gui_dpi_scale() *
         std::clamp(static_cast<double>(self->ui_zoom_.load(std::memory_order_relaxed)),
@@ -10509,7 +10514,7 @@ class RtAmpPlugin final : public ui::UiHostBridge {
     if (!self || !(scale > 0.0) || !std::isfinite(scale)) {
       return false;
     }
-#if defined(_WIN32)
+#if defined(_WIN32) || defined(__linux__)
     self->gui_scale_ = std::clamp(scale, 1.0, 4.0);
     if (self->gui_view_) {
       uint32_t w = 0;
@@ -10539,7 +10544,7 @@ class RtAmpPlugin final : public ui::UiHostBridge {
   }
 
   static bool CLAP_ABI gui_can_resize(const clap_plugin_t* /*plugin*/) {
-#if defined(__APPLE__) || defined(_WIN32)
+#if defined(__APPLE__) || defined(_WIN32) || defined(__linux__)
     return true;
 #else
     return false;
@@ -10551,7 +10556,7 @@ class RtAmpPlugin final : public ui::UiHostBridge {
     if (!hints) {
       return false;
     }
-#if defined(__APPLE__) || defined(_WIN32)
+#if defined(__APPLE__) || defined(_WIN32) || defined(__linux__)
     hints->can_resize_horizontally = true;
     hints->can_resize_vertically = true;
     hints->preserve_aspect_ratio = true;
@@ -10574,7 +10579,7 @@ class RtAmpPlugin final : public ui::UiHostBridge {
     if (!self || !width || !height) {
       return false;
     }
-#if defined(__APPLE__) || defined(_WIN32)
+#if defined(__APPLE__) || defined(_WIN32) || defined(__linux__)
     const double dpi = self->gui_dpi_scale();
     const double base_w = static_cast<double>(ui::kWinWidth) * dpi;
     const double base_h = static_cast<double>(ui::kWinHeight) * dpi;
@@ -10601,7 +10606,7 @@ class RtAmpPlugin final : public ui::UiHostBridge {
     self->gui_set_size_called_ = true;
     uint32_t snap_w = width;
     uint32_t snap_h = height;
-#if defined(__APPLE__) || defined(_WIN32)
+#if defined(__APPLE__) || defined(_WIN32) || defined(__linux__)
     gui_adjust_size(plugin, &snap_w, &snap_h);
     const double dpi = self->gui_dpi_scale();
     const double z = std::clamp(
@@ -10621,11 +10626,18 @@ class RtAmpPlugin final : public ui::UiHostBridge {
   static bool CLAP_ABI gui_set_parent(const clap_plugin_t* plugin,
                                       const clap_window_t* window) {
     auto* self = from(plugin);
-    if (!self || !self->gui_view_ || !window || !window->ptr ||
+    if (!self || !self->gui_view_ || !window ||
         !gui_is_api_supported(plugin, window->api, false)) {
       return false;
     }
+#if defined(__linux__)
+    if (window->x11 == 0) return false;
+    return self->gui_view_->set_parent(
+        reinterpret_cast<void*>(static_cast<uintptr_t>(window->x11)));
+#else
+    if (!window->ptr) return false;
     return self->gui_view_->set_parent(window->ptr);
+#endif
   }
 
   static bool CLAP_ABI gui_set_transient(const clap_plugin_t* /*plugin*/,
@@ -11271,7 +11283,11 @@ class RtAmpPlugin final : public ui::UiHostBridge {
     return "Windows x64";
 #endif
 #else
-    return "Linux x64";
+#if defined(__aarch64__) || defined(__arm64__)
+    return "Linux arm64";
+#else
+    return "Linux x86_64";
+#endif
 #endif
   }
 

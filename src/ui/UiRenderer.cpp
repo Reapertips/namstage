@@ -2230,8 +2230,31 @@ void UiRenderer::ensure_fonts() {
   face_bold_.create_from_file("C:\\Windows\\Fonts\\segoeuib.ttf");
   fill_missing();
 #else
-  face_regular_.create_from_file("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf");
-  face_bold_.create_from_file("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf");
+  auto try_load_any = [](BLFontFace& dst, std::initializer_list<const char*> paths) {
+    if (dst.is_valid()) return;
+    for (const char* p : paths) {
+      if (dst.create_from_file(p) == BL_SUCCESS) return;
+    }
+  };
+  try_load_any(face_regular_, {
+      "/usr/share/fonts/truetype/ubuntu/Ubuntu-R.ttf",
+      "/usr/share/fonts/truetype/ubuntu/UbuntuSans-Regular.ttf",
+      "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+      "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+      "/usr/share/fonts/TTF/DejaVuSans.ttf",
+      "/usr/share/fonts/Adwaita/AdwaitaSans-Regular.ttf",
+  });
+  try_load_any(face_medium_, {
+      "/usr/share/fonts/truetype/ubuntu/Ubuntu-M.ttf",
+      "/usr/share/fonts/truetype/ubuntu/UbuntuSans-Medium.ttf",
+  });
+  try_load_any(face_bold_, {
+      "/usr/share/fonts/truetype/ubuntu/Ubuntu-B.ttf",
+      "/usr/share/fonts/truetype/ubuntu/UbuntuSans-Bold.ttf",
+      "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+      "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+      "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
+  });
   fill_missing();
 #endif
 }
@@ -16793,6 +16816,8 @@ void UiRenderer::draw_modal(BLContext& ctx) {
     draw_text_line(ctx, info_r.x + 34.0f, info_r.y + 18.0f,
 #ifdef _WIN32
                    "Downloads the Windows installer (Standalone, VST3 & CLAP).",
+#elif defined(__linux__)
+                   "Downloads the Linux package (Standalone, VST3 & CLAP).",
 #else
                    "Downloads the universal installer (Standalone, VST3 & CLAP).",
 #endif

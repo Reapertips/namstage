@@ -12,7 +12,7 @@ NamStage was designed and thoroughly tested by me, and programmed with the help 
 
 Grab the latest installer from [namstage.com](https://namstage.com) or the [Releases](../../releases) page.
 
-Available for **macOS Universal** (Apple Silicon + Intel, macOS 11+) and **Windows x64** as a **Standalone app**, **VST3**, and **CLAP** plugin.
+Available for **macOS Universal** (Apple Silicon + Intel, macOS 11+), **Windows x64**, and **Linux x86_64** as a **Standalone app**, **VST3**, and **CLAP** plugin.
 
 ### First-launch security notes
 
@@ -20,6 +20,7 @@ NamStage isn't notarized with a paid Apple/Windows certificate yet, so your OS w
 
 - **macOS:** Double-click the installer, click **Done** (or **OK**) on the warning, then open `System Settings` > `Privacy & Security`, scroll down, and click **Open Anyway**. If your DAW shows the same warning when scanning `NamStage.vst3` or `NamStage.clap`, repeat **Open Anyway** and restart your DAW.
 - **Windows:** If SmartScreen pops up, click **More info** and then **Run anyway**.
+- **Linux:** Extract the `.tar.gz` archive and run `./install.sh` to install Standalone (`~/.local/bin/NamStage`), CLAP (`~/.clap`), and VST3 (`~/.vst3`).
 
 # 🎸 What's Inside
 
@@ -64,6 +65,14 @@ cmake --build build --config Release --target rt_amp_clap rt_amp_vst3 tiprig_sta
 ```
 
 Run `installer\windows\NamStage.iss` with Inno Setup (`ISCC.exe`) after staging `dist\windows`.
+
+### Linux (x86_64 / arm64)
+
+```bash
+sudo apt install cmake ninja-build build-essential libx11-dev libxext-dev libxcursor-dev libxrandr-dev libasound2-dev libcurl4-openssl-dev
+cmake -G Ninja -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --target rt_amp_clap rt_amp_vst3 tiprig_standalone namstage_vst3_scanner
+```
 
 # License & Credits
 

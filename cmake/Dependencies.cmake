@@ -1,5 +1,13 @@
 include(FetchContent)
 
+macro(rt_amp_maybe_use_prefetched _dep_name _dir_name)
+  if(DEFINED RT_AMP_PREFETCHED_DEPS_DIR AND EXISTS "${RT_AMP_PREFETCHED_DEPS_DIR}/${_dir_name}")
+    set(${_dep_name}_POPULATED TRUE)
+    set(${_dep_name}_SOURCE_DIR "${RT_AMP_PREFETCHED_DEPS_DIR}/${_dir_name}")
+    set(${_dep_name}_BINARY_DIR "${CMAKE_BINARY_DIR}/_deps/${_dep_name}-build")
+  endif()
+endmacro()
+
 # ------------------------------------------------------------------------------
 # 1. CLAP SDK (MIT)
 # ------------------------------------------------------------------------------
@@ -10,6 +18,7 @@ FetchContent_Declare(
   GIT_SHALLOW    TRUE
 )
 FetchContent_GetProperties(clap)
+rt_amp_maybe_use_prefetched(clap clap-src)
 if(NOT clap_POPULATED)
   FetchContent_Populate(
     clap
@@ -31,6 +40,7 @@ FetchContent_Declare(
   GIT_SUBMODULES "base;public.sdk;pluginterfaces;cmake"
 )
 FetchContent_GetProperties(vst3sdk)
+rt_amp_maybe_use_prefetched(vst3sdk vst3sdk-src)
 if(NOT vst3sdk_POPULATED)
   FetchContent_Populate(
     vst3sdk
@@ -58,6 +68,7 @@ FetchContent_Declare(
   GIT_SHALLOW    TRUE
 )
 FetchContent_GetProperties(clap-wrapper)
+rt_amp_maybe_use_prefetched(clap-wrapper clap-wrapper-src)
 if(NOT clap-wrapper_POPULATED)
   FetchContent_Populate(clap-wrapper)
 endif()
@@ -131,6 +142,7 @@ add_subdirectory("${clap-wrapper_SOURCE_DIR}" "${clap-wrapper_BINARY_DIR}")
 # 4. Eigen 3.4.0 (MPL2) - header-only
 # ------------------------------------------------------------------------------
 FetchContent_GetProperties(eigen)
+rt_amp_maybe_use_prefetched(eigen eigen-src)
 if(NOT eigen_POPULATED)
   FetchContent_Populate(
     eigen
@@ -146,6 +158,7 @@ target_include_directories(eigen_headers SYSTEM INTERFACE "${eigen_SOURCE_DIR}")
 # 5. nlohmann/json v3.11.3 (MIT) - header-only
 # ------------------------------------------------------------------------------
 FetchContent_GetProperties(nlohmann_json)
+rt_amp_maybe_use_prefetched(nlohmann_json nlohmann_json-src)
 if(NOT nlohmann_json_POPULATED)
   FetchContent_Populate(
     nlohmann_json
@@ -164,6 +177,7 @@ target_include_directories(nlohmann_json_headers SYSTEM INTERFACE
 # 6. NeuralAmpModelerCore v0.6.0 (MIT)
 # ------------------------------------------------------------------------------
 FetchContent_GetProperties(nam_core)
+rt_amp_maybe_use_prefetched(nam_core nam_core-src)
 if(NOT nam_core_POPULATED)
   FetchContent_Populate(
     nam_core
@@ -209,6 +223,7 @@ endif()
 # 7. FFTConvolver (MIT)
 # ------------------------------------------------------------------------------
 FetchContent_GetProperties(fftconvolver)
+rt_amp_maybe_use_prefetched(fftconvolver fftconvolver-src)
 if(NOT fftconvolver_POPULATED)
   FetchContent_Populate(
     fftconvolver
@@ -238,6 +253,7 @@ endif()
 # 8. pugl (ISC)
 # ------------------------------------------------------------------------------
 FetchContent_GetProperties(pugl)
+rt_amp_maybe_use_prefetched(pugl pugl-src)
 if(NOT pugl_POPULATED)
   FetchContent_Populate(
     pugl
@@ -259,6 +275,11 @@ elseif(WIN32)
     "${pugl_SOURCE_DIR}/src/win.c"
     "${pugl_SOURCE_DIR}/src/win_stub.c"
   )
+elseif(UNIX AND NOT APPLE)
+  list(APPEND PUGL_SOURCES
+    "${pugl_SOURCE_DIR}/src/x11.c"
+    "${pugl_SOURCE_DIR}/src/x11_stub.c"
+  )
 endif()
 add_library(pugl STATIC ${PUGL_SOURCES})
 target_include_directories(pugl PUBLIC "${pugl_SOURCE_DIR}/include")
@@ -272,12 +293,17 @@ if(APPLE)
 elseif(WIN32)
   target_compile_definitions(pugl PRIVATE WIN32_LEAN_AND_MEAN)
   target_link_libraries(pugl PUBLIC gdi32 user32 dwmapi shlwapi)
+elseif(UNIX AND NOT APPLE)
+  find_package(X11 REQUIRED)
+  target_include_directories(pugl PUBLIC ${X11_INCLUDE_DIR})
+  target_link_libraries(pugl PUBLIC ${X11_LIBRARIES} Xext Xcursor Xrandr)
 endif()
 
 # ------------------------------------------------------------------------------
 # 9. AsmJit + Blend2D (zlib)
 # ------------------------------------------------------------------------------
 FetchContent_GetProperties(asmjit)
+rt_amp_maybe_use_prefetched(asmjit asmjit-src)
 if(NOT asmjit_POPULATED)
   FetchContent_Populate(
     asmjit
@@ -295,6 +321,9 @@ set(BLEND2D_DEMOS OFF CACHE BOOL "" FORCE)
 set(BLEND2D_NO_INSTALL ON CACHE BOOL "" FORCE)
 set(BLEND2D_NO_STDCXX OFF CACHE BOOL "" FORCE)
 
+if(DEFINED RT_AMP_PREFETCHED_DEPS_DIR AND EXISTS "${RT_AMP_PREFETCHED_DEPS_DIR}/blend2d-src")
+  set(FETCHCONTENT_SOURCE_DIR_BLEND2D "${RT_AMP_PREFETCHED_DEPS_DIR}/blend2d-src" CACHE PATH "" FORCE)
+endif()
 FetchContent_Declare(
   blend2d
   GIT_REPOSITORY https://github.com/blend2d/blend2d.git

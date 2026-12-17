@@ -11,10 +11,12 @@
 #include <fstream>
 #include <unordered_map>
 
-#ifdef __APPLE__
+#if defined(__APPLE__) || defined(__linux__)
 #include <dlfcn.h>
 #include <fcntl.h>
+#ifdef __APPLE__
 #include <mach-o/dyld.h>
+#endif
 #include <poll.h>
 #include <signal.h>
 #include <sys/wait.h>
@@ -70,6 +72,17 @@ fs::path current_executable_dir() {
   if (len > 0) {
     return fs::path(buf).parent_path();
   }
+#elif defined(__linux__)
+  char buf[4096]{};
+  const ssize_t n = readlink("/proc/self/exe", buf, sizeof(buf) - 1);
+  if (n > 0) {
+    buf[n] = '\0';
+    return fs::path(buf).parent_path();
+  }
+  Dl_info info{};
+  if (dladdr(reinterpret_cast<const void*>(&current_executable_dir), &info) && info.dli_fname) {
+    return fs::path(info.dli_fname).parent_path();
+  }
 #endif
   return {};
 }
@@ -120,6 +133,13 @@ fs::path ExternalPluginCatalog::cache_path() const {
   const fs::path legacy = base / "Reapertips" / "RT Amp" / "extfx_catalog.json";
   assets::migrate_legacy_file_if_missing(dst, legacy);
   return dst;
+#elif defined(__linux__)
+  const char* xdg = std::getenv("XDG_CONFIG_HOME");
+  const char* home = std::getenv("HOME");
+  fs::path base = (xdg && *xdg != '\0')
+                      ? fs::path(xdg)
+                      : (home ? (fs::path(home) / ".config") : fs::current_path());
+  return base / "Reapertips" / "NamStage" / "extfx_catalog.json";
 #else
   return fs::current_path() / "extfx_catalog.json";
 #endif
@@ -149,6 +169,23 @@ fs::path ExternalPluginCatalog::resolve_scanner_executable() {
     const fs::path in_artifacts = exe_dir / "artifacts" / bin_name;
     if (fs::exists(in_artifacts, ec)) return in_artifacts;
   }
+#elif defined(__linux__)
+  const char* bin_name = "namstage_vst3_scanner";
+  std::error_code ec;
+  if (!exe_dir.empty()) {
+    const fs::path sibling = exe_dir / bin_name;
+    if (fs::exists(sibling, ec)) return sibling;
+    const fs::path in_artifacts = exe_dir / "artifacts" / bin_name;
+    if (fs::exists(in_artifacts, ec)) return in_artifacts;
+  }
+  Dl_info info{};
+  if (dladdr(reinterpret_cast<const void*>(&current_executable_dir), &info) && info.dli_fname) {
+    const fs::path mod_dir = fs::path(info.dli_fname).parent_path();
+    const fs::path sibling = mod_dir / bin_name;
+    if (fs::exists(sibling, ec)) return sibling;
+  }
+  const fs::path sys_bin("/usr/local/lib/namstage/namstage_vst3_scanner");
+  if (fs::exists(sys_bin, ec)) return sys_bin;
 #endif
   return {};
 }
@@ -169,6 +206,12 @@ std::vector<fs::path> ExternalPluginCatalog::default_vst3_search_dirs() {
   if (const char* local = std::getenv("LOCALAPPDATA")) {
     dirs.push_back(fs::path(local) / "Programs" / "Common" / "VST3");
   }
+#elif defined(__linux__)
+  if (const char* home = std::getenv("HOME")) {
+    dirs.push_back(fs::path(home) / ".vst3");
+  }
+  dirs.emplace_back("/usr/local/lib/vst3");
+  dirs.emplace_back("/usr/lib/vst3");
 #endif
   return dirs;
 }
@@ -209,7 +252,7 @@ bool ExternalPluginCatalog::run_scanner_subprocess(const fs::path& scanner_exe,
 
   std::string stdout_data;
 
-#ifdef __APPLE__
+#if defined(__APPLE__) || defined(__linux__)
   int pipefd[2]{-1, -1};
   if (pipe(pipefd) != 0) {
     out_error = "pipe() failed";
