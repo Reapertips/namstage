@@ -253,6 +253,7 @@ void UserAssetLibrary::rescan() {
   sort_entries(user_nams_);
   sort_entries(user_irs_);
   load_favorites();
+  ++revision_;
 }
 
 bool UserAssetLibrary::is_user_asset_path(const std::filesystem::path& p) const {
@@ -506,6 +507,7 @@ bool UserAssetLibrary::toggle_favorite(const std::string& key) {
     added = true;
   }
   save_favorites();
+  ++revision_;
   return added;
 }
 

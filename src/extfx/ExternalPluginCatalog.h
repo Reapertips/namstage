@@ -38,6 +38,7 @@ class ExternalPluginCatalog {
   std::vector<ExternalPluginEntry> probe_single_vst3(const std::filesystem::path& vst3_path);
 
   std::vector<ExternalPluginEntry> entries() const;
+  uint64_t revision() const noexcept { return entries_rev_.load(std::memory_order_acquire); }
   bool find_by_uid_or_path(const std::string& uid,
                            const std::string& path,
                            ExternalPluginFormat fmt,
@@ -74,6 +75,7 @@ class ExternalPluginCatalog {
   std::atomic<bool> scanning_{false};
   std::atomic<bool> stop_requested_{false};
   std::atomic<float> scan_progress_{0.0f};
+  std::atomic<uint64_t> entries_rev_{1};
   std::thread scan_thread_;
 };
 

@@ -467,6 +467,7 @@ void ExternalPluginCatalog::load_cache() {
   std::lock_guard<std::mutex> lk(mutex_);
   entries_ = std::move(loaded_entries);
   blacklist_ = std::move(loaded_bl);
+  entries_rev_.fetch_add(1, std::memory_order_release);
 }
 
 void ExternalPluginCatalog::save_cache() const {
@@ -588,6 +589,7 @@ void ExternalPluginCatalog::run_scan(bool force_full) {
       std::lock_guard<std::mutex> lk(mutex_);
       entries_ = std::move(live_snap);
       scan_status_ = "Scanning VST3 plugins...";
+      entries_rev_.fetch_add(1, std::memory_order_release);
     }
     scan_progress_.store(0.05f, std::memory_order_release);
   }
@@ -652,6 +654,7 @@ void ExternalPluginCatalog::run_scan(bool force_full) {
       {
         std::lock_guard<std::mutex> lk(mutex_);
         entries_ = std::move(live_snap);
+        entries_rev_.fetch_add(1, std::memory_order_release);
       }
       newly_added_since_publish = 0;
       last_publish = now;
@@ -665,6 +668,7 @@ void ExternalPluginCatalog::run_scan(bool force_full) {
     entries_ = std::move(next_entries);
     blacklist_ = std::move(next_bl);
     scan_status_ = "Ready";
+    entries_rev_.fetch_add(1, std::memory_order_release);
   }
   scan_progress_.store(1.0f, std::memory_order_release);
   save_cache();
@@ -695,6 +699,7 @@ std::vector<ExternalPluginEntry> ExternalPluginCatalog::probe_single_vst3(
       }
       if (!replaced) entries_.push_back(ne);
     }
+    entries_rev_.fetch_add(1, std::memory_order_release);
   }
   save_cache();
   return probed;

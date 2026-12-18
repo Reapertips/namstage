@@ -503,7 +503,11 @@ class RtAmpPlugin final : public ui::UiHostBridge {
         }
       }
       out.ext_fx_meta = extfx_meta_;
-      out.ext_fx_catalog = extfx_catalog_.entries();
+      const uint64_t cat_rev = extfx_catalog_.revision();
+      if (out.ext_fx_catalog_revision != cat_rev) {
+        out.ext_fx_catalog = extfx_catalog_.entries();
+        out.ext_fx_catalog_revision = cat_rev;
+      }
       out.ext_fx_scanning = extfx_catalog_.is_scanning();
       out.ext_fx_scan_progress = extfx_catalog_.scan_progress();
       out.ext_fx_scan_status = extfx_catalog_.scan_status_label();
@@ -567,9 +571,13 @@ class RtAmpPlugin final : public ui::UiHostBridge {
       out.wah_sweep_norm[i] = dsp_.wah_sweep_norm(i);
       out.wah_sweep_hz[i] = dsp_.wah_sweep_hz(i);
     }
-    out.user_nams = user_asset_library_.user_nams();
-    out.user_irs = user_asset_library_.user_irs();
-    out.asset_favorites = user_asset_library_.favorites();
+    const uint64_t ua_rev = user_asset_library_.revision();
+    if (out.user_assets_revision != ua_rev) {
+      out.user_nams = user_asset_library_.user_nams();
+      out.user_irs = user_asset_library_.user_irs();
+      out.asset_favorites = user_asset_library_.favorites();
+      out.user_assets_revision = ua_rev;
+    }
     out.all_fx_temp_bypass = all_fx_temp_bypass_;
     out.ui_zoom = ui_zoom_.load(std::memory_order_relaxed);
     out.full_rig_drop_mode = full_rig_drop_mode_.load(std::memory_order_relaxed);
@@ -787,8 +795,10 @@ class RtAmpPlugin final : public ui::UiHostBridge {
       out.t3k_loading_more = t3k_loading_more_;
       out.t3k_has_more = t3k_has_more_;
       out.t3k_browse_error = t3k_browse_error_;
-      out.t3k_items = t3k_items_;
-      out.t3k_items_revision = t3k_items_rev_;
+      if (out.t3k_items_revision != t3k_items_rev_ || out.t3k_items.size() != t3k_items_.size()) {
+        out.t3k_items = t3k_items_;
+        out.t3k_items_revision = t3k_items_rev_;
+      }
       out.t3k_selected_tone_id = t3k_selected_tone_id_;
       out.t3k_active_model_id = t3k_active_model_id_;
       out.t3k_downloading_model_id = t3k_downloading_model_id_;
@@ -3021,8 +3031,38 @@ class RtAmpPlugin final : public ui::UiHostBridge {
   }
 
   void rescan_user_assets() override {
-    std::lock_guard<std::recursive_mutex> lk(asset_mutex_);
-    user_asset_library_.rescan();
+    bool presets_changed = false;
+    {
+      std::lock_guard<std::recursive_mutex> lk(asset_mutex_);
+      user_asset_library_.rescan();
+      const auto prev_folders = preset_manager_.folders();
+      const auto& prev_entries = preset_manager_.entries();
+      std::vector<std::pair<std::string, std::string>> prev_ids;
+      prev_ids.reserve(prev_entries.size());
+      for (const auto& e : prev_entries) {
+        prev_ids.emplace_back(e.id, e.name);
+      }
+      preset_manager_.rescan();
+      const auto& next_folders = preset_manager_.folders();
+      const auto& next_entries = preset_manager_.entries();
+      if (next_folders != prev_folders || next_entries.size() != prev_ids.size()) {
+        presets_changed = true;
+      } else {
+        for (size_t i = 0; i < next_entries.size(); ++i) {
+          if (next_entries[i].id != prev_ids[i].first ||
+              next_entries[i].name != prev_ids[i].second) {
+            presets_changed = true;
+            break;
+          }
+        }
+      }
+      if (presets_changed) {
+        sync_preset_indices_locked();
+      }
+    }
+    if (presets_changed) {
+      preset_rev_.fetch_add(1, std::memory_order_relaxed);
+    }
   }
 
   std::vector<assets::UserAssetEntry> user_nams() const override {
@@ -11991,36 +12031,58 @@ class RtAmpPlugin final : public ui::UiHostBridge {
         const auto cache_dir = user_asset_library_.tone3000_dir() / ".thumbs";
         spawn_t3k_worker(5, [this, gen, cache_dir, thumbs = std::move(thumbs_to_fetch)](
                                 const std::shared_ptr<std::atomic<bool>>& tcancel) {
-          for (const auto& [tid, turl] : thumbs) {
-            if (t3k_shutdown_.load(std::memory_order_acquire) ||
-                tcancel->load(std::memory_order_acquire) ||
-                gen != t3k_fetch_gen_.load(std::memory_order_acquire)) {
-              break;
-            }
-            std::filesystem::path cached_path;
-            if (assets::Tone3000Client::download_thumbnail_to_cache(
-                    turl, tid, cache_dir, cached_path, tcancel.get())) {
-              {
-                std::lock_guard<std::mutex> lk(t3k_browser_mutex_);
-                for (auto& it : t3k_items_) {
-                  if (it.id == tid) {
-                    it.local_thumbnail_path = cached_path.string();
-                    break;
-                  }
-                }
-                for (auto& [ck, ce] : t3k_browse_cache_) {
-                  for (auto& cit : ce.items) {
-                    if (cit.id == tid) {
-                      cit.local_thumbnail_path = cached_path.string();
+          const size_t n_thumbs = thumbs.size();
+          const size_t n_workers = std::min<size_t>(4u, n_thumbs);
+          std::atomic<size_t> next_idx{0};
+          std::atomic<size_t> pending_notify{0};
+          auto worker_fn = [&]() {
+            for (;;) {
+              if (t3k_shutdown_.load(std::memory_order_acquire) ||
+                  tcancel->load(std::memory_order_acquire) ||
+                  gen != t3k_fetch_gen_.load(std::memory_order_acquire)) {
+                break;
+              }
+              const size_t idx = next_idx.fetch_add(1u, std::memory_order_relaxed);
+              if (idx >= n_thumbs) break;
+              const auto& [tid, turl] = thumbs[idx];
+              std::filesystem::path cached_path;
+              if (assets::Tone3000Client::download_thumbnail_to_cache(
+                      turl, tid, cache_dir, cached_path, tcancel.get())) {
+                const std::string pstr = cached_path.string();
+                {
+                  std::lock_guard<std::mutex> lk(t3k_browser_mutex_);
+                  for (auto& it : t3k_items_) {
+                    if (it.id == tid) {
+                      it.local_thumbnail_path = pstr;
                       break;
                     }
                   }
+                  for (auto& [ck, ce] : t3k_browse_cache_) {
+                    for (auto& cit : ce.items) {
+                      if (cit.id == tid) {
+                        cit.local_thumbnail_path = pstr;
+                        break;
+                      }
+                    }
+                  }
+                  ++t3k_items_rev_;
                 }
-                ++t3k_items_rev_;
+                const size_t done = pending_notify.fetch_add(1u, std::memory_order_relaxed) + 1u;
+                if (done <= 6u || (done % 4u) == 0u || idx + 1u >= n_thumbs) {
+                  request_ui_redraw();
+                }
               }
-              request_ui_redraw();
             }
+          };
+          std::vector<std::thread> pool;
+          pool.reserve(n_workers);
+          for (size_t wi = 0; wi < n_workers; ++wi) {
+            pool.emplace_back(worker_fn);
           }
+          for (auto& t : pool) {
+            if (t.joinable()) t.join();
+          }
+          request_ui_redraw();
         });
       }
     });

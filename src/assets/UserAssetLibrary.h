@@ -51,6 +51,7 @@ class UserAssetLibrary {
 
   const std::vector<UserAssetEntry>& user_nams() const noexcept { return user_nams_; }
   const std::vector<UserAssetEntry>& user_irs() const noexcept { return user_irs_; }
+  uint64_t revision() const noexcept { return revision_; }
 
   bool is_favorite(const std::string& key) const;
   bool toggle_favorite(const std::string& key);
@@ -68,6 +69,7 @@ class UserAssetLibrary {
   std::vector<UserAssetEntry> user_nams_;
   std::vector<UserAssetEntry> user_irs_;
   std::vector<std::string> asset_favorites_;
+  uint64_t revision_ = 1;
 };
 
 }  // namespace rt_amp::assets

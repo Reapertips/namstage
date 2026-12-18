@@ -342,6 +342,8 @@ struct UiSnapshot {
   std::string t3k_browse_error;
   std::vector<assets::Tone3000ToneItem> t3k_items;
   uint64_t t3k_items_revision = 0;
+  uint64_t ext_fx_catalog_revision = 0;
+  uint64_t user_assets_revision = 0;
   std::string t3k_selected_tone_id;
   std::string t3k_active_model_id;
   std::string t3k_downloading_model_id;

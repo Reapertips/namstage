@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.24)
 set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
 
-project(RT_Amp VERSION 1.0.8 LANGUAGES C CXX)
+project(RT_Amp VERSION 1.0.9 LANGUAGES C CXX)
 
 if(APPLE)
   enable_language(OBJC OBJCXX)

@@ -8,8 +8,14 @@
 #include <blend2d/blend2d.h>
 
 #include <array>
+#include <atomic>
+#include <condition_variable>
 #include <cstdint>
+#include <deque>
+#include <list>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -935,6 +941,9 @@ class UiRenderer {
 
   void sync_from_bridge();
   void render(BLImage& target, float scale);
+  bool needs_continuous_redraw() const noexcept;
+  bool consume_async_redraw() noexcept;
+  void set_sync_thumb_decode_for_test(bool sync) noexcept { sync_thumb_decode_ = sync; }
   void compute_layout_only() {
     rail_tile_anim_last_ms_ = 0u;
     rail_tile_anim_x_.clear();
@@ -1409,9 +1418,48 @@ class UiRenderer {
   BLFontFace face_medium_{};
   BLFontFace face_semibold_{};
   BLFontFace face_bold_{};
+  std::unordered_map<uint32_t, BLFont> font_cache_{};
+  BLGlyphBuffer glyph_buf_{};
+  const BLFont& get_cached_font(float size_px, int weight);
+  float measure_text_with_font(const BLFont& font, const char* text, size_t len);
+  std::string truncate_text_with_font(const BLFont& font, const char* text, float max_w);
   BLImage powder_coat_img_{};
   bool powder_coat_loaded_ = false;
   BLImage pedal_mark_buf_{};
+
+  // Offscreen static backdrop & shell caches (100% pixel-identical to live rendering)
+  struct ShellCacheEntry {
+    BLImage img{};
+    float pad_x = 0.0f;
+    float pad_top = 0.0f;
+    float pad_bot = 0.0f;
+    uint64_t last_use = 0;
+  };
+  static constexpr size_t kMaxPedalShellCache = 48u;
+  static constexpr size_t kMaxCoreShellCache = 12u;
+  uint64_t shell_cache_tick_ = 0;
+  std::unordered_map<uint64_t, ShellCacheEntry> pedal_shell_cache_{};
+  std::unordered_map<uint64_t, ShellCacheEntry> core_shell_cache_{};
+  BLImage* get_cached_pedal_shell(dsp::ModuleType type, float w, float h, bool eff_on,
+                                  bool spotlight_highlight, double dpr,
+                                  float& out_pad_x, float& out_pad_top, float& out_pad_bot);
+  BLImage* get_cached_core_shell(bool is_amp, float w, float h, bool eff_on,
+                                 bool spotlight_highlight, double dpr,
+                                 float& out_pad_x, float& out_pad_top, float& out_pad_bot);
+  BLImage fx_backdrop_cache_{};
+  int fx_bd_w_px_ = 0;
+  int fx_bd_h_px_ = 0;
+  int fx_bd_dpr_q_ = 0;
+  BLImage studio_backdrop_cache_{};
+  uint64_t studio_bd_key_ = 0;
+  uint64_t last_hover_sig_ = 0;
+  bool has_hover_sig_ = false;
+  uint64_t compute_hover_sig(float x, float y) const noexcept;
+  void start_thumb_workers();
+  void stop_thumb_workers();
+  void drain_decoded_thumbs();
+  void request_thumb_decode(const std::string& path);
+  void touch_thumb_lru(const std::string& path);
 
   // Cached preset lists from bridge
   uint64_t last_preset_rev_ = 0;
@@ -1523,7 +1571,20 @@ class UiRenderer {
   uint32_t t3k_rng_state_ = 0x5A17C3D1u;
   std::string t3k_context_tone_id_{};
   std::string t3k_context_model_id_{};
+  static constexpr size_t kMaxThumbCacheEntries = 160u;
   std::unordered_map<std::string, BLImage> t3k_thumb_cache_;
+  std::list<std::string> t3k_thumb_lru_{};
+  std::unordered_map<std::string, std::list<std::string>::iterator> t3k_thumb_lru_it_{};
+  std::mutex thumb_mutex_{};
+  std::condition_variable thumb_cv_{};
+  std::deque<std::string> thumb_queue_{};
+  std::unordered_set<std::string> thumb_in_flight_{};
+  std::unordered_set<std::string> thumb_failed_{};
+  std::vector<std::pair<std::string, BLImage>> thumb_ready_{};
+  std::vector<std::thread> thumb_workers_{};
+  bool thumb_stop_ = false;
+  bool sync_thumb_decode_ = false;
+  std::atomic<bool> thumb_async_redraw_{false};
   bool dragging_t3k_tone_ = false;
   std::string drag_t3k_tone_id_{};
   std::string drag_t3k_model_id_{};

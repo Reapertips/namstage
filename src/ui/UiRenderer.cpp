@@ -1378,10 +1378,174 @@ UiRenderer::UiRenderer(UiHostBridge* bridge) : bridge_(bridge) {
 }
 
 UiRenderer::~UiRenderer() {
+  stop_thumb_workers();
   if (bridge_ && cpu_profiler_active_) {
     cpu_profiler_active_ = false;
     bridge_->set_cpu_profile_enabled(false);
   }
+}
+
+void UiRenderer::start_thumb_workers() {
+  std::lock_guard<std::mutex> lk(thumb_mutex_);
+  if (!thumb_workers_.empty()) return;
+  thumb_stop_ = false;
+  constexpr size_t kNumThumbWorkers = 2u;
+  thumb_workers_.reserve(kNumThumbWorkers);
+  for (size_t wi = 0; wi < kNumThumbWorkers; ++wi) {
+    thumb_workers_.emplace_back([this]() {
+      for (;;) {
+        std::string path;
+        {
+          std::unique_lock<std::mutex> ulk(thumb_mutex_);
+          thumb_cv_.wait(ulk, [this]() { return thumb_stop_ || !thumb_queue_.empty(); });
+          if (thumb_stop_) return;
+          path = std::move(thumb_queue_.front());
+          thumb_queue_.pop_front();
+        }
+        BLImage img;
+        bool ok = false;
+        if (img.read_from_file(path.c_str()) == BL_SUCCESS &&
+            img.width() > 0 && img.height() > 0) {
+          constexpr int kMaxThumbPx = 360;
+          if (img.width() > kMaxThumbPx || img.height() > kMaxThumbPx) {
+            const float s = static_cast<float>(kMaxThumbPx) /
+                            static_cast<float>(std::max(img.width(), img.height()));
+            const int dw = std::max(1, static_cast<int>(std::round(img.width() * s)));
+            const int dh = std::max(1, static_cast<int>(std::round(img.height() * s)));
+            BLImage scaled;
+            if (BLImage::scale(scaled, img, BLSizeI(dw, dh), BL_IMAGE_SCALE_FILTER_BILINEAR) ==
+                BL_SUCCESS) {
+              img = std::move(scaled);
+            }
+          }
+          ok = true;
+        }
+        {
+          std::lock_guard<std::mutex> ulk(thumb_mutex_);
+          thumb_in_flight_.erase(path);
+          if (ok) {
+            thumb_ready_.emplace_back(std::move(path), std::move(img));
+            thumb_async_redraw_.store(true, std::memory_order_release);
+          } else {
+            thumb_failed_.insert(std::move(path));
+          }
+        }
+      }
+    });
+  }
+}
+
+void UiRenderer::stop_thumb_workers() {
+  std::vector<std::thread> to_join;
+  {
+    std::lock_guard<std::mutex> lk(thumb_mutex_);
+    thumb_stop_ = true;
+    to_join = std::move(thumb_workers_);
+  }
+  thumb_cv_.notify_all();
+  for (auto& t : to_join) {
+    if (t.joinable()) t.join();
+  }
+}
+
+void UiRenderer::touch_thumb_lru(const std::string& path) {
+  auto lit = t3k_thumb_lru_it_.find(path);
+  if (lit != t3k_thumb_lru_it_.end()) {
+    t3k_thumb_lru_.splice(t3k_thumb_lru_.begin(), t3k_thumb_lru_, lit->second);
+    return;
+  }
+  t3k_thumb_lru_.push_front(path);
+  t3k_thumb_lru_it_[path] = t3k_thumb_lru_.begin();
+  while (t3k_thumb_lru_.size() > kMaxThumbCacheEntries) {
+    const std::string evict = std::move(t3k_thumb_lru_.back());
+    t3k_thumb_lru_.pop_back();
+    t3k_thumb_lru_it_.erase(evict);
+    t3k_thumb_cache_.erase(evict);
+  }
+}
+
+void UiRenderer::drain_decoded_thumbs() {
+  std::vector<std::pair<std::string, BLImage>> ready;
+  {
+    std::lock_guard<std::mutex> lk(thumb_mutex_);
+    if (thumb_ready_.empty()) return;
+    ready.swap(thumb_ready_);
+  }
+  for (auto& [path, img] : ready) {
+    t3k_thumb_cache_[path] = std::move(img);
+    touch_thumb_lru(path);
+  }
+}
+
+void UiRenderer::request_thumb_decode(const std::string& path) {
+  if (path.empty()) return;
+  if (sync_thumb_decode_) {
+    BLImage img;
+    if (img.read_from_file(path.c_str()) == BL_SUCCESS && img.width() > 0 && img.height() > 0) {
+      constexpr int kMaxThumbPx = 360;
+      if (img.width() > kMaxThumbPx || img.height() > kMaxThumbPx) {
+        const float s = static_cast<float>(kMaxThumbPx) /
+                        static_cast<float>(std::max(img.width(), img.height()));
+        const int dw = std::max(1, static_cast<int>(std::round(img.width() * s)));
+        const int dh = std::max(1, static_cast<int>(std::round(img.height() * s)));
+        BLImage scaled;
+        if (BLImage::scale(scaled, img, BLSizeI(dw, dh), BL_IMAGE_SCALE_FILTER_BILINEAR) ==
+            BL_SUCCESS) {
+          img = std::move(scaled);
+        }
+      }
+      t3k_thumb_cache_[path] = std::move(img);
+      touch_thumb_lru(path);
+    }
+    return;
+  }
+  start_thumb_workers();
+  {
+    std::lock_guard<std::mutex> lk(thumb_mutex_);
+    if (thumb_in_flight_.count(path) || thumb_failed_.count(path)) return;
+    thumb_in_flight_.insert(path);
+    thumb_queue_.push_back(path);
+  }
+  thumb_cv_.notify_one();
+}
+
+bool UiRenderer::consume_async_redraw() noexcept {
+  return thumb_async_redraw_.exchange(false, std::memory_order_acq_rel);
+}
+
+bool UiRenderer::needs_continuous_redraw() const noexcept {
+  if (dragging_rail_tile_ || dragging_board_card_ || dragging_sidebar_mod_ ||
+      dragging_t3k_tone_ || dragging_knob_ || dragging_eq_fader_ || dragging_eq_chug_ ||
+      dragging_eq_notch_node_ || dragging_mb_xover_ || dragging_mb_bias_ ||
+      dragging_mix_fader_ || sidebar_dragging_ || dragging_resize_ || dragging_rail_height_ ||
+      dragging_looper_height_ || dragging_looper_bpm_ || looper_clip_drag_mode_ != 0 ||
+      dragging_looper_vol_layer_ >= 0 || dragging_looper_ruler_mode_ != 0 ||
+      dragging_section_ || dragging_preset_midi_ || handscroll_zone_ != 0u) {
+    return true;
+  }
+  if (sidebar_anim_last_ms_ != 0u || rail_gap_anim_last_ms_ != 0u ||
+      board_gap_anim_last_ms_ != 0u || rail_end_add_anim_last_ms_ != 0u ||
+      split_slot_anim_last_ms_ != 0u || rail_scroll_last_ms_ != 0u ||
+      rail_tile_anim_last_ms_ != 0u || board_card_anim_last_ms_ != 0u) {
+    return true;
+  }
+  if (t3k_search_dirty_ms_ != 0u || snap_.t3k_loading || snap_.t3k_loading_more ||
+      !snap_.t3k_downloading_model_id.empty() || is_text_input_active() ||
+      thumb_async_redraw_.load(std::memory_order_relaxed)) {
+    return true;
+  }
+  if (snap_.tuner_on || snap_.looper_open || snap_.input_cal_state == 1u ||
+      snap_.input_cal_state == 2u || snap_.midi_learn_active ||
+      active_overlay_ == OverlayKind::kCpuBreakdownPopover ||
+      (!import_toast_msg_.empty() && now_steady_ms() < import_toast_until_ms_)) {
+    return true;
+  }
+  if (snap_.in_peak_l > 0.002f || snap_.in_peak_r > 0.002f ||
+      snap_.out_peak_l > 0.002f || snap_.out_peak_r > 0.002f ||
+      reactive_env_ > 0.002f || reactive_slow_ > 0.002f) {
+    return true;
+  }
+  return false;
 }
 
 void UiRenderer::sync_from_bridge() {
@@ -2383,66 +2547,100 @@ void UiRenderer::ensure_fonts() {
 #endif
 }
 
-float UiRenderer::measure_text(const char* text, float size_px, int weight) {
+const BLFont& UiRenderer::get_cached_font(float size_px, int weight) {
   ensure_fonts();
-  const BLFontFace& face =
-      (weight >= 700 && face_bold_.is_valid())
-          ? face_bold_
-          : ((weight >= 600 && face_semibold_.is_valid())
-                 ? face_semibold_
-                 : ((weight >= 500 && face_medium_.is_valid()) ? face_medium_ : face_regular_));
-  if (!face.is_valid() || !text || !*text) {
-    return 0.0f;
+  const int w_bucket = (weight >= 700 && face_bold_.is_valid())
+                           ? 3
+                           : ((weight >= 600 && face_semibold_.is_valid())
+                                  ? 2
+                                  : ((weight >= 500 && face_medium_.is_valid()) ? 1 : 0));
+  const uint32_t sz_q = static_cast<uint32_t>(std::clamp(std::lround(size_px * 10.0f), 10l, 2000l));
+  const uint32_t key = (static_cast<uint32_t>(w_bucket) << 16) | sz_q;
+  auto it = font_cache_.find(key);
+  if (it != font_cache_.end()) {
+    return it->second;
   }
+  const BLFontFace& face = (w_bucket == 3)
+                               ? face_bold_
+                               : ((w_bucket == 2) ? face_semibold_
+                                                  : ((w_bucket == 1) ? face_medium_ : face_regular_));
   BLFont font;
-  font.create_from_face(face, std::max(kMinFontPx, size_px));
+  if (face.is_valid()) {
+    font.create_from_face(face, static_cast<float>(sz_q) * 0.1f);
+  }
+  return font_cache_.emplace(key, std::move(font)).first->second;
+}
+
+float UiRenderer::measure_text_with_font(const BLFont& font, const char* text, size_t len) {
+  if (!font.is_valid() || !text || len == 0u) return 0.0f;
+  glyph_buf_.set_utf8_text(text, len);
+  font.shape(glyph_buf_);
   BLTextMetrics tm{};
-  BLGlyphBuffer gb;
-  gb.set_utf8_text(text);
-  font.shape(gb);
-  font.get_text_metrics(gb, tm);
+  font.get_text_metrics(glyph_buf_, tm);
   return static_cast<float>(tm.advance.x);
+}
+
+std::string UiRenderer::truncate_text_with_font(const BLFont& font, const char* text, float max_w) {
+  std::string_view sv(text ? text : "");
+  if (sv.empty() || max_w <= 0.0f || measure_text_with_font(font, sv.data(), sv.size()) <= max_w) {
+    return std::string(sv);
+  }
+  const float ell_w = measure_text_with_font(font, "...", 3u);
+  const float budget = max_w - ell_w;
+  if (budget <= 0.0f) return "...";
+  // Binary search UTF-8-safe prefix length (O(log N) instead of O(N^2))
+  size_t lo = 0;
+  size_t hi = sv.size();
+  while (lo < hi) {
+    size_t mid = lo + (hi - lo + 1u) / 2u;
+    while (mid < sv.size() && (static_cast<unsigned char>(sv[mid]) & 0xC0u) == 0x80u) ++mid;
+    if (mid > hi) {
+      mid = lo + (hi - lo) / 2u;
+      while (mid > lo && (static_cast<unsigned char>(sv[mid]) & 0xC0u) == 0x80u) --mid;
+    }
+    if (mid == lo) break;
+    if (measure_text_with_font(font, sv.data(), mid) <= budget) {
+      lo = mid;
+    } else {
+      hi = mid - 1u;
+      while (hi > lo && (static_cast<unsigned char>(sv[hi]) & 0xC0u) == 0x80u) --hi;
+    }
+  }
+  while (lo > 2u && sv[lo - 1u] == ' ') --lo;
+  if (lo < 1u) lo = std::min<size_t>(2u, sv.size());
+  std::string out;
+  out.reserve(lo + 3u);
+  out.append(sv.data(), lo);
+  out.append("...");
+  return out;
+}
+
+float UiRenderer::measure_text(const char* text, float size_px, int weight) {
+  if (!text || !*text) return 0.0f;
+  const BLFont& font = get_cached_font(std::max(kMinFontPx, size_px), weight);
+  return measure_text_with_font(font, text, std::char_traits<char>::length(text));
 }
 
 void UiRenderer::draw_text_line(BLContext& ctx, float x, float y, const char* text, float size_px,
                                 int weight, uint32_t color, int align, float max_w) {
-  ensure_fonts();
-  const BLFontFace& face =
-      (weight >= 700 && face_bold_.is_valid())
-          ? face_bold_
-          : ((weight >= 600 && face_semibold_.is_valid())
-                 ? face_semibold_
-                 : ((weight >= 500 && face_medium_.is_valid()) ? face_medium_ : face_regular_));
-  if (!face.is_valid() || !text || !*text) {
-    return;
-  }
-
-  const float clamped_px = std::max(kMinFontPx, size_px);
-  BLFont font;
-  font.create_from_face(face, clamped_px);
+  if (!text || !*text) return;
+  const BLFont& font = get_cached_font(std::max(kMinFontPx, size_px), weight);
+  if (!font.is_valid()) return;
   const BLFontMetrics fm = font.metrics();
 
-  std::string str(text);
+  std::string truncated;
+  const char* draw_ptr = text;
+  size_t draw_len = std::char_traits<char>::length(text);
   if (max_w > 0.0f) {
-    float tw = measure_text(str.c_str(), clamped_px, weight);
-    if (tw > max_w) {
-      while (str.size() > 2) {
-        str.pop_back();
-        while (str.size() > 2 && str.back() == ' ') str.pop_back();
-        std::string ell = str + "...";
-        if (measure_text(ell.c_str(), clamped_px, weight) <= max_w) {
-          str = ell;
-          break;
-        }
-      }
-    }
+    truncated = truncate_text_with_font(font, text, max_w);
+    draw_ptr = truncated.data();
+    draw_len = truncated.size();
   }
 
-  BLGlyphBuffer gb;
-  gb.set_utf8_text(str.c_str());
-  font.shape(gb);
+  glyph_buf_.set_utf8_text(draw_ptr, draw_len);
+  font.shape(glyph_buf_);
   BLTextMetrics tm{};
-  font.get_text_metrics(gb, tm);
+  font.get_text_metrics(glyph_buf_, tm);
 
   float draw_x = x;
   if (align == 0) {
@@ -2451,109 +2649,64 @@ void UiRenderer::draw_text_line(BLContext& ctx, float x, float y, const char* te
     draw_x -= static_cast<float>(tm.advance.x);
   }
   const float baseline_y = y + (fm.ascent - fm.descent) * 0.5f;
-  ctx.fill_utf8_text(BLPoint(draw_x, baseline_y), font, str.c_str(), SIZE_MAX, rgba(color));
+  ctx.fill_glyph_run(BLPoint(draw_x, baseline_y), font, glyph_buf_.glyph_run(), rgba(color));
 }
 
 void UiRenderer::draw_vertical_text_line(BLContext& ctx, float cx, float bottom_y, const char* text,
                                          float size_px, int weight, uint32_t color,
                                          float max_len) {
-  ensure_fonts();
-  const BLFontFace& face =
-      (weight >= 700 && face_bold_.is_valid())
-          ? face_bold_
-          : ((weight >= 600 && face_semibold_.is_valid())
-                 ? face_semibold_
-                 : ((weight >= 500 && face_medium_.is_valid()) ? face_medium_ : face_regular_));
-  if (!face.is_valid() || !text || !*text) {
-    return;
-  }
-
-  const float clamped_px = std::max(kMinFontPx, size_px);
-  BLFont font;
-  font.create_from_face(face, clamped_px);
+  if (!text || !*text) return;
+  const BLFont& font = get_cached_font(std::max(kMinFontPx, size_px), weight);
+  if (!font.is_valid()) return;
   const BLFontMetrics fm = font.metrics();
 
-  std::string str(text);
-  if (max_len > 0.0f && measure_text(str.c_str(), clamped_px, weight) > max_len) {
-    while (str.size() > 2) {
-      str.pop_back();
-      std::string ell = str + "...";
-      if (measure_text(ell.c_str(), clamped_px, weight) <= max_len) {
-        str = ell;
-        break;
-      }
-    }
+  std::string truncated;
+  const char* draw_ptr = text;
+  size_t draw_len = std::char_traits<char>::length(text);
+  if (max_len > 0.0f) {
+    truncated = truncate_text_with_font(font, text, max_len);
+    draw_ptr = truncated.data();
+    draw_len = truncated.size();
   }
+
+  glyph_buf_.set_utf8_text(draw_ptr, draw_len);
+  font.shape(glyph_buf_);
 
   ctx.save();
   ctx.translate(cx, bottom_y);
   ctx.rotate(-1.5707963267948966);
   const float baseline_y = (fm.ascent - fm.descent) * 0.5f;
-  ctx.fill_utf8_text(BLPoint(0.0f, baseline_y), font, str.c_str(), SIZE_MAX, rgba(color));
+  ctx.fill_glyph_run(BLPoint(0.0f, baseline_y), font, glyph_buf_.glyph_run(), rgba(color));
   ctx.restore();
 }
 
 float UiRenderer::measure_micro_text(const char* text, float size_px, int weight) {
-  ensure_fonts();
-  const BLFontFace& face =
-      (weight >= 700 && face_bold_.is_valid())
-          ? face_bold_
-          : ((weight >= 600 && face_semibold_.is_valid())
-                 ? face_semibold_
-                 : ((weight >= 500 && face_medium_.is_valid()) ? face_medium_ : face_regular_));
-  if (!face.is_valid() || !text || !*text) {
-    return 0.0f;
-  }
-  BLFont font;
-  font.create_from_face(face, std::max(7.5f, size_px));
-  BLTextMetrics tm{};
-  BLGlyphBuffer gb;
-  gb.set_utf8_text(text);
-  font.shape(gb);
-  font.get_text_metrics(gb, tm);
-  return static_cast<float>(tm.advance.x);
+  if (!text || !*text) return 0.0f;
+  const BLFont& font = get_cached_font(std::max(7.5f, size_px), weight);
+  return measure_text_with_font(font, text, std::char_traits<char>::length(text));
 }
 
 void UiRenderer::draw_micro_text_line(BLContext& ctx, float x, float y, const char* text,
                                       float size_px, int weight, uint32_t color, int align,
                                       float max_w) {
-  ensure_fonts();
-  const BLFontFace& face =
-      (weight >= 700 && face_bold_.is_valid())
-          ? face_bold_
-          : ((weight >= 600 && face_semibold_.is_valid())
-                 ? face_semibold_
-                 : ((weight >= 500 && face_medium_.is_valid()) ? face_medium_ : face_regular_));
-  if (!face.is_valid() || !text || !*text) {
-    return;
-  }
-
-  const float clamped_px = std::max(7.5f, size_px);
-  BLFont font;
-  font.create_from_face(face, clamped_px);
+  if (!text || !*text) return;
+  const BLFont& font = get_cached_font(std::max(7.5f, size_px), weight);
+  if (!font.is_valid()) return;
   const BLFontMetrics fm = font.metrics();
 
-  std::string str(text);
+  std::string truncated;
+  const char* draw_ptr = text;
+  size_t draw_len = std::char_traits<char>::length(text);
   if (max_w > 0.0f) {
-    float tw = measure_micro_text(str.c_str(), clamped_px, weight);
-    if (tw > max_w) {
-      while (str.size() > 2) {
-        str.pop_back();
-        while (str.size() > 2 && str.back() == ' ') str.pop_back();
-        std::string ell = str + "...";
-        if (measure_micro_text(ell.c_str(), clamped_px, weight) <= max_w) {
-          str = ell;
-          break;
-        }
-      }
-    }
+    truncated = truncate_text_with_font(font, text, max_w);
+    draw_ptr = truncated.data();
+    draw_len = truncated.size();
   }
 
-  BLGlyphBuffer gb;
-  gb.set_utf8_text(str.c_str());
-  font.shape(gb);
+  glyph_buf_.set_utf8_text(draw_ptr, draw_len);
+  font.shape(glyph_buf_);
   BLTextMetrics tm{};
-  font.get_text_metrics(gb, tm);
+  font.get_text_metrics(glyph_buf_, tm);
 
   float draw_x = x;
   if (align == 0) {
@@ -2562,7 +2715,7 @@ void UiRenderer::draw_micro_text_line(BLContext& ctx, float x, float y, const ch
     draw_x -= static_cast<float>(tm.advance.x);
   }
   const float baseline_y = y + (fm.ascent - fm.descent) * 0.5f;
-  ctx.fill_utf8_text(BLPoint(draw_x, baseline_y), font, str.c_str(), SIZE_MAX, rgba(color));
+  ctx.fill_glyph_run(BLPoint(draw_x, baseline_y), font, glyph_buf_.glyph_run(), rgba(color));
 }
 
 void UiRenderer::ensure_powder_coat_texture() {
@@ -8439,9 +8592,23 @@ void UiRenderer::save_sidebar_sections_state() const {
     j["expanded"].push_back(s);
   }
   const auto path = std::filesystem::path(root) / "sidebar_sections.json";
-  std::ofstream out(path, std::ios::trunc);
-  if (out.is_open()) {
+  const auto tmp = std::filesystem::path(root) / "sidebar_sections.json.tmp";
+  {
+    std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+    if (!out.is_open()) return;
     out << j.dump(2) << '\n';
+    out.close();
+    if (!out) {
+      std::error_code rm_ec;
+      std::filesystem::remove(tmp, rm_ec);
+      return;
+    }
+  }
+  std::filesystem::rename(tmp, path, ec);
+  if (ec) {
+    ec.clear();
+    std::filesystem::copy_file(tmp, path, std::filesystem::copy_options::overwrite_existing, ec);
+    std::filesystem::remove(tmp, ec);
   }
 }
 
@@ -9093,17 +9260,30 @@ void UiRenderer::draw_t3k_list_rows(BLContext& ctx, const UiRect& lr,
 
   auto draw_2line_title = [&](float x, float y, float max_w, const std::string& text,
                               float font_sz, int weight) {
-    if (measure_text(text.c_str(), font_sz, weight) <= max_w) {
+    const BLFont& font = get_cached_font(std::max(kMinFontPx, font_sz), weight);
+    if (!font.is_valid() || text.empty()) return;
+    if (measure_text_with_font(font, text.data(), text.size()) <= max_w) {
       draw_text_line(ctx, x, y, text.c_str(), font_sz, weight, colors::kText, -1, max_w);
       return;
     }
-    size_t split = text.size();
-    for (size_t i = 1; i < text.size(); ++i) {
-      if (measure_text(text.substr(0, i).c_str(), font_sz, weight) > max_w) {
-        split = i - 1;
-        break;
+    size_t lo = 0;
+    size_t hi = text.size();
+    while (lo < hi) {
+      size_t mid = lo + (hi - lo + 1u) / 2u;
+      while (mid < text.size() && (static_cast<unsigned char>(text[mid]) & 0xC0u) == 0x80u) ++mid;
+      if (mid > hi) {
+        mid = lo + (hi - lo) / 2u;
+        while (mid > lo && (static_cast<unsigned char>(text[mid]) & 0xC0u) == 0x80u) --mid;
+      }
+      if (mid == lo) break;
+      if (measure_text_with_font(font, text.data(), mid) <= max_w) {
+        lo = mid;
+      } else {
+        hi = mid - 1u;
+        while (hi > lo && (static_cast<unsigned char>(text[hi]) & 0xC0u) == 0x80u) --hi;
       }
     }
+    size_t split = (lo > 0u) ? lo : 1u;
     const size_t sp = text.rfind(' ', split);
     if (sp != std::string::npos && sp > 3u) split = sp;
     const std::string line1 = text.substr(0, split);
@@ -9121,26 +9301,12 @@ void UiRenderer::draw_t3k_list_rows(BLContext& ctx, const UiRect& lr,
     if (!item.local_thumbnail_path.empty()) {
       auto it_img = t3k_thumb_cache_.find(item.local_thumbnail_path);
       if (it_img == t3k_thumb_cache_.end()) {
-        BLImage img;
-        if (img.read_from_file(item.local_thumbnail_path.c_str()) == BL_SUCCESS &&
-            img.width() > 0 && img.height() > 0) {
-          constexpr int kMaxThumbPx = 360;
-          if (img.width() > kMaxThumbPx || img.height() > kMaxThumbPx) {
-            const float s = static_cast<float>(kMaxThumbPx) /
-                            static_cast<float>(std::max(img.width(), img.height()));
-            const int dw = std::max(1, static_cast<int>(std::round(img.width() * s)));
-            const int dh = std::max(1, static_cast<int>(std::round(img.height() * s)));
-            BLImage scaled;
-            if (BLImage::scale(scaled, img, BLSizeI(dw, dh), BL_IMAGE_SCALE_FILTER_BICUBIC) ==
-                BL_SUCCESS) {
-              img = std::move(scaled);
-            }
-          }
-          it_img = t3k_thumb_cache_.emplace(item.local_thumbnail_path, std::move(img)).first;
-        }
+        request_thumb_decode(item.local_thumbnail_path);
+        it_img = t3k_thumb_cache_.find(item.local_thumbnail_path);
       }
       if (it_img != t3k_thumb_cache_.end() && it_img->second.width() > 0 &&
           it_img->second.height() > 0) {
+        touch_thumb_lru(item.local_thumbnail_path);
         const BLImage& img = it_img->second;
         const float iw = static_cast<float>(img.width());
         const float ih = static_cast<float>(img.height());
@@ -10075,8 +10241,13 @@ void UiRenderer::draw_expanded_tone3000(BLContext& ctx) {
       bool drew_ph = false;
       if (!sel_item->local_thumbnail_path.empty()) {
         auto it_img = t3k_thumb_cache_.find(sel_item->local_thumbnail_path);
+        if (it_img == t3k_thumb_cache_.end()) {
+          request_thumb_decode(sel_item->local_thumbnail_path);
+          it_img = t3k_thumb_cache_.find(sel_item->local_thumbnail_path);
+        }
         if (it_img != t3k_thumb_cache_.end() && it_img->second.width() > 0 &&
             it_img->second.height() > 0) {
+          touch_thumb_lru(sel_item->local_thumbnail_path);
           const BLImage& img = it_img->second;
           const float scale = std::max(ph.w / static_cast<float>(img.width()),
                                        ph.h / static_cast<float>(img.height()));
@@ -10102,16 +10273,28 @@ void UiRenderer::draw_expanded_tone3000(BLContext& ctx) {
       {
         const float fsz = 13.0f;
         const std::string& tstr = sel_item->title;
-        if (measure_text(tstr.c_str(), fsz, 700) <= tw) {
+        const BLFont& tfont = get_cached_font(std::max(kMinFontPx, fsz), 700);
+        if (measure_text_with_font(tfont, tstr.data(), tstr.size()) <= tw) {
           draw_text_line(ctx, tx, ph.y + 13.0f, tstr.c_str(), fsz, 700, colors::kText, -1, tw);
         } else {
-          size_t sp_idx = tstr.size();
-          for (size_t k = 1; k < tstr.size(); ++k) {
-            if (measure_text(tstr.substr(0, k).c_str(), fsz, 700) > tw) {
-              sp_idx = k - 1;
-              break;
+          size_t lo = 0;
+          size_t hi = tstr.size();
+          while (lo < hi) {
+            size_t mid = lo + (hi - lo + 1u) / 2u;
+            while (mid < tstr.size() && (static_cast<unsigned char>(tstr[mid]) & 0xC0u) == 0x80u) ++mid;
+            if (mid > hi) {
+              mid = lo + (hi - lo) / 2u;
+              while (mid > lo && (static_cast<unsigned char>(tstr[mid]) & 0xC0u) == 0x80u) --mid;
+            }
+            if (mid == lo) break;
+            if (measure_text_with_font(tfont, tstr.data(), mid) <= tw) {
+              lo = mid;
+            } else {
+              hi = mid - 1u;
+              while (hi > lo && (static_cast<unsigned char>(tstr[hi]) & 0xC0u) == 0x80u) --hi;
             }
           }
+          size_t sp_idx = (lo > 0u) ? lo : 1u;
           const size_t sp = tstr.rfind(' ', sp_idx);
           if (sp != std::string::npos && sp > 3u) sp_idx = sp;
           const std::string l1 = tstr.substr(0, sp_idx);
@@ -12056,8 +12239,44 @@ void UiRenderer::draw_pedal_surface_mark(BLContext& ctx, const UiRect& r, float 
   ctx.blit_image(BLRect(r.x, r.y, r.w, r.h), pedal_mark_buf_);
 }
 
-void UiRenderer::draw_pedal_shell(BLContext& ctx, const UiRect& r, const ModuleFamilyPalette& pal,
-                                  bool eff_on, bool spotlight_highlight, dsp::ModuleType type) {
+BLImage* UiRenderer::get_cached_pedal_shell(dsp::ModuleType type, float w, float h, bool eff_on,
+                                             bool spotlight_highlight, double dpr,
+                                             float& out_pad_x, float& out_pad_top,
+                                             float& out_pad_bot) {
+  const int w_q = std::max(1, static_cast<int>(std::lround(w * 2.0f)));
+  const int h_q = std::max(1, static_cast<int>(std::lround(h * 2.0f)));
+  const int dpr_q = std::clamp(static_cast<int>(std::lround(dpr * 100.0)), 100, 400);
+  const uint64_t key = (static_cast<uint64_t>(static_cast<uint32_t>(type)) & 0xFFu) |
+                       ((static_cast<uint64_t>(w_q) & 0x3FFFu) << 8) |
+                       ((static_cast<uint64_t>(h_q) & 0x3FFFu) << 22) |
+                       ((static_cast<uint64_t>(dpr_q) & 0x3FFu) << 36) |
+                       (eff_on ? (1ULL << 46) : 0ULL) |
+                       (spotlight_highlight ? (1ULL << 47) : 0ULL);
+  ++shell_cache_tick_;
+  auto it = pedal_shell_cache_.find(key);
+  if (it != pedal_shell_cache_.end() && !it->second.img.is_empty()) {
+    it->second.last_use = shell_cache_tick_;
+    out_pad_x = it->second.pad_x;
+    out_pad_top = it->second.pad_top;
+    out_pad_bot = it->second.pad_bot;
+    return &it->second.img;
+  }
+
+  const float pad_x = std::ceil(w * 0.10f) + 8.0f;
+  const float pad_top = 8.0f;
+  const float pad_bot = 28.0f;
+  const int bw = std::max(1, static_cast<int>(std::ceil((w + pad_x * 2.0f) * dpr)));
+  const int bh = std::max(1, static_cast<int>(std::ceil((h + pad_top + pad_bot) * dpr)));
+  BLImage img(bw, bh, BL_FORMAT_PRGB32);
+  BLContext sctx(img);
+  sctx.set_comp_op(BL_COMP_OP_CLEAR);
+  sctx.fill_all();
+  sctx.set_comp_op(BL_COMP_OP_SRC_OVER);
+  sctx.scale(dpr, dpr);
+  sctx.translate(pad_x, pad_top);
+
+  const UiRect r{0.0f, 0.0f, w, h};
+  const ModuleFamilyPalette pal = module_family_palette(type);
   const float rad = kPedalRadius;
 
   // 1. Soft photographic studio floor contact shadow (matches Amp v6 & Cab v9)
@@ -12066,16 +12285,16 @@ void UiRenderer::draw_pedal_shell(BLContext& ctx, const UiRect& r, const ModuleF
     const float base_y = r.y + r.h;
     auto draw_soft_ellipse = [&](float ecx, float ecy, float erx, float ery, uint32_t c0,
                                  uint32_t c1, uint32_t c2) {
-      ctx.save();
-      ctx.translate(ecx, ecy);
-      ctx.scale(erx, ery);
+      sctx.save();
+      sctx.translate(ecx, ecy);
+      sctx.scale(erx, ery);
       BLGradient g(BLRadialGradientValues(0.0, 0.0, 0.0, 0.0, 1.0, 0.0));
       g.add_stop(0.0, rgba(c0));
       g.add_stop(0.52, rgba(c1));
       g.add_stop(0.82, rgba(c2));
       g.add_stop(1.0, rgba(0x00000000u));
-      ctx.fill_circle(BLCircle(0.0f, 0.0f, 1.0f), g);
-      ctx.restore();
+      sctx.fill_circle(BLCircle(0.0f, 0.0f, 1.0f), g);
+      sctx.restore();
     };
     draw_soft_ellipse(mid_x, base_y + 7.5f, r.w * 0.58f, 16.0f, 0x5A000000u, 0x2A000000u, 0x0C000000u);
     draw_soft_ellipse(mid_x, base_y + 3.0f, r.w * 0.49f, 6.5f, 0x90000000u, 0x48000000u, 0x12000000u);
@@ -12085,14 +12304,14 @@ void UiRenderer::draw_pedal_shell(BLContext& ctx, const UiRect& r, const ModuleF
   for (int si = 5; si >= 1; --si) {
     const float sp = static_cast<float>(si) * 1.9f;
     const uint32_t a = static_cast<uint32_t>(std::max(3, 12 - si * 2));
-    ctx.fill_round_rect(BLRoundRect(r.x - sp * 0.40f, r.y + sp * 0.55f, r.w + sp * 0.80f,
-                                    r.h + sp * 0.40f, rad + sp * 0.30f),
-                        rgba(a << 24));
+    sctx.fill_round_rect(BLRoundRect(r.x - sp * 0.40f, r.y + sp * 0.55f, r.w + sp * 0.80f,
+                                     r.h + sp * 0.40f, rad + sp * 0.30f),
+                         rgba(a << 24));
   }
 
   // 2. Subtle 2.5px machined die-cast bottom lip
   const uint32_t lip_col = eff_on ? pal.lip : scale_rgb_opaque(pal.lip, 0.84f);
-  ctx.fill_round_rect(BLRoundRect(r.x, r.y + 2.5f, r.w, r.h, rad), rgba(lip_col));
+  sctx.fill_round_rect(BLRoundRect(r.x, r.y + 2.5f, r.w, r.h, rad), rgba(lip_col));
 
   // 3. v6 Lightweight anodized warm-charcoal-tinted chassis body
   const uint32_t top_col = eff_on ? pal.body_top : scale_rgb_opaque(pal.body_top, 0.82f);
@@ -12101,19 +12320,19 @@ void UiRenderer::draw_pedal_shell(BLContext& ctx, const UiRect& r, const ModuleF
   body_g.add_stop(0.0, rgba(top_col));
   body_g.add_stop(0.32, rgba(top_col));
   body_g.add_stop(1.0, rgba(bot_col));
-  ctx.fill_round_rect(BLRoundRect(r.x, r.y, r.w, r.h, rad), body_g);
+  sctx.fill_round_rect(BLRoundRect(r.x, r.y, r.w, r.h, rad), body_g);
 
   // Silky matte powder-coat micro-grain locked to card origin
-  draw_powder_coat_overlay(ctx, r.x, r.y, r.w, r.h, rad);
+  draw_powder_coat_overlay(sctx, r.x, r.y, r.w, r.h, rad);
 
   // Understated architectural surface mark + top-edge sheen (softened for v6 minimalism)
   if (type != dsp::ModuleType::kUtility && type != dsp::ModuleType::kEq &&
       type != dsp::ModuleType::kAmp && type != dsp::ModuleType::kCab &&
       type != dsp::ModuleType::kExternalFx) {
-    ctx.save();
-    ctx.set_global_alpha(0.45);
-    draw_pedal_surface_mark(ctx, r, rad, type, eff_on);
-    ctx.restore();
+    sctx.save();
+    sctx.set_global_alpha(0.45);
+    draw_pedal_surface_mark(sctx, r, rad, type, eff_on);
+    sctx.restore();
   }
 
   // 4. Concentric 1px sculpted inner chassis bevel (matches Amp v6 & Cab v9)
@@ -12122,8 +12341,8 @@ void UiRenderer::draw_pedal_shell(BLContext& ctx, const UiRect& r, const ModuleF
   top_spec.add_stop(0.14, rgba(eff_on ? 0x0EFFFFFFu : 0x05FFFFFFu));
   top_spec.add_stop(0.65, rgba(0x00FFFFFFu));
   top_spec.add_stop(1.0, rgba(0x26000000u));
-  ctx.set_stroke_width(1.0);
-  ctx.stroke_round_rect(
+  sctx.set_stroke_width(1.0);
+  sctx.stroke_round_rect(
       BLRoundRect(r.x + 1.5f, r.y + 1.5f, r.w - 3.0f, r.h - 3.0f, rad - 1.5f), top_spec);
 
   // Subtle recessed inner faceplate hairline (echoes Amp/Cab recessed bay without shrinking layout)
@@ -12132,14 +12351,188 @@ void UiRenderer::draw_pedal_shell(BLContext& ctx, const UiRect& r, const ModuleF
   inset_rim.add_stop(0.0, rgba(0x2C000000u));
   inset_rim.add_stop(0.50, rgba(0x0C000000u));
   inset_rim.add_stop(1.0, rgba(eff_on ? 0x16FFFFFFu : 0x08FFFFFFu));
-  ctx.set_stroke_width(1.0);
-  ctx.stroke_round_rect(BLRoundRect(inset_r.x, inset_r.y, inset_r.w, inset_r.h, std::max(3.0f, rad - 5.0f)),
-                        inset_rim);
+  sctx.set_stroke_width(1.0);
+  sctx.stroke_round_rect(BLRoundRect(inset_r.x, inset_r.y, inset_r.w, inset_r.h, std::max(3.0f, rad - 5.0f)),
+                         inset_rim);
 
   // 5. Outer hairline edge (1px crisp dark anodized edge, or cobalt highlight in Spotlight)
-  ctx.set_stroke_width(spotlight_highlight ? 1.5 : 1.0);
-  ctx.stroke_round_rect(BLRoundRect(r.x + 0.5f, r.y + 0.5f, r.w - 1.0f, r.h - 1.0f, rad - 0.5f),
-                        rgba(spotlight_highlight ? colors::kAccBorder : 0xB80A0A09u));
+  sctx.set_stroke_width(spotlight_highlight ? 1.5 : 1.0);
+  sctx.stroke_round_rect(BLRoundRect(r.x + 0.5f, r.y + 0.5f, r.w - 1.0f, r.h - 1.0f, rad - 0.5f),
+                         rgba(spotlight_highlight ? colors::kAccBorder : 0xB80A0A09u));
+  sctx.end();
+
+  if (pedal_shell_cache_.size() >= kMaxPedalShellCache) {
+    auto oldest = pedal_shell_cache_.begin();
+    for (auto cit = pedal_shell_cache_.begin(); cit != pedal_shell_cache_.end(); ++cit) {
+      if (cit->second.last_use < oldest->second.last_use) oldest = cit;
+    }
+    pedal_shell_cache_.erase(oldest);
+  }
+  auto& entry = pedal_shell_cache_[key];
+  entry.img = std::move(img);
+  entry.pad_x = pad_x;
+  entry.pad_top = pad_top;
+  entry.pad_bot = pad_bot;
+  entry.last_use = shell_cache_tick_;
+  out_pad_x = pad_x;
+  out_pad_top = pad_top;
+  out_pad_bot = pad_bot;
+  return &entry.img;
+}
+
+BLImage* UiRenderer::get_cached_core_shell(bool is_amp, float w, float h, bool eff_on,
+                                            bool spotlight_highlight, double dpr,
+                                            float& out_pad_x, float& out_pad_top,
+                                            float& out_pad_bot) {
+  const int w_q = std::max(1, static_cast<int>(std::lround(w * 2.0f)));
+  const int h_q = std::max(1, static_cast<int>(std::lround(h * 2.0f)));
+  const int dpr_q = std::clamp(static_cast<int>(std::lround(dpr * 100.0)), 100, 400);
+  const uint64_t key = (is_amp ? 1ULL : 2ULL) |
+                       ((static_cast<uint64_t>(w_q) & 0x3FFFu) << 8) |
+                       ((static_cast<uint64_t>(h_q) & 0x3FFFu) << 22) |
+                       ((static_cast<uint64_t>(dpr_q) & 0x3FFu) << 36) |
+                       (eff_on ? (1ULL << 46) : 0ULL) |
+                       (spotlight_highlight ? (1ULL << 47) : 0ULL);
+  ++shell_cache_tick_;
+  auto it = core_shell_cache_.find(key);
+  if (it != core_shell_cache_.end() && !it->second.img.is_empty()) {
+    it->second.last_use = shell_cache_tick_;
+    out_pad_x = it->second.pad_x;
+    out_pad_top = it->second.pad_top;
+    out_pad_bot = it->second.pad_bot;
+    return &it->second.img;
+  }
+
+  const float pad_x = std::ceil(w * 0.10f) + 12.0f;
+  const float pad_top = 16.0f;
+  const float pad_bot = 36.0f;
+  const int bw = std::max(1, static_cast<int>(std::ceil((w + pad_x * 2.0f) * dpr)));
+  const int bh = std::max(1, static_cast<int>(std::ceil((h + pad_top + pad_bot) * dpr)));
+  BLImage img(bw, bh, BL_FORMAT_PRGB32);
+  BLContext sctx(img);
+  sctx.set_comp_op(BL_COMP_OP_CLEAR);
+  sctx.fill_all();
+  sctx.set_comp_op(BL_COMP_OP_SRC_OVER);
+  sctx.scale(dpr, dpr);
+  sctx.translate(pad_x, pad_top);
+
+  const UiRect r{0.0f, 0.0f, w, h};
+  constexpr float kFrameRadius = 11.0f;
+  const float foot_w = is_amp ? 54.0f : 46.0f;
+  const float foot_h = 5.0f;
+  const float foot_y = r.y + r.h - 1.0f;
+  const float mid_x = r.x + r.w * 0.5f;
+
+  if (is_amp) {
+    auto draw_soft_ellipse = [&](float ecx, float ecy, float erx, float ery, uint32_t c0,
+                                 uint32_t c1, uint32_t c2) {
+      sctx.save();
+      sctx.translate(ecx, ecy);
+      sctx.scale(erx, ery);
+      BLGradient g(BLRadialGradientValues(0.0, 0.0, 0.0, 0.0, 1.0, 0.0));
+      g.add_stop(0.0, rgba(c0));
+      g.add_stop(0.52, rgba(c1));
+      g.add_stop(0.82, rgba(c2));
+      g.add_stop(1.0, rgba(0x00000000u));
+      sctx.fill_circle(BLCircle(0.0f, 0.0f, 1.0f), g);
+      sctx.restore();
+    };
+    draw_soft_ellipse(mid_x, foot_y + 7.0f, r.w * 0.57f, 24.0f, 0x6E000000u, 0x36000000u, 0x10000000u);
+    draw_soft_ellipse(mid_x, foot_y + 3.5f, r.w * 0.50f, 9.0f, 0xA8000000u, 0x58000000u, 0x16000000u);
+    draw_soft_ellipse(r.x + 42.0f + foot_w * 0.5f, foot_y + 4.5f, foot_w * 0.78f, 5.5f,
+                      0xCC000000u, 0x60000000u, 0x14000000u);
+    draw_soft_ellipse(r.x + r.w - 42.0f - foot_w * 0.5f, foot_y + 4.5f, foot_w * 0.78f, 5.5f,
+                      0xCC000000u, 0x60000000u, 0x14000000u);
+    for (int si = 8; si >= 1; --si) {
+      const float sp = static_cast<float>(si) * 2.2f;
+      const uint32_t a = static_cast<uint32_t>(std::max(3, 14 - si));
+      sctx.fill_round_rect(BLRoundRect(r.x - sp * 0.45f, r.y + sp * 0.55f, r.w + sp * 0.9f,
+                                       r.h + sp * 0.45f, kFrameRadius + sp * 0.35f),
+                           rgba(a << 24));
+    }
+    sctx.fill_round_rect(BLRoundRect(r.x + 42.0f, foot_y, foot_w, foot_h, 2.5f), rgba(0xFF0E0E0Du));
+    sctx.fill_round_rect(BLRoundRect(r.x + r.w - 42.0f - foot_w, foot_y, foot_w, foot_h, 2.5f),
+                         rgba(0xFF0E0E0Du));
+  } else {
+    auto draw_soft_ellipse = [&](float ecx, float ecy, float erx, float ery, uint32_t c0,
+                                 uint32_t c1, uint32_t c2) {
+      sctx.save();
+      sctx.translate(ecx, ecy);
+      sctx.scale(1.0, static_cast<double>(ery) / static_cast<double>(erx));
+      BLGradient g(BLRadialGradientValues(0.0, 0.0, 0.0, 0.0, erx, 0.0));
+      g.add_stop(0.0, rgba(c0));
+      g.add_stop(0.55, rgba(c1));
+      g.add_stop(1.0, rgba(c2));
+      sctx.fill_circle(BLCircle(0.0f, 0.0f, erx), g);
+      sctx.restore();
+    };
+    draw_soft_ellipse(mid_x, foot_y + 7.0f, r.w * 0.56f, 22.0f, 0x62000000u, 0x24000000u, 0x00000000u);
+    draw_soft_ellipse(mid_x, foot_y + 3.0f, r.w * 0.50f, 11.0f, 0x7A000000u, 0x30000000u, 0x00000000u);
+    draw_soft_ellipse(r.x + 36.0f + foot_w * 0.5f, foot_y + 4.0f, 38.0f, 7.0f, 0x98000000u,
+                      0x38000000u, 0x00000000u);
+    draw_soft_ellipse(r.x + r.w - 36.0f - foot_w * 0.5f, foot_y + 4.0f, 38.0f, 7.0f, 0x98000000u,
+                      0x38000000u, 0x00000000u);
+    sctx.fill_round_rect(BLRoundRect(r.x + 36.0f, foot_y, foot_w, foot_h, 2.5f), rgba(0xFF0E0E0Du));
+    sctx.fill_round_rect(BLRoundRect(r.x + r.w - 36.0f - foot_w, foot_y, foot_w, foot_h, 2.5f),
+                         rgba(0xFF0E0E0Du));
+  }
+
+  BLGradient frame_g(BLLinearGradientValues(r.x, r.y, r.x, r.y + r.h));
+  frame_g.add_stop(0.0, rgba(eff_on ? 0xFF353431u : scale_rgb_opaque(0xFF353431u, 0.84f)));
+  frame_g.add_stop(0.18, rgba(eff_on ? 0xFF2B2A28u : scale_rgb_opaque(0xFF2B2A28u, 0.84f)));
+  frame_g.add_stop(0.72, rgba(eff_on ? 0xFF232220u : scale_rgb_opaque(0xFF232220u, 0.84f)));
+  frame_g.add_stop(1.0, rgba(eff_on ? 0xFF1E1D1Bu : scale_rgb_opaque(0xFF1E1D1Bu, 0.84f)));
+  sctx.fill_round_rect(BLRoundRect(r.x, r.y, r.w, r.h, kFrameRadius), frame_g);
+  draw_powder_coat_overlay(sctx, r.x, r.y, r.w, r.h, kFrameRadius);
+
+  BLGradient top_spec(BLLinearGradientValues(r.x, r.y + 1.5f, r.x, r.y + r.h - 1.5f));
+  top_spec.add_stop(0.0, rgba(eff_on ? 0x2EFFFFFFu : 0x14FFFFFFu));
+  top_spec.add_stop(0.14, rgba(eff_on ? 0x0EFFFFFFu : 0x05FFFFFFu));
+  top_spec.add_stop(0.62, rgba(0x00FFFFFFu));
+  top_spec.add_stop(1.0, rgba(0x28000000u));
+  sctx.set_stroke_width(1.0);
+  sctx.stroke_round_rect(
+      BLRoundRect(r.x + 1.5f, r.y + 1.5f, r.w - 3.0f, r.h - 3.0f, kFrameRadius - 1.5f), top_spec);
+
+  sctx.set_stroke_width(spotlight_highlight ? 1.5 : 1.0);
+  sctx.stroke_round_rect(
+      BLRoundRect(r.x + 0.5f, r.y + 0.5f, r.w - 1.0f, r.h - 1.0f, kFrameRadius - 0.5f),
+      rgba(spotlight_highlight ? colors::kAccBorder : 0xB80A0A09u));
+  sctx.end();
+
+  if (core_shell_cache_.size() >= kMaxCoreShellCache) {
+    auto oldest = core_shell_cache_.begin();
+    for (auto cit = core_shell_cache_.begin(); cit != core_shell_cache_.end(); ++cit) {
+      if (cit->second.last_use < oldest->second.last_use) oldest = cit;
+    }
+    core_shell_cache_.erase(oldest);
+  }
+  auto& entry = core_shell_cache_[key];
+  entry.img = std::move(img);
+  entry.pad_x = pad_x;
+  entry.pad_top = pad_top;
+  entry.pad_bot = pad_bot;
+  entry.last_use = shell_cache_tick_;
+  out_pad_x = pad_x;
+  out_pad_top = pad_top;
+  out_pad_bot = pad_bot;
+  return &entry.img;
+}
+
+void UiRenderer::draw_pedal_shell(BLContext& ctx, const UiRect& r, const ModuleFamilyPalette& pal,
+                                  bool eff_on, bool spotlight_highlight, dsp::ModuleType type) {
+  (void)pal;
+  if (r.w < 4.0f || r.h < 4.0f) return;
+  const BLMatrix2D tm = ctx.final_transform();
+  const double dpr = std::clamp(std::max(std::hypot(tm.m00, tm.m01), std::hypot(tm.m10, tm.m11)),
+                                1.0, 3.0);
+  float pad_x = 0.0f, pad_top = 0.0f, pad_bot = 0.0f;
+  if (BLImage* cached = get_cached_pedal_shell(type, r.w, r.h, eff_on, spotlight_highlight, dpr,
+                                               pad_x, pad_top, pad_bot)) {
+    const float dst_w = static_cast<float>(cached->width()) / static_cast<float>(dpr);
+    const float dst_h = static_cast<float>(cached->height()) / static_cast<float>(dpr);
+    ctx.blit_image(BLRect(r.x - pad_x, r.y - pad_top, dst_w, dst_h), *cached);
+  }
 }
 
 void UiRenderer::draw_top_jewel_led(BLContext& ctx, float cx, float cy,
@@ -12870,59 +13263,20 @@ void UiRenderer::draw_cab_card(BLContext& ctx, const PedalCardLayout& card,
     return img;
   }();
 
-  // 1. Soft photographic studio floor contact shadows + low-profile matte rubber feet
-  const float foot_w = 46.0f;
-  const float foot_h = 5.0f;
-  const float foot_y = r.y + r.h - 1.0f;
+  // Cached outer cabinet shell + soft floor shadows + feet + powder-coat + bevels
   const float mid_x = r.x + r.w * 0.5f;
   {
-    auto draw_soft_ellipse = [&](float ecx, float ecy, float erx, float ery, uint32_t c0,
-                                 uint32_t c1, uint32_t c2) {
-      ctx.save();
-      ctx.translate(ecx, ecy);
-      ctx.scale(1.0, static_cast<double>(ery) / static_cast<double>(erx));
-      BLGradient g(BLRadialGradientValues(0.0, 0.0, 0.0, 0.0, erx, 0.0));
-      g.add_stop(0.0, rgba(c0));
-      g.add_stop(0.55, rgba(c1));
-      g.add_stop(1.0, rgba(c2));
-      ctx.fill_circle(BLCircle(0.0f, 0.0f, erx), g);
-      ctx.restore();
-    };
-    draw_soft_ellipse(mid_x, foot_y + 7.0f, r.w * 0.56f, 22.0f, 0x62000000u, 0x24000000u, 0x00000000u);
-    draw_soft_ellipse(mid_x, foot_y + 3.0f, r.w * 0.50f, 11.0f, 0x7A000000u, 0x30000000u, 0x00000000u);
-    draw_soft_ellipse(r.x + 36.0f + foot_w * 0.5f, foot_y + 4.0f, 38.0f, 7.0f, 0x98000000u,
-                      0x38000000u, 0x00000000u);
-    draw_soft_ellipse(r.x + r.w - 36.0f - foot_w * 0.5f, foot_y + 4.0f, 38.0f, 7.0f, 0x98000000u,
-                      0x38000000u, 0x00000000u);
+    const BLMatrix2D tm = ctx.final_transform();
+    const double dpr = std::clamp(std::max(std::hypot(tm.m00, tm.m01), std::hypot(tm.m10, tm.m11)),
+                                  1.0, 3.0);
+    float pad_x = 0.0f, pad_top = 0.0f, pad_bot = 0.0f;
+    if (BLImage* cached = get_cached_core_shell(false, r.w, r.h, eff_on, spotlight_highlight, dpr,
+                                                pad_x, pad_top, pad_bot)) {
+      const float dst_w = static_cast<float>(cached->width()) / static_cast<float>(dpr);
+      const float dst_h = static_cast<float>(cached->height()) / static_cast<float>(dpr);
+      ctx.blit_image(BLRect(r.x - pad_x, r.y - pad_top, dst_w, dst_h), *cached);
+    }
   }
-  ctx.fill_round_rect(BLRoundRect(r.x + 36.0f, foot_y, foot_w, foot_h, 2.5f), rgba(0xFF0E0E0Du));
-  ctx.fill_round_rect(BLRoundRect(r.x + r.w - 36.0f - foot_w, foot_y, foot_w, foot_h, 2.5f),
-                      rgba(0xFF0E0E0Du));
-
-  // 2. Lightweight anodized warm-charcoal outer cabinet shell (exact v6 North Star palette)
-  BLGradient frame_g(BLLinearGradientValues(r.x, r.y, r.x, r.y + r.h));
-  frame_g.add_stop(0.0, rgba(eff_on ? 0xFF353431u : scale_rgb_opaque(0xFF353431u, 0.84f)));
-  frame_g.add_stop(0.18, rgba(eff_on ? 0xFF2B2A28u : scale_rgb_opaque(0xFF2B2A28u, 0.84f)));
-  frame_g.add_stop(0.72, rgba(eff_on ? 0xFF232220u : scale_rgb_opaque(0xFF232220u, 0.84f)));
-  frame_g.add_stop(1.0, rgba(eff_on ? 0xFF1E1D1Bu : scale_rgb_opaque(0xFF1E1D1Bu, 0.84f)));
-  ctx.fill_round_rect(BLRoundRect(r.x, r.y, r.w, r.h, kCabFrameRadius), frame_g);
-  draw_powder_coat_overlay(ctx, r.x, r.y, r.w, r.h, kCabFrameRadius);
-
-  // Concentric 1px sculpted inner chassis bevel (zero corner step)
-  BLGradient top_spec(BLLinearGradientValues(r.x, r.y + 1.5f, r.x, r.y + r.h - 1.5f));
-  top_spec.add_stop(0.0, rgba(eff_on ? 0x2EFFFFFFu : 0x14FFFFFFu));
-  top_spec.add_stop(0.14, rgba(eff_on ? 0x0EFFFFFFu : 0x05FFFFFFu));
-  top_spec.add_stop(0.62, rgba(0x00FFFFFFu));
-  top_spec.add_stop(1.0, rgba(0x28000000u));
-  ctx.set_stroke_width(1.0);
-  ctx.stroke_round_rect(
-      BLRoundRect(r.x + 1.5f, r.y + 1.5f, r.w - 3.0f, r.h - 3.0f, kCabFrameRadius - 1.5f),
-      top_spec);
-
-  ctx.set_stroke_width(spotlight_highlight ? 1.5 : 1.0);
-  ctx.stroke_round_rect(
-      BLRoundRect(r.x + 0.5f, r.y + 0.5f, r.w - 1.0f, r.h - 1.0f, kCabFrameRadius - 0.5f),
-      rgba(spotlight_highlight ? colors::kAccBorder : 0xB80A0A09u));
 
   // 3. Inner recessed bay (10px wall matching Amp) with subtle top-shadow / bottom-catchlight rim
   const UiRect bay{r.x + 10.0f, r.y + 10.0f, r.w - 20.0f, r.h - 20.0f};
@@ -13182,70 +13536,20 @@ void UiRenderer::draw_amp_card(BLContext& ctx, const PedalCardLayout& card,
     return img;
   }();
 
-  // 1. Soft photographic studio floor contact shadows (true elliptical radial falloffs, zero hard rects)
-  const float foot_w = 54.0f;
-  const float foot_h = 5.0f;
-  const float foot_y = r.y + r.h - 1.0f;
+  // Cached outer amp head shell + soft floor shadows + wall drop shadow + feet + powder-coat + bevels
   const float mid_x = r.x + r.w * 0.5f;
   {
-    auto draw_soft_ellipse = [&](float ecx, float ecy, float erx, float ery, uint32_t c0,
-                                 uint32_t c1, uint32_t c2) {
-      ctx.save();
-      ctx.translate(ecx, ecy);
-      ctx.scale(erx, ery);
-      BLGradient g(BLRadialGradientValues(0.0, 0.0, 0.0, 0.0, 1.0, 0.0));
-      g.add_stop(0.0, rgba(c0));
-      g.add_stop(0.52, rgba(c1));
-      g.add_stop(0.82, rgba(c2));
-      g.add_stop(1.0, rgba(0x00000000u));
-      ctx.fill_circle(BLCircle(0.0f, 0.0f, 1.0f), g);
-      ctx.restore();
-    };
-    draw_soft_ellipse(mid_x, foot_y + 7.0f, r.w * 0.57f, 24.0f, 0x6E000000u, 0x36000000u, 0x10000000u);
-    draw_soft_ellipse(mid_x, foot_y + 3.5f, r.w * 0.50f, 9.0f, 0xA8000000u, 0x58000000u, 0x16000000u);
-    draw_soft_ellipse(r.x + 42.0f + foot_w * 0.5f, foot_y + 4.5f, foot_w * 0.78f, 5.5f,
-                      0xCC000000u, 0x60000000u, 0x14000000u);
-    draw_soft_ellipse(r.x + r.w - 42.0f - foot_w * 0.5f, foot_y + 4.5f, foot_w * 0.78f, 5.5f,
-                      0xCC000000u, 0x60000000u, 0x14000000u);
+    const BLMatrix2D tm = ctx.final_transform();
+    const double dpr = std::clamp(std::max(std::hypot(tm.m00, tm.m01), std::hypot(tm.m10, tm.m11)),
+                                  1.0, 3.0);
+    float pad_x = 0.0f, pad_top = 0.0f, pad_bot = 0.0f;
+    if (BLImage* cached = get_cached_core_shell(true, r.w, r.h, eff_on, spotlight_highlight, dpr,
+                                                pad_x, pad_top, pad_bot)) {
+      const float dst_w = static_cast<float>(cached->width()) / static_cast<float>(dpr);
+      const float dst_h = static_cast<float>(cached->height()) / static_cast<float>(dpr);
+      ctx.blit_image(BLRect(r.x - pad_x, r.y - pad_top, dst_w, dst_h), *cached);
+    }
   }
-
-  // Subtle diffused multi-step wall drop shadow behind the head (zero blocky edge)
-  for (int si = 8; si >= 1; --si) {
-    const float sp = static_cast<float>(si) * 2.2f;
-    const uint32_t a = static_cast<uint32_t>(std::max(3, 14 - si));
-    ctx.fill_round_rect(BLRoundRect(r.x - sp * 0.45f, r.y + sp * 0.55f, r.w + sp * 0.9f,
-                                    r.h + sp * 0.45f, kHeadRadius + sp * 0.35f),
-                        rgba(a << 24));
-  }
-
-  // Subtle low-profile matte rubber amp feet
-  ctx.fill_round_rect(BLRoundRect(r.x + 42.0f, foot_y, foot_w, foot_h, 2.5f), rgba(0xFF0E0E0Du));
-  ctx.fill_round_rect(BLRoundRect(r.x + r.w - 42.0f - foot_w, foot_y, foot_w, foot_h, 2.5f),
-                      rgba(0xFF0E0E0Du));
-
-  // Lightweight modern anodized warm-charcoal outer head chassis (cohesive with NamStage UI)
-  BLGradient frame_g(BLLinearGradientValues(r.x, r.y, r.x, r.y + r.h));
-  frame_g.add_stop(0.0, rgba(eff_on ? 0xFF353431u : scale_rgb_opaque(0xFF353431u, 0.84f)));
-  frame_g.add_stop(0.18, rgba(eff_on ? 0xFF2B2A28u : scale_rgb_opaque(0xFF2B2A28u, 0.84f)));
-  frame_g.add_stop(0.72, rgba(eff_on ? 0xFF232220u : scale_rgb_opaque(0xFF232220u, 0.84f)));
-  frame_g.add_stop(1.0, rgba(eff_on ? 0xFF1E1D1Bu : scale_rgb_opaque(0xFF1E1D1Bu, 0.84f)));
-  ctx.fill_round_rect(BLRoundRect(r.x, r.y, r.w, r.h, kHeadRadius), frame_g);
-  draw_powder_coat_overlay(ctx, r.x, r.y, r.w, r.h, kHeadRadius);
-
-  // Concentric 1px sculpted inner chassis bevel (crisp lit top chamfer -> subtle lower shade)
-  BLGradient top_spec(BLLinearGradientValues(r.x, r.y + 1.5f, r.x, r.y + r.h - 1.5f));
-  top_spec.add_stop(0.0, rgba(eff_on ? 0x2EFFFFFFu : 0x14FFFFFFu));
-  top_spec.add_stop(0.14, rgba(eff_on ? 0x0EFFFFFFu : 0x05FFFFFFu));
-  top_spec.add_stop(0.62, rgba(0x00FFFFFFu));
-  top_spec.add_stop(1.0, rgba(0x28000000u));
-  ctx.set_stroke_width(1.0);
-  ctx.stroke_round_rect(
-      BLRoundRect(r.x + 1.5f, r.y + 1.5f, r.w - 3.0f, r.h - 3.0f, kHeadRadius - 1.5f), top_spec);
-
-  ctx.set_stroke_width(spotlight_highlight ? 1.5 : 1.0);
-  ctx.stroke_round_rect(
-      BLRoundRect(r.x + 0.5f, r.y + 0.5f, r.w - 1.0f, r.h - 1.0f, kHeadRadius - 0.5f),
-      rgba(spotlight_highlight ? colors::kAccBorder : 0xB80A0A09u));
 
   // Inner recessed amp bay (10px padding) with physical 3D rim chamfer (shadow top -> catchlight bottom)
   const UiRect bay{r.x + 10.0f, r.y + 10.0f, r.w - 20.0f, r.h - 20.0f};
@@ -16327,9 +16631,25 @@ void UiRenderer::draw_editor_canvas(BLContext& ctx, float scale) {
   const float bg_s = reactive_backdrop_enabled_ ? reactive_slow_ : 0.0f;
 
   if (is_pedalboard_zone) {
-    // FX zones: ultra-smooth, subtle monochrome breathing rings (zero jitter, no halo)
-    ctx.fill_rect(BLRect(bg_x, ec.y, bg_w, wall_h), rgba(0xFF171716u));
-    draw_powder_coat_overlay(ctx, bg_x, ec.y, bg_w, wall_h, 0.0f);
+    // FX zones: bake static matte powder-coat grain once per (w, h, dpr) for 10x+ faster frames
+    const int dpr_q = std::clamp(static_cast<int>(std::lround(scale * 100.0f)), 100, 400);
+    const int bd_w = std::max(1, static_cast<int>(std::ceil(bg_w * scale)));
+    const int bd_h = std::max(1, static_cast<int>(std::ceil(wall_h * scale)));
+    if (fx_backdrop_cache_.is_empty() || fx_bd_w_px_ != bd_w || fx_bd_h_px_ != bd_h ||
+        fx_bd_dpr_q_ != dpr_q) {
+      fx_backdrop_cache_.create(bd_w, bd_h, BL_FORMAT_PRGB32);
+      BLContext bctx(fx_backdrop_cache_);
+      bctx.scale(scale);
+      bctx.fill_rect(BLRect(0.0f, 0.0f, bg_w, wall_h), rgba(0xFF171716u));
+      draw_powder_coat_overlay(bctx, 0.0f, 0.0f, bg_w, wall_h, 0.0f);
+      bctx.end();
+      fx_bd_w_px_ = bd_w;
+      fx_bd_h_px_ = bd_h;
+      fx_bd_dpr_q_ = dpr_q;
+    }
+    ctx.blit_image(BLRect(bg_x, ec.y, static_cast<float>(fx_bd_w_px_) / scale,
+                          static_cast<float>(fx_bd_h_px_) / scale),
+                   fx_backdrop_cache_);
 
     const float acx = std::round(ec.x + ec.w * 0.50f);
     const float acy = std::round(layout_.board_pivot_y + 8.0f);
@@ -22379,7 +22699,11 @@ void UiRenderer::render(BLImage& target, float scale) {
     }
   }
 
-  BLContext ctx(target);
+  drain_decoded_thumbs();
+  BLContextCreateInfo ctx_info{};
+  const unsigned hw = std::thread::hardware_concurrency();
+  ctx_info.thread_count = (hw >= 4u) ? 3u : (hw >= 2u ? 2u : 0u);
+  BLContext ctx(target, ctx_info);
   ctx.scale(safe_scale);
   ctx.fill_all(rgba(colors::kChassis));
 
@@ -31149,6 +31473,9 @@ bool UiRenderer::on_pointer_move(float x, float y, uint32_t mods) {
       build_layout();
     }
     if (dragging_board_card_) {
+      const bool prev_del = drag_board_delete_;
+      const int prev_gap = drag_board_drop_gap_;
+      const float prev_scroll = board_scroll_x_;
       const float del_y =
           std::min(layout_.bottombar.y - 24.0f, layout_.editor_canvas.y + layout_.editor_canvas.h - 10.0f);
       drag_board_delete_ = (y >= del_y);
@@ -31172,7 +31499,10 @@ bool UiRenderer::on_pointer_move(float x, float y, uint32_t mods) {
         }
         drag_board_drop_gap_ = gap;
       }
-      build_layout();
+      if (drag_board_delete_ != prev_del || drag_board_drop_gap_ != prev_gap ||
+          std::abs(board_scroll_x_ - prev_scroll) > 0.1f) {
+        build_layout();
+      }
       update_cursor_hint(x, y, mods);
       return true;
     }
@@ -31574,7 +31904,190 @@ bool UiRenderer::on_pointer_move(float x, float y, uint32_t mods) {
   }
 
   update_cursor_hint(x, y, mods);
+  if (active_overlay_ != OverlayKind::kNone || spotlight_target_ != SpotlightTarget::kNone) {
+    has_hover_sig_ = false;
+    return true;
+  }
+  const uint64_t next_sig = compute_hover_sig(x, y);
+  if (has_hover_sig_ && next_sig == last_hover_sig_) {
+    return false;
+  }
+  last_hover_sig_ = next_sig;
+  has_hover_sig_ = true;
   return true;
+}
+
+uint64_t UiRenderer::compute_hover_sig(float x, float y) const noexcept {
+  uint64_t h = 1469598103934665603ULL;
+  auto mix = [&](uint64_t v) noexcept {
+    h ^= v;
+    h *= 1099511628211ULL;
+  };
+  mix(static_cast<uint64_t>(cursor_hint_));
+  mix(static_cast<uint64_t>(rail_hover_gap_ + 10));
+  mix(static_cast<uint64_t>(rail_hover_gap_chain_ + 10));
+  mix(static_cast<uint64_t>(board_hover_gap_ + 10));
+  mix(static_cast<uint64_t>(rail_end_add_hover_target_ + 10));
+  mix(board_left_hover_zone_ ? 1ULL : 0ULL);
+  mix(static_cast<uint64_t>(sidebar_tab_));
+  mix(sidebar_open_ ? 1ULL : 0ULL);
+  mix(t3k_expanded_ ? 1ULL : 0ULL);
+  mix(static_cast<uint64_t>(active_zone_));
+
+  auto check_rect = [&](uint64_t id, const UiRect& r) noexcept {
+    if (!r.empty() && r.contains(x, y)) mix(id);
+  };
+  // Header & sidebar tabs
+  if (y <= kHeaderH + 4.0f) {
+    check_rect(101, layout_.hdr_sidebar_toggle_btn);
+    check_rect(102, layout_.hdr_brand_btn);
+    check_rect(103, layout_.hdr_undo_btn);
+    check_rect(104, layout_.hdr_redo_btn);
+    check_rect(105, layout_.tab_presets_btn);
+    check_rect(106, layout_.tab_modules_btn);
+    check_rect(107, layout_.tab_tone3000_btn);
+    mix(108);  // coarse interactive region
+  }
+  // Bottom bar
+  if (y >= layout_.bottombar.y - 2.0f) {
+    mix(200);
+    mix(static_cast<uint64_t>(static_cast<int>(x / 12.0f)));
+  }
+  // Signal rail
+  if (layout_.signal_rail.contains(x, y)) {
+    mix(300);
+    check_rect(301, layout_.rail_split_slot_btn);
+    check_rect(302, layout_.rail_scroll_left_btn);
+    check_rect(303, layout_.rail_scroll_right_btn);
+    check_rect(304, layout_.rail_add_btn);
+    check_rect(305, layout_.rail_chain_b_add_btn);
+    check_rect(306, layout_.rail_presplit_add_btn);
+    check_rect(307, layout_.rail_postmix_add_btn);
+    check_rect(308, layout_.rail_gap_add_btn);
+    check_rect(309, layout_.rail_chain_a_badge_btn);
+    check_rect(310, layout_.rail_chain_b_badge_btn);
+    for (size_t i = 0; i < layout_.rail_tiles.size(); ++i) {
+      const auto& rt = layout_.rail_tiles[i];
+      if (rt.rect.contains(x, y)) {
+        mix(1000 + i);
+        if (rt.power_rect.contains(x, y)) mix(2000 + i);
+      }
+    }
+  }
+  // Sidebar
+  if ((sidebar_open_ && layout_.sidebar_rect.contains(x, y)) ||
+      !layout_.t3k_expanded_panel_rect.empty()) {
+    check_rect(401, layout_.sidebar_resize_handle);
+    check_rect(402, layout_.t3k_expand_tab_btn);
+    check_rect(403, layout_.t3k_inline_signin_btn);
+    check_rect(404, layout_.t3k_retry_btn);
+    check_rect(405, layout_.t3k_load_more_btn);
+    for (size_t i = 0; i < layout_.sidebar_preset_rows.size(); ++i) {
+      const auto& pr = layout_.sidebar_preset_rows[i];
+      if (pr.row_rect.contains(x, y)) {
+        mix(3000 + i);
+        if (pr.star_rect.contains(x, y)) mix(3500 + i);
+      }
+    }
+    for (size_t i = 0; i < layout_.sidebar_section_headers.size(); ++i) {
+      if (layout_.sidebar_section_headers[i].rect.contains(x, y)) mix(4000 + i);
+    }
+    for (size_t i = 0; i < layout_.sidebar_mods.size(); ++i) {
+      if (layout_.sidebar_mods[i].rect.contains(x, y)) mix(5000 + i);
+    }
+    for (size_t i = 0; i < layout_.t3k_cards.size(); ++i) {
+      const auto& tc = layout_.t3k_cards[i];
+      if (tc.rect.contains(x, y)) {
+        mix(6000 + i);
+        if (tc.star_rect.contains(x, y)) mix(6500 + i);
+        if (tc.stack_rect.contains(x, y)) mix(6800 + i);
+        if (tc.creator_rect.contains(x, y)) mix(6900 + i);
+      }
+      for (size_t ci = 0; ci < tc.chips.size(); ++ci) {
+        if (tc.chips[ci].rect.contains(x, y)) mix(7000 + i * 16 + ci);
+      }
+    }
+    // Coarse bucket inside toolbar/controls area of sidebar / expanded T3K
+    if (y < layout_.t3k_list_rect.y || y > layout_.t3k_list_rect.y + layout_.t3k_list_rect.h) {
+      mix(8000);
+      mix(static_cast<uint64_t>(static_cast<int>(x / 10.0f)));
+      mix(static_cast<uint64_t>(static_cast<int>(y / 10.0f)));
+    }
+    if (!layout_.t3k_inspector_rect.empty() && layout_.t3k_inspector_rect.contains(x, y)) {
+      mix(8500);
+      mix(static_cast<uint64_t>(static_cast<int>(y / 10.0f)));
+    }
+  }
+  // Pedalboard canvas interactive elements (empty space produces identical hash!)
+  if (layout_.editor_canvas.contains(x, y)) {
+    const float bx = board_unscale_x(x);
+    const float by = board_unscale_y(y);
+    check_rect(9001, layout_.empty_zone_add_btn);
+    check_rect(9002, layout_.board_scroll_left_btn);
+    check_rect(9003, layout_.board_scroll_right_btn);
+    check_rect(9004, layout_.feedback_settings_btn);
+    check_rect(9005, layout_.feedback_unmute_btn);
+    if (layout_.board_add_right_btn.contains(bx, by)) mix(9006);
+    if (layout_.board_gap_add_btn.contains(bx, by)) mix(9007);
+    for (size_t i = 0; i < layout_.zone_tabs.size(); ++i) {
+      if (layout_.zone_tabs[i].rect.contains(x, y)) mix(9100 + i);
+    }
+    for (size_t i = 0; i < layout_.visible_cards.size(); ++i) {
+      const auto& c = layout_.visible_cards[i];
+      if (c.rect.contains(bx, by)) {
+        mix(10000 + i);
+        // Check coarse sub-controls only while inside a card
+        if (c.hover_menu_btn.contains(bx, by)) mix(10500 + i);
+        if (c.hover_remove_btn.contains(bx, by)) mix(10600 + i);
+        if (c.power_btn.contains(bx, by)) mix(10700 + i);
+        if (c.model_prev_btn.contains(bx, by)) mix(10800 + i);
+        if (c.model_center_btn.contains(bx, by)) mix(10900 + i);
+        if (c.model_next_btn.contains(bx, by)) mix(11000 + i);
+        if (c.engine_btn.contains(bx, by)) mix(11100 + i);
+        if (c.cab_a_dd.contains(bx, by)) mix(11200 + i);
+        if (c.cab_a_prev_btn.contains(bx, by)) mix(11220 + i);
+        if (c.cab_a_next_btn.contains(bx, by)) mix(11240 + i);
+        if (c.cab_b_dd.contains(bx, by)) mix(11300 + i);
+        if (c.cab_b_prev_btn.contains(bx, by)) mix(11320 + i);
+        if (c.cab_b_next_btn.contains(bx, by)) mix(11340 + i);
+        if (c.cab_b_pwr_btn.contains(bx, by)) mix(11400 + i);
+        if (c.dual_scope_btn.contains(bx, by)) mix(11500 + i);
+        if (c.eq_bands_tab.contains(bx, by)) mix(11600 + i);
+        if (c.eq_notches_tab.contains(bx, by)) mix(11700 + i);
+        if (c.eq_prev_btn.contains(bx, by)) mix(11720 + i);
+        if (c.eq_curve_btn.contains(bx, by)) mix(11740 + i);
+        if (c.eq_next_btn.contains(bx, by)) mix(11760 + i);
+        if (c.eq_flat_btn.contains(bx, by)) mix(11780 + i);
+        if (c.eq_notch_listen_btn.contains(bx, by)) mix(11800 + i);
+        if (c.eq_notch_active_btn.contains(bx, by)) mix(11820 + i);
+        for (size_t ni = 0; ni < c.eq_notch_pills.size(); ++ni) {
+          if (c.eq_notch_pills[ni].contains(bx, by)) mix(11840 + i * 8 + ni);
+        }
+        if (c.slide_toggle_rect.contains(bx, by)) mix(12000 + i);
+        if (c.phaser_stage_btn.contains(bx, by)) mix(12020 + i);
+        for (int si = 0; si < c.seg_count && si < static_cast<int>(c.seg_btns.size()); ++si) {
+          if (c.seg_btns[static_cast<size_t>(si)].contains(bx, by)) mix(12100 + i * 8 + si);
+        }
+        if (c.mb_mode_prev_btn.contains(bx, by)) mix(12200 + i);
+        if (c.mb_mode_center_btn.contains(bx, by)) mix(12220 + i);
+        if (c.mb_mode_next_btn.contains(bx, by)) mix(12240 + i);
+        if (c.mb_bias_btn.contains(bx, by)) mix(12260 + i);
+        for (size_t bi = 0; bi < c.mb_band_tab_rects.size(); ++bi) {
+          if (c.mb_band_tab_rects[bi].contains(bx, by)) mix(12300 + i * 8 + bi);
+        }
+        if (c.extfx_picker_btn.contains(bx, by)) mix(12400 + i);
+        if (c.extfx_open_ui_btn.contains(bx, by)) mix(12420 + i);
+        if (c.extfx_browse_btn.contains(bx, by)) mix(12440 + i);
+        if (c.extfx_choose_btn.contains(bx, by)) mix(12460 + i);
+        if (c.extfx_quick_add_btn.contains(bx, by)) mix(12480 + i);
+        if (c.extfx_quick_bind_btn.contains(bx, by)) mix(12500 + i);
+      }
+    }
+    for (size_t i = 0; i < layout_.knobs.size(); ++i) {
+      if (layout_.knobs[i].cell_rect.contains(bx, by)) mix(15000 + i);
+    }
+  }
+  return h;
 }
 
 bool UiRenderer::on_pointer_up(float x, float y, uint32_t button, uint32_t mods) {

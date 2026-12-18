@@ -105,7 +105,11 @@ void mac_inspect_drop_urls(NSArray<NSURL*>* urls, rt_amp::ui::UiDragPayload& out
 @property(nonatomic, assign) std::function<void(float, float)> onContainerResized;
 @end
 
-@implementation RtAmpDropContainerView
+@implementation RtAmpDropContainerView {
+  NSInteger _lastDragChangeCount;
+  rt_amp::ui::UiDragPayload _cachedDragPayload;
+  BOOL _hasCachedDragPayload;
+}
 
 - (BOOL)isFlipped {
   return YES;
@@ -152,32 +156,37 @@ void mac_inspect_drop_urls(NSArray<NSURL*>* urls, rt_amp::ui::UiDragPayload& out
 
 - (NSDragOperation)draggingUpdated:(id<NSDraggingInfo>)sender {
   NSPasteboard* pb = [sender draggingPasteboard];
-  NSArray<NSURL*>* urls =
-      [pb readObjectsForClasses:@[ [NSURL class] ]
-                        options:@{NSPasteboardURLReadingFileURLsOnlyKey : @YES}];
-  if (!urls || [urls count] == 0) {
-    if (_onDragLeave) _onDragLeave();
-    return NSDragOperationNone;
+  const NSInteger cc = [pb changeCount];
+  if (!_hasCachedDragPayload || cc != _lastDragChangeCount) {
+    _lastDragChangeCount = cc;
+    _hasCachedDragPayload = YES;
+    _cachedDragPayload = {};
+    NSArray<NSURL*>* urls =
+        [pb readObjectsForClasses:@[ [NSURL class] ]
+                          options:@{NSPasteboardURLReadingFileURLsOnlyKey : @YES}];
+    if (urls && [urls count] > 0) {
+      mac_inspect_drop_urls(urls, _cachedDragPayload, nullptr);
+    }
   }
-  rt_amp::ui::UiDragPayload payload{};
-  mac_inspect_drop_urls(urls, payload, nullptr);
-  if (payload.total_count <= 0) {
+  if (_cachedDragPayload.total_count <= 0) {
     if (_onDragLeave) _onDragLeave();
     return NSDragOperationNone;
   }
   if (_onDragHover) {
     const NSPoint pt = [self convertPoint:[sender draggingLocation] fromView:nil];
-    _onDragHover(static_cast<float>(pt.x), static_cast<float>(pt.y), payload);
+    _onDragHover(static_cast<float>(pt.x), static_cast<float>(pt.y), _cachedDragPayload);
   }
   return NSDragOperationCopy;
 }
 
 - (void)draggingExited:(id<NSDraggingInfo>)sender {
   (void)sender;
+  _hasCachedDragPayload = NO;
   if (_onDragLeave) _onDragLeave();
 }
 
 - (BOOL)performDragOperation:(id<NSDraggingInfo>)sender {
+  _hasCachedDragPayload = NO;
   if (_onDragLeave) _onDragLeave();
   if (!_onDropFiles) {
     return NO;
@@ -454,7 +463,7 @@ class MacPlatformView final : public UiPlatformView {
     }
     sync_native_frames();
     puglShow(view_, PUGL_SHOW_PASSIVE);
-    puglStartTimer(view_, kUiTimerId, 1.0 / 30.0);
+    puglStartTimer(view_, kUiTimerId, 1.0 / 60.0);
     visible_ = true;
     sync_key_monitor();
     return true;
@@ -511,6 +520,10 @@ class MacPlatformView final : public UiPlatformView {
     if (world_) {
       puglFreeWorld(world_);
       world_ = nullptr;
+    }
+    if (color_space_) {
+      CGColorSpaceRelease(color_space_);
+      color_space_ = nullptr;
     }
     realized_ = false;
     visible_ = false;
@@ -845,7 +858,9 @@ class MacPlatformView final : public UiPlatformView {
         if (!wrapper_view) {
           return PUGL_SUCCESS;
         }
-        CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+        if (!color_space_) {
+          color_space_ = CGColorSpaceCreateDeviceRGB();
+        }
         CGDataProviderRef provider = CGDataProviderCreateWithData(
             nullptr, data.pixel_data,
             static_cast<size_t>(data.stride) * static_cast<size_t>(data.size.h), nullptr);
@@ -854,7 +869,7 @@ class MacPlatformView final : public UiPlatformView {
             static_cast<CGBitmapInfo>(kCGBitmapByteOrder32Little);
         CGImageRef img = CGImageCreate(static_cast<size_t>(data.size.w),
                                        static_cast<size_t>(data.size.h), 8, 32,
-                                       static_cast<size_t>(data.stride), cs, info, provider,
+                                       static_cast<size_t>(data.stride), color_space_, info, provider,
                                        nullptr, false, kCGRenderingIntentDefault);
         if (img) {
           const CGRect bounds = NSRectToCGRect([wrapper_view bounds]);
@@ -869,9 +884,6 @@ class MacPlatformView final : public UiPlatformView {
         }
         if (provider) {
           CGDataProviderRelease(provider);
-        }
-        if (cs) {
-          CGColorSpaceRelease(cs);
         }
         return PUGL_SUCCESS;
       }
@@ -976,7 +988,22 @@ class MacPlatformView final : public UiPlatformView {
       case PUGL_TIMER:
         if (visible_) {
           sync_key_monitor();
-          puglObscureView(view_);
+          const bool async_rd = renderer_->consume_async_redraw();
+          if (!async_rd) {
+            renderer_->sync_from_bridge();
+          }
+          const bool active = renderer_->needs_continuous_redraw();
+          if (async_rd || active) {
+            idle_timer_ticks_ = 0u;
+            puglObscureView(view_);
+          } else {
+            ++idle_timer_ticks_;
+            // Gentle 2 Hz heartbeat while completely idle (sync_from_bridge stays live so audio meters wake in <=16ms)
+            if (idle_timer_ticks_ >= 30u) {
+              idle_timer_ticks_ = 0u;
+              puglObscureView(view_);
+            }
+          }
         }
         return PUGL_SUCCESS;
 
@@ -987,8 +1014,12 @@ class MacPlatformView final : public UiPlatformView {
 
   void apply_cursor_hint() {
     if (!renderer_ || !visible_) return;
+    const UiCursorHint next = renderer_->cursor_hint();
+    if (cursor_hint_applied_ && next == last_cursor_hint_) return;
+    cursor_hint_applied_ = true;
+    last_cursor_hint_ = next;
     NSCursor* c = [NSCursor arrowCursor];
-    switch (renderer_->cursor_hint()) {
+    switch (next) {
       case UiCursorHint::kPointer:
         c = [NSCursor pointingHandCursor];
         break;
@@ -1193,6 +1224,10 @@ class MacPlatformView final : public UiPlatformView {
   void* drop_container_ = nullptr;
   id key_monitor_ = nil;
   id focus_observer_ = nil;
+  CGColorSpaceRef color_space_ = nullptr;
+  UiCursorHint last_cursor_hint_ = UiCursorHint::kDefault;
+  bool cursor_hint_applied_ = false;
+  uint32_t idle_timer_ticks_ = 0u;
   BLImage backbuffer_;
   uint32_t logical_w_ = kWinWidth;
   uint32_t logical_h_ = kWinHeight;
