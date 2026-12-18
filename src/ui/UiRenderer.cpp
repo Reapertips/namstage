@@ -4201,7 +4201,7 @@ void UiRenderer::build_layout() {
               ? UiRect{row_x + row_w - 30.0f, cy + kPadY + 2.0f, 20.0f, 20.0f}
               : UiRect{};
       UiRect creator_r{};
-      if (!item.creator.empty()) {
+      if (in_exp && !item.creator.empty()) {
         const char* glbl = "AMP";
         if (item.gear == "cab" && item.format == "nam") glbl = "CAB NAM";
         else if (item.format == "ir" || item.gear == "cab" || item.gear == "ir" || item.gear == "space") glbl = "IR";
@@ -26938,6 +26938,8 @@ bool UiRenderer::on_pointer_down(float x, float y, uint32_t button, uint32_t mod
                     break;
                   }
                 }
+                const std::string sp_tid = card.tone_id;
+                const float sp_anchor_y = card.rect.y;
                 const bool is_sel = (!snap_.t3k_selected_tone_id.empty() &&
                                      card.tone_id == snap_.t3k_selected_tone_id);
                 const auto& item = snap_.t3k_items[card.item_idx];
@@ -26957,6 +26959,19 @@ bool UiRenderer::on_pointer_down(float x, float y, uint32_t button, uint32_t mod
                 }
                 sync_from_bridge();
                 build_layout();
+                if (mid.empty()) {
+                  for (const auto& c2 : layout_.spotlight_t3k_cards) {
+                    if (c2.tone_id == sp_tid) {
+                      const float dy = c2.rect.y - sp_anchor_y;
+                      if (std::abs(dy) > 0.5f) {
+                        spotlight_scroll_ =
+                            std::clamp(spotlight_scroll_ + dy, 0.0f, spotlight_max_scroll_);
+                        build_layout();
+                      }
+                      break;
+                    }
+                  }
+                }
               }
               return true;
             }
@@ -32152,6 +32167,17 @@ bool UiRenderer::on_pointer_up(float x, float y, uint32_t button, uint32_t mods)
 
     if (bridge_) {
       if (!was_drag) {
+        bool has_anchor = false;
+        float anchor_y = 0.0f;
+        if (mid.empty()) {
+          for (const auto& c0 : layout_.t3k_cards) {
+            if (c0.tone_id == tid) {
+              has_anchor = true;
+              anchor_y = c0.rect.y;
+              break;
+            }
+          }
+        }
         t3k_auditioned_ids_.insert(tid);
         if (!mid.empty()) {
           bridge_->t3k_load_variant(tid, mid, 0xFFu, -1);
@@ -32160,6 +32186,36 @@ bool UiRenderer::on_pointer_up(float x, float y, uint32_t button, uint32_t mods)
         }
         sync_from_bridge();
         build_layout();
+        if (has_anchor && !layout_.t3k_list_rect.empty()) {
+          for (const auto& c1 : layout_.t3k_cards) {
+            if (c1.tone_id == tid) {
+              const float dy = c1.rect.y - anchor_y;
+              if (std::abs(dy) > 0.5f) {
+                t3k_scroll_ = std::clamp(t3k_scroll_ + dy, 0.0f, t3k_max_scroll_);
+                build_layout();
+              }
+              break;
+            }
+          }
+          // Ensure the newly selected card stays cleanly inside the visible list viewport
+          for (const auto& c2 : layout_.t3k_cards) {
+            if (c2.tone_id == tid) {
+              const float top_min = layout_.t3k_list_rect.y + 4.0f;
+              const float bot_max = layout_.t3k_list_rect.y + layout_.t3k_list_rect.h - 4.0f;
+              float nudge = 0.0f;
+              if (c2.rect.y < top_min) {
+                nudge = c2.rect.y - top_min;
+              } else if (c2.rect.y + c2.rect.h > bot_max) {
+                nudge = (c2.rect.y + c2.rect.h) - bot_max;
+              }
+              if (std::abs(nudge) > 0.5f) {
+                t3k_scroll_ = std::clamp(t3k_scroll_ + nudge, 0.0f, t3k_max_scroll_);
+                build_layout();
+              }
+              break;
+            }
+          }
+        }
       } else {
         const bool is_ir = (fmt == "ir" || gear == "cab" || gear == "ir" || gear == "space");
         const bool is_pedal = (!is_ir && (gear == "pedal" || gear == "outboard"));
