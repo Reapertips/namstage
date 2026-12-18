@@ -12,11 +12,16 @@ struct UserAssetEntry {
   std::string folder_tag;  // "NAMs", "IRs", or "TONE3000"
   bool is_tone3000 = false;
   bool includes_cab = false;
+  bool is_cab_nam = false;
 };
 
 // Detects whether a .nam file captures an amp+cab ("Full Rig") using:
 // 1) .t3kmeta sidecar ("gear"/"gear_type"), 2) .nam metadata "gear_type", 3) filename fallback.
 bool detect_nam_includes_cab(const std::filesystem::path& nam_path);
+
+// Detects whether a .nam file is specifically a standalone cabinet capture ("cab"/"cabinet")
+// via .t3kmeta sidecar or embedded .nam metadata.gear_type.
+bool detect_nam_is_cab(const std::filesystem::path& nam_path);
 
 class UserAssetLibrary {
  public:

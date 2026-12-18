@@ -614,7 +614,9 @@ bool validate_and_diagnose_payload(const std::vector<uint8_t>& body,
     return false;
   }
 
-  const bool want_wav = (ascii_lower(file_ext) == ".wav") || (cat == Tone3000Category::kIr);
+  const std::string ext_lo = ascii_lower(file_ext);
+  const bool want_wav =
+      (ext_lo == ".wav") || (ext_lo.empty() && cat == Tone3000Category::kIr);
   if (want_wav) {
     if (!is_riff_wav || body.size() < 44u) {
       out_error = "Not a valid WAV IR file\nPick another IR";
@@ -802,7 +804,7 @@ std::string Tone3000Client::build_authorize_url(const std::string& base_url,
   } else if (category == Tone3000Category::kPedal) {
     url << "&gears=pedal&format=nam";
   } else if (category == Tone3000Category::kIr) {
-    url << "&gears=cab&format=ir";
+    url << "&gears=cab";
   }
   return url.str();
 }
@@ -1555,9 +1557,7 @@ Tone3000ToneItem parse_tone_item(const nlohmann::json& obj) {
   }
   t.gear = ascii_lower(extract_tone_field_str(obj, {"gear", "gear_type"}));
   t.format = ascii_lower(extract_tone_field_str(obj, {"format", "file_type"}));
-  if (t.format.empty()) {
-    t.format = (t.gear == "cab" || t.gear == "ir" || t.gear == "space") ? "ir" : "nam";
-  }
+  const bool format_was_missing = t.format.empty();
 
   t.thumbnail_url = extract_tone_field_str(
       obj, {"thumbnail_url", "image_url", "cover_url", "photo_url", "picture_url"});
@@ -1601,9 +1601,11 @@ Tone3000ToneItem parse_tone_item(const nlohmann::json& obj) {
   parse_tag_array("genres");
   parse_tag_array("styles");
 
-  t.models_count = extract_json_int(obj, {"models_count", "model_count"}, 0);
-  t.downloads_count = extract_json_int(obj, {"downloads_count", "download_count", "downloads"}, 0);
-  t.favorites_count = extract_json_int(obj, {"favorites_count", "favorite_count", "favorites"}, 0);
+  t.models_count = extract_json_int(obj, {"models_count", "model_count", "modelsCount"}, 0);
+  t.downloads_count = extract_json_int(
+      obj, {"downloads_count", "download_count", "downloads", "downloadsCount", "total_downloads"}, 0);
+  t.favorites_count = extract_json_int(
+      obj, {"favorites_count", "favorite_count", "favorites", "favoritesCount"}, 0);
 
   if (obj.contains("architecture")) {
     if (obj["architecture"].is_number_integer() && obj["architecture"].get<int>() >= 2) {
@@ -1628,16 +1630,23 @@ Tone3000ToneItem parse_tone_item(const nlohmann::json& obj) {
     }
     if (t.models_count == 0) t.models_count = static_cast<int>(t.models.size());
   }
+  if (format_was_missing) {
+    if (!t.models.empty() && !t.models.front().format.empty()) {
+      t.format = t.models.front().format;
+    } else {
+      t.format = (t.gear == "cab" || t.gear == "ir" || t.gear == "space") ? "ir" : "nam";
+    }
+  }
   return t;
 }
 
 bool tone_matches_gear_filter(const Tone3000ToneItem& t, Tone3000GearFilter filter) {
   switch (filter) {
     case Tone3000GearFilter::kAll: return true;
-    case Tone3000GearFilter::kAmp: return t.gear == "amp";
+    case Tone3000GearFilter::kAmp: return t.gear == "amp" || t.gear == "amp-head" || t.gear == "amp_head";
     case Tone3000GearFilter::kAmpCab: return t.gear == "amp-cab" || t.gear == "amp_cab" || t.gear == "full-rig";
     case Tone3000GearFilter::kPedal: return t.gear == "pedal" || t.gear == "outboard";
-    case Tone3000GearFilter::kIr: return t.format == "ir" || t.gear == "cab" || t.gear == "ir" || t.gear == "space";
+    case Tone3000GearFilter::kIr: return t.format == "ir" || t.gear == "cab" || t.gear == "cabinet" || t.gear == "ir" || t.gear == "space" || t.gear == "spaces";
   }
   return true;
 }
@@ -1697,7 +1706,7 @@ std::string Tone3000Client::build_catalog_url(const std::string& base_url,
       url << "&gears=pedal&format=nam";
       break;
     case Tone3000GearFilter::kIr:
-      url << "&gears=cab&format=ir";
+      url << "&gears=cab";
       break;
     case Tone3000GearFilter::kAll:
       break;
@@ -1860,7 +1869,8 @@ Tone3000BrowsePage Tone3000Client::fetch_tones(const Tone3000Endpoints& endpoint
                                                int page,
                                                int page_size,
                                                const std::atomic<bool>* cancel_flag,
-                                               const std::string& tags_csv) {
+                                               const std::string& tags_csv,
+                                               const std::string& format_filter) {
   Tone3000BrowsePage out{};
   out.page = std::max(1, page);
   out.page_size = std::clamp(page_size, 1, 100);
@@ -1872,7 +1882,9 @@ Tone3000BrowsePage Tone3000Client::fetch_tones(const Tone3000Endpoints& endpoint
   const std::string api_base = strip_trailing_slash(
       endpoints.api_base_url.empty() ? default_endpoints().api_base_url : endpoints.api_base_url);
   const std::string gear_param = gear_filter_api_param(gear);
-  const bool has_search_filter = !query.empty() || !tags_csv.empty();
+  const std::string fmt_param = ascii_lower(format_filter);
+  const bool has_fmt_filter = (fmt_param == "nam" || fmt_param == "ir");
+  const bool has_search_filter = !query.empty() || !tags_csv.empty() || has_fmt_filter;
   const bool trending_search =
       (source == Tone3000BrowseSource::kTrending && !access_token.empty() &&
        (out.page > 1 || has_search_filter));
@@ -1882,16 +1894,22 @@ Tone3000BrowsePage Tone3000Client::fetch_tones(const Tone3000Endpoints& endpoint
        source == Tone3000BrowseSource::kTopFavorited ||
        source == Tone3000BrowseSource::kHiddenGems || source == Tone3000BrowseSource::kShuffle);
 
+  auto append_common_filters = [&](std::ostringstream& os) {
+    if (!gear_param.empty()) os << "&gear=" << url_encode(gear_param);
+    if (has_fmt_filter) os << "&format=" << url_encode(fmt_param);
+    if (!query.empty()) os << "&query=" << url_encode(query);
+    if (!tags_csv.empty()) os << "&tags=" << url_encode(tags_csv);
+  };
+
   std::ostringstream url;
   switch (source) {
     case Tone3000BrowseSource::kTrending:
       if (trending_search) {
         const int search_page = !has_search_filter ? std::max(1, out.page - 1) : out.page;
         url << api_base << "/tones/search?page=" << search_page
-            << "&page_size=" << out.page_size << "&sort=trending";
-        if (!gear_param.empty()) url << "&gear=" << url_encode(gear_param);
-        if (!query.empty()) url << "&query=" << url_encode(query);
-        if (!tags_csv.empty()) url << "&tags=" << url_encode(tags_csv);
+            << "&page_size=" << out.page_size
+            << "&sort=" << (!query.empty() ? "best-match" : "trending");
+        append_common_filters(url);
       } else {
         url << api_base << "/tones/trending";
         if (!gear_param.empty()) url << "?gear=" << url_encode(gear_param);
@@ -1901,9 +1919,7 @@ Tone3000BrowsePage Tone3000Client::fetch_tones(const Tone3000Endpoints& endpoint
       if (discover_search) {
         url << api_base << "/tones/search?page=" << out.page << "&page_size=" << out.page_size
             << "&sort=newest";
-        if (!gear_param.empty()) url << "&gear=" << url_encode(gear_param);
-        if (!query.empty()) url << "&query=" << url_encode(query);
-        if (!tags_csv.empty()) url << "&tags=" << url_encode(tags_csv);
+        append_common_filters(url);
       } else {
         url << api_base << "/tones/latest";
         if (!gear_param.empty()) url << "?gear=" << url_encode(gear_param);
@@ -1912,10 +1928,8 @@ Tone3000BrowsePage Tone3000Client::fetch_tones(const Tone3000Endpoints& endpoint
     case Tone3000BrowseSource::kMostDownloaded:
       if (discover_search) {
         url << api_base << "/tones/search?page=" << out.page << "&page_size=" << out.page_size
-            << "&sort=downloads";
-        if (!gear_param.empty()) url << "&gear=" << url_encode(gear_param);
-        if (!query.empty()) url << "&query=" << url_encode(query);
-        if (!tags_csv.empty()) url << "&tags=" << url_encode(tags_csv);
+            << "&sort=downloads-all-time";
+        append_common_filters(url);
       } else {
         url << api_base << "/tones/trending";
         if (!gear_param.empty()) url << "?gear=" << url_encode(gear_param);
@@ -1924,10 +1938,8 @@ Tone3000BrowsePage Tone3000Client::fetch_tones(const Tone3000Endpoints& endpoint
     case Tone3000BrowseSource::kTopFavorited:
       if (discover_search) {
         url << api_base << "/tones/search?page=" << out.page << "&page_size=" << out.page_size
-            << "&sort=favorites";
-        if (!gear_param.empty()) url << "&gear=" << url_encode(gear_param);
-        if (!query.empty()) url << "&query=" << url_encode(query);
-        if (!tags_csv.empty()) url << "&tags=" << url_encode(tags_csv);
+            << "&sort=downloads-all-time";
+        append_common_filters(url);
       } else {
         url << api_base << "/tones/trending";
         if (!gear_param.empty()) url << "?gear=" << url_encode(gear_param);
@@ -1935,13 +1947,10 @@ Tone3000BrowsePage Tone3000Client::fetch_tones(const Tone3000Endpoints& endpoint
       break;
     case Tone3000BrowseSource::kHiddenGems:
       if (discover_search) {
-        // Offset past top mainstream page to surface high-ratio underrated captures
         const int gem_page = !has_search_filter ? (out.page + 2) : out.page;
         url << api_base << "/tones/search?page=" << gem_page << "&page_size=" << out.page_size
-            << "&sort=favorites";
-        if (!gear_param.empty()) url << "&gear=" << url_encode(gear_param);
-        if (!query.empty()) url << "&query=" << url_encode(query);
-        if (!tags_csv.empty()) url << "&tags=" << url_encode(tags_csv);
+            << "&sort=trending";
+        append_common_filters(url);
       } else {
         url << api_base << "/tones/latest";
         if (!gear_param.empty()) url << "?gear=" << url_encode(gear_param);
@@ -1954,9 +1963,7 @@ Tone3000BrowsePage Tone3000Client::fetch_tones(const Tone3000Endpoints& endpoint
         const int shuf_page = !has_search_filter ? (1 + static_cast<int>(rnd % 8u) + (out.page - 1)) : out.page;
         url << api_base << "/tones/search?page=" << shuf_page << "&page_size=" << out.page_size
             << "&sort=trending";
-        if (!gear_param.empty()) url << "&gear=" << url_encode(gear_param);
-        if (!query.empty()) url << "&query=" << url_encode(query);
-        if (!tags_csv.empty()) url << "&tags=" << url_encode(tags_csv);
+        append_common_filters(url);
       } else {
         url << api_base << "/tones/trending";
         if (!gear_param.empty()) url << "?gear=" << url_encode(gear_param);
@@ -1964,21 +1971,15 @@ Tone3000BrowsePage Tone3000Client::fetch_tones(const Tone3000Endpoints& endpoint
       break;
     case Tone3000BrowseSource::kFavorited:
       url << api_base << "/tones/favorited?page=" << out.page << "&page_size=" << out.page_size;
-      if (!gear_param.empty()) url << "&gear=" << url_encode(gear_param);
-      if (!query.empty()) url << "&query=" << url_encode(query);
-      if (!tags_csv.empty()) url << "&tags=" << url_encode(tags_csv);
+      append_common_filters(url);
       break;
     case Tone3000BrowseSource::kDownloaded:
       url << api_base << "/tones/downloaded?page=" << out.page << "&page_size=" << out.page_size;
-      if (!gear_param.empty()) url << "&gear=" << url_encode(gear_param);
-      if (!query.empty()) url << "&query=" << url_encode(query);
-      if (!tags_csv.empty()) url << "&tags=" << url_encode(tags_csv);
+      append_common_filters(url);
       break;
     case Tone3000BrowseSource::kCreated:
       url << api_base << "/tones/created?page=" << out.page << "&page_size=" << out.page_size;
-      if (!gear_param.empty()) url << "&gear=" << url_encode(gear_param);
-      if (!query.empty()) url << "&query=" << url_encode(query);
-      if (!tags_csv.empty()) url << "&tags=" << url_encode(tags_csv);
+      append_common_filters(url);
       break;
   }
 
@@ -2032,6 +2033,7 @@ Tone3000BrowsePage Tone3000Client::fetch_tones(const Tone3000Endpoints& endpoint
     if (source == Tone3000BrowseSource::kFavorited) {
       item.is_favorited = true;
     }
+    if (has_fmt_filter && ascii_lower(item.format) != fmt_param) continue;
     if (client_filter) {
       if (!tone_matches_gear_filter(item, gear)) continue;
       if (!tone_matches_query(item, query)) continue;
@@ -2043,7 +2045,7 @@ Tone3000BrowsePage Tone3000Client::fetch_tones(const Tone3000Endpoints& endpoint
     std::sort(out.items.begin(), out.items.end(), [](const auto& a, const auto& b) {
       return a.downloads_count > b.downloads_count;
     });
-  } else if (source == Tone3000BrowseSource::kTopFavorited && !discover_search) {
+  } else if (source == Tone3000BrowseSource::kTopFavorited) {
     std::sort(out.items.begin(), out.items.end(), [](const auto& a, const auto& b) {
       return a.favorites_count > b.favorites_count;
     });
@@ -2186,9 +2188,13 @@ bool Tone3000Client::download_model_variant(const Tone3000Endpoints& endpoints,
   const std::string api_base = strip_trailing_slash(
       endpoints.api_base_url.empty() ? default_endpoints().api_base_url : endpoints.api_base_url);
   const std::string dl_url = normalize_api_url(variant.model_url, api_base);
-  const bool is_ir = (ascii_lower(variant.format) == "ir") ||
-                     (ascii_lower(tone.format) == "ir") ||
-                     (ascii_lower(dl_url).find(".wav") != std::string::npos);
+  const std::string vfmt = ascii_lower(variant.format);
+  const std::string tfmt = ascii_lower(tone.format);
+  const std::string dl_lo = ascii_lower(dl_url);
+  const bool is_ir =
+      (dl_lo.find(".wav") != std::string::npos) ||
+      (dl_lo.find(".nam") == std::string::npos &&
+       (vfmt == "ir" || (vfmt.empty() && tfmt == "ir")));
   const std::string file_ext = is_ir ? ".wav" : ".nam";
   const Tone3000Category cat = is_ir ? Tone3000Category::kIr
                                      : (tone.gear == "pedal" ? Tone3000Category::kPedal

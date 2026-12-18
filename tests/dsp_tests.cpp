@@ -5064,7 +5064,8 @@ bool test_v09_phase2_tone3000_mock_oauth() {
     const std::string u_ir = rt_amp::assets::Tone3000Client::build_authorize_url(
         "https://www.tone3000.com/api/v1/oauth/authorize", "t3k_pub_test",
         "http://127.0.0.1:9999/callback", "chal", "st", rt_amp::assets::Tone3000Category::kIr);
-    CHECK(u_ir.find("gears=cab&format=ir") != std::string::npos);
+    CHECK(u_ir.find("gears=cab") != std::string::npos);
+    CHECK(u_ir.find("format=ir") == std::string::npos);
   }
 
   // A. Happy path: OAuth authorize -> PKCE S256 challenge check -> callback -> token -> API -> download -> UserAssetLibrary + DspChain load
@@ -5427,7 +5428,7 @@ bool test_tone3000_api_v1_embedded_browser() {
               .find("gears=pedal&format=nam") != std::string::npos);
     CHECK(Tone3000Client::build_catalog_url("https://t.com/a", "c", "r", "ch", "s",
                                             Tone3000GearFilter::kIr)
-              .find("gears=cab&format=ir") != std::string::npos);
+              .find("gears=cab") != std::string::npos);
   }
 
 #if !defined(_WIN32)
@@ -9797,6 +9798,104 @@ bool test_v10_release_readiness() {
   return true;
 }
 
+bool test_cab_nam_support() {
+  namespace fs = std::filesystem;
+  std::error_code ec;
+  const fs::path base = fs::temp_directory_path(ec) / "namstage_cab_nam_test";
+  fs::remove_all(base, ec);
+  fs::create_directories(base, ec);
+  CHECK(!ec);
+
+  auto write_lin_nam = [](const fs::path& p, double weight, const char* gear_type) {
+    nlohmann::json j = {
+        {"version", "0.5.4"},
+        {"architecture", "Linear"},
+        {"sample_rate", 48000},
+        {"config", {{"receptive_field", 1}, {"bias", false}}},
+        {"metadata", {{"gear_type", gear_type}}},
+        {"weights", {weight}},
+    };
+    std::ofstream ofs(p, std::ios::binary | std::ios::trunc);
+    ofs << j.dump();
+  };
+
+  const fs::path cab_nam_a = base / "Bassman_2x12_Cab.nam";
+  const fs::path cab_nam_b = base / "Greenback_4x12_Cab.nam";
+  const fs::path amp_nam = base / "Plexi_Head.nam";
+  write_lin_nam(cab_nam_a, 0.5, "cab");
+  write_lin_nam(cab_nam_b, 0.25, "cabinet");
+  write_lin_nam(amp_nam, 0.75, "amp");
+
+  CHECK(rt_amp::assets::detect_nam_is_cab(cab_nam_a));
+  CHECK(rt_amp::assets::detect_nam_is_cab(cab_nam_b));
+  CHECK(!rt_amp::assets::detect_nam_is_cab(amp_nam));
+
+  rt_amp::dsp::DualCab cab;
+  cab.prepare(48000.0, 256);
+  cab.set_enabled(true);
+  cab.set_cab_b_enabled(false);
+  cab.set_blend_pct(0.0);
+  cab.snap_targets();
+
+  // 1. Load NAM into Cab A
+  CHECK(cab.load_ir_a_file(cab_nam_a));
+  cab.commit_pending_immediately();
+  CHECK(cab.has_ir_a());
+  CHECK(cab.is_nam_a());
+  CHECK(!cab.is_nam_b());
+
+  std::vector<float> in_l(1024, 0.0f);
+  std::vector<float> in_r(1024, 0.0f);
+  for (size_t i = 0; i < in_l.size(); ++i) {
+    const float s = 0.2f * std::sin(2.0f * 3.14159265f * 440.0f * static_cast<float>(i) / 48000.0f);
+    in_l[i] = s;
+    in_r[i] = s;
+  }
+  std::vector<float> out_l(1024, 0.0f);
+  std::vector<float> out_r(1024, 0.0f);
+  cab.process(in_l.data(), in_r.data(), out_l.data(), out_r.data(), 1024);
+  double rms_a = 0.0;
+  for (size_t i = 256; i < 1024; ++i) {
+    CHECK(std::isfinite(out_l[i]) && std::isfinite(out_r[i]));
+    rms_a += static_cast<double>(out_l[i]) * static_cast<double>(out_l[i]);
+  }
+  rms_a = std::sqrt(rms_a / 768.0);
+  CHECK(rms_a > 0.02);
+
+  // 2. Blend Cab A (NAM) + Cab B (Factory IR) at 50%
+  CHECK(cab.load_ir_b_embedded(0));
+  cab.set_cab_b_enabled(true);
+  cab.set_blend_pct(50.0);
+  cab.process(in_l.data(), in_r.data(), out_l.data(), out_r.data(), 1024);
+  CHECK(cab.is_nam_a());
+  CHECK(!cab.is_nam_b());
+  for (size_t i = 0; i < 1024; ++i) {
+    CHECK(std::isfinite(out_l[i]) && std::isfinite(out_r[i]));
+  }
+
+  // 3. Load NAM into Cab B as well, and swap Cab A from NAM -> Factory IR
+  CHECK(cab.load_ir_b_file(cab_nam_b));
+  CHECK(cab.load_ir_a_embedded(0));
+  cab.process(in_l.data(), in_r.data(), out_l.data(), out_r.data(), 1024);
+  CHECK(!cab.is_nam_a());
+  CHECK(cab.is_nam_b());
+  for (size_t i = 0; i < 1024; ++i) {
+    CHECK(std::isfinite(out_l[i]) && std::isfinite(out_r[i]));
+  }
+
+  // 4. Swap Cab B NAM1 -> NAM2 (verifies NamSlot internal crossfade without double-processing)
+  CHECK(cab.load_ir_b_file(cab_nam_a));
+  cab.process(in_l.data(), in_r.data(), out_l.data(), out_r.data(), 1024);
+  CHECK(cab.is_nam_b());
+  for (size_t i = 0; i < 1024; ++i) {
+    CHECK(std::isfinite(out_l[i]) && std::isfinite(out_r[i]));
+  }
+
+  fs::remove_all(base, ec);
+  std::printf("  [PASS] DualCab NAM support (Cab A/B NAM load, IR+NAM blend, IR<->NAM swap, NAM1->NAM2 swap, detect_nam_is_cab)\n");
+  return true;
+}
+
 }  // namespace
 
 int main() {
@@ -9842,6 +9941,7 @@ int main() {
   if (!test_v15_namrig_bundle()) return 1;
   if (!test_v17_dual_chain_dsp_and_state()) return 1;
   if (!test_v10_release_readiness()) return 1;
+  if (!test_cab_nam_support()) return 1;
 
   std::printf("ALL V2 C++ DSP, ASSET & GUI CONTRACT TESTS PASSED!\n");
   return 0;

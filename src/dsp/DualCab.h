@@ -2,6 +2,7 @@
 
 #include "assets/FactoryAssets.h"
 #include "dsp/Biquad.h"
+#include "dsp/NamSlot.h"
 
 #if defined(__SSE__) || defined(__x86_64__) || defined(_M_X64)
   #include <xmmintrin.h>
@@ -46,6 +47,8 @@ class DualCab {
     const bool sr_changed = std::abs(sample_rate - sample_rate_) > 1.0;
     sample_rate_ = std::max(8000.0, sample_rate);
     retired_.drain();
+    nam_a_.prepare(sample_rate_);
+    nam_b_.prepare(sample_rate_);
 
     mix_smoother_.set_tau(0.005, sample_rate_);
     cab_b_en_smoother_.set_tau(0.005, sample_rate_);
@@ -116,6 +119,8 @@ class DualCab {
     room_reset();
     flush_slot_buffers(active_a_);
     flush_slot_buffers(active_b_);
+    nam_a_.reset();
+    nam_b_.reset();
     mono_mode_ = true;
     had_mono_signal_ = false;
     stereo_warm_pos_ = 0;
@@ -178,12 +183,15 @@ class DualCab {
     return load_ir_b_samples(view.samples, view.num_frames, view.channels, view.sample_rate, true);
   }
 
-  // Off-audio-thread ONLY: promotes any pending IR slots immediately without crossfade
-  // and resets active convolver state cleanly for deterministic .RPP reload.
+  // Off-audio-thread ONLY: promotes any pending IR/NAM slots immediately without crossfade
+  // and resets active convolver/NAM state cleanly for deterministic .RPP reload.
   void commit_pending_immediately() {
+    nam_a_.commit_pending_immediately();
+    nam_b_.commit_pending_immediately();
     auto commit_slot = [&](bool is_a, std::atomic<CabSlot*>& pending, CabSlot*& active,
                            CabSlot*& fading, uint32_t& fade_pos, uint32_t& fade_len,
-                           std::atomic<bool>& has_flag, const RawIrData& raw) {
+                           std::atomic<bool>& has_flag, std::atomic<bool>& is_nam_flag,
+                           const RawIrData& raw) {
       if (CabSlot* next = pending.exchange(nullptr, std::memory_order_acquire)) {
         delete fading;
         fading = nullptr;
@@ -204,18 +212,24 @@ class DualCab {
       fade_pos = 0;
       fade_len = 0;
       has_flag.store(active && active->valid, std::memory_order_release);
+      is_nam_flag.store(active && active->valid && active->is_nam, std::memory_order_release);
     };
 
-    commit_slot(true, pending_a_, active_a_, fading_a_, fade_a_pos_, fade_a_len_, has_a_, raw_a_);
-    commit_slot(false, pending_b_, active_b_, fading_b_, fade_b_pos_, fade_b_len_, has_b_, raw_b_);
+    commit_slot(true, pending_a_, active_a_, fading_a_, fade_a_pos_, fade_a_len_, has_a_,
+                is_nam_a_, raw_a_);
+    commit_slot(false, pending_b_, active_b_, fading_b_, fade_b_pos_, fade_b_len_, has_b_,
+                is_nam_b_, raw_b_);
     retired_.drain();
   }
 
-  // Audio-thread safe: promotes pending IRs with zero crossfade and retires replaced slots.
+  // Audio-thread safe: promotes pending IRs/NAMs with zero crossfade and retires replaced slots.
   void promote_pending_rt_instant() noexcept {
+    nam_a_.promote_pending_rt_instant();
+    nam_b_.promote_pending_rt_instant();
     bool swapped = false;
     auto promote = [&](std::atomic<CabSlot*>& pending, CabSlot*& active, CabSlot*& fading,
-                       uint32_t& fade_pos, uint32_t& fade_len, std::atomic<bool>& has_flag) {
+                       uint32_t& fade_pos, uint32_t& fade_len, std::atomic<bool>& has_flag,
+                       std::atomic<bool>& is_nam_flag) {
       if (CabSlot* next = pending.exchange(nullptr, std::memory_order_acquire)) {
         if (fading) {
           retired_.retire(fading);
@@ -226,6 +240,7 @@ class DualCab {
         }
         active = next;
         has_flag.store(active && active->valid, std::memory_order_release);
+        is_nam_flag.store(active && active->valid && active->is_nam, std::memory_order_release);
         fade_pos = 0;
         fade_len = 0;
         swapped = true;
@@ -236,8 +251,8 @@ class DualCab {
         fade_len = 0;
       }
     };
-    promote(pending_a_, active_a_, fading_a_, fade_a_pos_, fade_a_len_, has_a_);
-    promote(pending_b_, active_b_, fading_b_, fade_b_pos_, fade_b_len_, has_b_);
+    promote(pending_a_, active_a_, fading_a_, fade_a_pos_, fade_a_len_, has_a_, is_nam_a_);
+    promote(pending_b_, active_b_, fading_b_, fade_b_pos_, fade_b_len_, has_b_, is_nam_b_);
     if (swapped) {
       is_sleeping_ = false;
       sleep_cnt_ = 0;
@@ -247,17 +262,31 @@ class DualCab {
   void clear_ir_a() {
     retired_.drain();
     raw_a_ = {};
+    nam_a_.clear();
     publish_slot(new CabSlot(), true);
   }
 
   void clear_ir_b() {
     retired_.drain();
     raw_b_ = {};
+    nam_b_.clear();
     publish_slot(new CabSlot(), false);
   }
 
   bool has_ir_a() const noexcept { return has_a_.load(std::memory_order_acquire); }
   bool has_ir_b() const noexcept { return has_b_.load(std::memory_order_acquire); }
+  bool is_nam_a() const noexcept { return is_nam_a_.load(std::memory_order_acquire); }
+  bool is_nam_b() const noexcept { return is_nam_b_.load(std::memory_order_acquire); }
+  uint32_t latency_samples() const noexcept {
+    if (!enabled_) {
+      return 0u;
+    }
+    const uint32_t la = is_nam_a_.load(std::memory_order_relaxed) ? nam_a_.latency_samples() : 0u;
+    const uint32_t lb = (cab_b_enabled_ && is_nam_b_.load(std::memory_order_relaxed))
+                            ? nam_b_.latency_samples()
+                            : 0u;
+    return std::max(la, lb);
+  }
 
   void process(const float* in_l,
                const float* in_r,
@@ -270,7 +299,12 @@ class DualCab {
         retired_.retire(fading_a_);
         fading_a_ = nullptr;
       }
-      if (active_a_) {
+      if (active_a_ && active_a_->is_nam && next_a->is_nam) {
+        // NamSlot crossfades NAM1 -> NAM2 internally; avoid running nam_a_ twice in one chunk.
+        retired_.retire(active_a_);
+        fade_a_len_ = 0;
+        fade_a_pos_ = 0;
+      } else if (active_a_) {
         fading_a_ = active_a_;
         fade_a_len_ = static_cast<uint32_t>(std::max(1.0, std::round(0.005 * sample_rate_)));
         fade_a_pos_ = 0;
@@ -280,6 +314,7 @@ class DualCab {
       }
       active_a_ = next_a;
       has_a_.store(active_a_ && active_a_->valid, std::memory_order_release);
+      is_nam_a_.store(active_a_ && active_a_->valid && active_a_->is_nam, std::memory_order_release);
       is_sleeping_ = false;
       sleep_cnt_ = 0;
     }
@@ -289,7 +324,11 @@ class DualCab {
         retired_.retire(fading_b_);
         fading_b_ = nullptr;
       }
-      if (active_b_) {
+      if (active_b_ && active_b_->is_nam && next_b->is_nam) {
+        retired_.retire(active_b_);
+        fade_b_len_ = 0;
+        fade_b_pos_ = 0;
+      } else if (active_b_) {
         fading_b_ = active_b_;
         fade_b_len_ = static_cast<uint32_t>(std::max(1.0, std::round(0.005 * sample_rate_)));
         fade_b_pos_ = 0;
@@ -299,6 +338,7 @@ class DualCab {
       }
       active_b_ = next_b;
       has_b_.store(active_b_ && active_b_->valid, std::memory_order_release);
+      is_nam_b_.store(active_b_ && active_b_->valid && active_b_->is_nam, std::memory_order_release);
       is_sleeping_ = false;
       sleep_cnt_ = 0;
     }
@@ -473,6 +513,7 @@ class DualCab {
   struct CabSlot {
     bool valid = false;
     bool is_mono = true;
+    bool is_nam = false;
     size_t ir_len = 0;
     fftconvolver::TwoStageFFTConvolver conv_l;
     fftconvolver::TwoStageFFTConvolver conv_r;
@@ -480,7 +521,7 @@ class DualCab {
 
   // Allocation-free zero flush clearing TwoStageFFTConvolver overlap-add & tail state on reset().
   static void flush_slot_buffers(CabSlot* slot) noexcept {
-    if (!slot || !slot->valid) {
+    if (!slot || !slot->valid || slot->is_nam) {
       return;
     }
     std::array<float, kChunkSize> zero_in{};
@@ -704,6 +745,14 @@ class DualCab {
     }
   }
 
+  static bool is_nam_extension(const std::filesystem::path& path) {
+    std::string ext = path.extension().string();
+    for (char& ch : ext) {
+      ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    }
+    return ext == ".nam" || ext == ".json";
+  }
+
   bool load_ir_file(const std::filesystem::path& path, bool is_a) {
     retired_.drain();
     if (path.empty()) {
@@ -712,6 +761,23 @@ class DualCab {
       } else {
         clear_ir_b();
       }
+      return true;
+    }
+    if (is_nam_extension(path)) {
+      NamSlot& nam_slot = is_a ? nam_a_ : nam_b_;
+      if (!nam_slot.load_from_file(path)) {
+        return false;
+      }
+      if (is_a) {
+        raw_a_ = {};
+      } else {
+        raw_b_ = {};
+      }
+      auto slot = std::make_unique<CabSlot>();
+      slot->valid = true;
+      slot->is_mono = true;
+      slot->is_nam = true;
+      publish_slot(slot.release(), is_a);
       return true;
     }
     RawIrData raw;
@@ -789,6 +855,7 @@ class DualCab {
   }
 
   static void run_slot(CabSlot* slot,
+                       NamSlot& nam_slot,
                        bool mono_mode,
                        const float* in_l,
                        const float* in_r,
@@ -800,6 +867,10 @@ class DualCab {
       if (!mono_mode) {
         std::memcpy(out_r, in_r, chunk * sizeof(float));
       }
+      return;
+    }
+    if (slot->is_nam) {
+      nam_slot.process(in_l, mono_mode ? in_l : in_r, out_l, out_r, chunk, 1.0, 1.0);
       return;
     }
     slot->conv_l.process(in_l, out_l, chunk);
@@ -903,10 +974,10 @@ class DualCab {
                         (!a_valid || eff_b_cur > 0.0001 || eff_b_target > 0.0001);
 
     if (need_a) {
-      run_slot(active_a_, mono_mode_, raw_in_l_.data(), raw_in_r_.data(), buf_a_l_.data(),
+      run_slot(active_a_, nam_a_, mono_mode_, raw_in_l_.data(), raw_in_r_.data(), buf_a_l_.data(),
                buf_a_r_.data(), chunk);
       if (a_fading) {
-        run_slot(fading_a_, mono_mode_, raw_in_l_.data(), raw_in_r_.data(), fade_buf_l_.data(),
+        run_slot(fading_a_, nam_a_, mono_mode_, raw_in_l_.data(), raw_in_r_.data(), fade_buf_l_.data(),
                  fade_buf_r_.data(), chunk);
         const double inv_len = 1.0 / static_cast<double>(std::max(1u, fade_a_len_));
         for (uint32_t i = 0; i < chunk; ++i) {
@@ -933,10 +1004,10 @@ class DualCab {
     }
 
     if (need_b) {
-      run_slot(active_b_, mono_mode_, raw_in_l_.data(), raw_in_r_.data(), buf_b_l_.data(),
+      run_slot(active_b_, nam_b_, mono_mode_, raw_in_l_.data(), raw_in_r_.data(), buf_b_l_.data(),
                buf_b_r_.data(), chunk);
       if (b_fading) {
-        run_slot(fading_b_, mono_mode_, raw_in_l_.data(), raw_in_r_.data(), fade_buf_l_.data(),
+        run_slot(fading_b_, nam_b_, mono_mode_, raw_in_l_.data(), raw_in_r_.data(), fade_buf_l_.data(),
                  fade_buf_r_.data(), chunk);
         const double inv_len = 1.0 / static_cast<double>(std::max(1u, fade_b_len_));
         for (uint32_t i = 0; i < chunk; ++i) {
@@ -1206,6 +1277,8 @@ class DualCab {
 
   RawIrData raw_a_;
   RawIrData raw_b_;
+  NamSlot nam_a_;
+  NamSlot nam_b_;
 
   std::atomic<CabSlot*> pending_a_{nullptr};
   std::atomic<CabSlot*> pending_b_{nullptr};
@@ -1219,6 +1292,8 @@ class DualCab {
   uint32_t fade_b_len_ = 0;
   std::atomic<bool> has_a_{false};
   std::atomic<bool> has_b_{false};
+  std::atomic<bool> is_nam_a_{false};
+  std::atomic<bool> is_nam_b_{false};
   RetireRing<CabSlot, 64> retired_;
 };
 

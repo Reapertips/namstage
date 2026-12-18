@@ -241,11 +241,12 @@ class WinPlatformView final : public UiPlatformView {
     ofn.hwndOwner = hwnd_;
     ofn.lpstrFile = file_buf;
     ofn.nMaxFile = static_cast<DWORD>(sizeof(file_buf) / sizeof(file_buf[0]));
-    const bool is_ir =
-        (slot == CustomSlot::kCabAIr || slot == CustomSlot::kCabBIr || slot == CustomSlot::kReverbIr);
+    const bool is_cab = (slot == CustomSlot::kCabAIr || slot == CustomSlot::kCabBIr);
+    const bool is_reverb_ir = (slot == CustomSlot::kReverbIr);
     ofn.lpstrFilter =
-        is_ir ? L"WAV Impulse Response (*.wav)\0*.wav\0All Files (*.*)\0*.*\0"
-              : L"NAM Profile (*.nam;*.json)\0*.nam;*.json\0All Files (*.*)\0*.*\0";
+        is_cab ? L"Cabinet IR or NAM (*.wav;*.nam;*.json)\0*.wav;*.nam;*.json\0All Files (*.*)\0*.*\0"
+               : (is_reverb_ir ? L"WAV Impulse Response (*.wav)\0*.wav\0All Files (*.*)\0*.*\0"
+                               : L"NAM Profile (*.nam;*.json)\0*.nam;*.json\0All Files (*.*)\0*.*\0");
     ofn.nFilterIndex = 1;
     ofn.Flags = OFN_PATHMUSTEXIST | OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR;
     if (GetOpenFileNameW(&ofn)) {
@@ -266,11 +267,12 @@ class WinPlatformView final : public UiPlatformView {
     ofn.hwndOwner = hwnd_;
     ofn.lpstrFile = file_buf;
     ofn.nMaxFile = static_cast<DWORD>(sizeof(file_buf) / sizeof(file_buf[0]));
-    const bool is_ir =
-        (slot == CustomSlot::kCabAIr || slot == CustomSlot::kCabBIr || slot == CustomSlot::kReverbIr);
+    const bool is_cab = (slot == CustomSlot::kCabAIr || slot == CustomSlot::kCabBIr);
+    const bool is_reverb_ir = (slot == CustomSlot::kReverbIr);
     ofn.lpstrFilter =
-        is_ir ? L"WAV Impulse Response (*.wav)\0*.wav\0All Files (*.*)\0*.*\0"
-              : L"NAM Profile (*.nam;*.json)\0*.nam;*.json\0All Files (*.*)\0*.*\0";
+        is_cab ? L"Cabinet IR or NAM (*.wav;*.nam;*.json)\0*.wav;*.nam;*.json\0All Files (*.*)\0*.*\0"
+               : (is_reverb_ir ? L"WAV Impulse Response (*.wav)\0*.wav\0All Files (*.*)\0*.*\0"
+                               : L"NAM Profile (*.nam;*.json)\0*.nam;*.json\0All Files (*.*)\0*.*\0");
     ofn.nFilterIndex = 1;
     ofn.Flags = OFN_PATHMUSTEXIST | OFN_FILEMUSTEXIST | OFN_ALLOWMULTISELECT | OFN_EXPLORER |
                 OFN_NOCHANGEDIR;

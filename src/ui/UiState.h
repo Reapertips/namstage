@@ -334,6 +334,7 @@ struct UiSnapshot {
   uint8_t t3k_gear = 0;    // 0=All, 1=Amp, 2=Amp+Cab, 3=Pedal, 4=IR
   bool t3k_fav_only = false;
   std::string t3k_query;
+  std::string t3k_format_filter;  // "", "ir", "nam"
   bool t3k_loading = false;
   bool t3k_loading_more = false;
   bool t3k_has_more = false;
@@ -520,6 +521,7 @@ class UiHostBridge {
   virtual void t3k_set_browse_params(uint8_t /*source*/, uint8_t /*gear*/, bool /*fav_only*/,
                                      const std::string& /*query*/) {}
   virtual void t3k_set_tags(const std::string& /*tags_csv*/) {}
+  virtual void t3k_set_format_filter(const std::string& /*format_filter*/) {}
   virtual void t3k_load_more() {}
   virtual void t3k_refresh_catalog() {}
   virtual void t3k_select_tone(const std::string& /*tone_id*/, bool /*auto_load_if_enabled*/) {}

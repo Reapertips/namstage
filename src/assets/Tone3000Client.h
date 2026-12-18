@@ -234,7 +234,8 @@ class Tone3000Client {
                                         int page = 1,
                                         int page_size = 20,
                                         const std::atomic<bool>* cancel_flag = nullptr,
-                                        const std::string& tags_csv = {});
+                                        const std::string& tags_csv = {},
+                                        const std::string& format_filter = {});
 
   static std::vector<Tone3000ModelVariant> fetch_tone_models(
       const Tone3000Endpoints& endpoints,

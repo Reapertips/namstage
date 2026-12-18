@@ -530,13 +530,17 @@ class MacPlatformView final : public UiPlatformView {
     [panel setCanChooseDirectories:NO];
     [panel setAllowsMultipleSelection:NO];
 
-    const bool is_ir =
-        (slot == CustomSlot::kCabAIr || slot == CustomSlot::kCabBIr || slot == CustomSlot::kReverbIr);
-    [panel setTitle:is_ir ? @"Load Impulse Response (.wav)" : @"Load NAM Profile (.nam)"];
+    const bool is_cab = (slot == CustomSlot::kCabAIr || slot == CustomSlot::kCabBIr);
+    const bool is_reverb_ir = (slot == CustomSlot::kReverbIr);
+    [panel setTitle:is_cab ? @"Load Cabinet IR (.wav) or NAM (.nam)"
+                           : (is_reverb_ir ? @"Load Impulse Response (.wav)"
+                                           : @"Load NAM Profile (.nam)")];
 
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
-    [panel setAllowedFileTypes:is_ir ? @[ @"wav", @"WAV" ] : @[ @"nam", @"NAM", @"json" ]];
+    [panel setAllowedFileTypes:is_cab ? @[ @"wav", @"WAV", @"nam", @"NAM", @"json" ]
+                                      : (is_reverb_ir ? @[ @"wav", @"WAV" ]
+                                                      : @[ @"nam", @"NAM", @"json" ])];
 #pragma clang diagnostic pop
 
     if ([panel runModal] == NSModalResponseOK) {
@@ -556,14 +560,17 @@ class MacPlatformView final : public UiPlatformView {
     [panel setCanChooseDirectories:YES];
     [panel setAllowsMultipleSelection:YES];
 
-    const bool is_ir =
-        (slot == CustomSlot::kCabAIr || slot == CustomSlot::kCabBIr || slot == CustomSlot::kReverbIr);
-    [panel setTitle:is_ir ? @"Load Impulse Response (.wav or folder)"
-                          : @"Load NAM Profile (.nam or folder)"];
+    const bool is_cab = (slot == CustomSlot::kCabAIr || slot == CustomSlot::kCabBIr);
+    const bool is_reverb_ir = (slot == CustomSlot::kReverbIr);
+    [panel setTitle:is_cab ? @"Load Cabinet IR (.wav), NAM (.nam), or folder"
+                           : (is_reverb_ir ? @"Load Impulse Response (.wav or folder)"
+                                           : @"Load NAM Profile (.nam or folder)")];
 
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
-    [panel setAllowedFileTypes:is_ir ? @[ @"wav", @"WAV" ] : @[ @"nam", @"NAM", @"json" ]];
+    [panel setAllowedFileTypes:is_cab ? @[ @"wav", @"WAV", @"nam", @"NAM", @"json" ]
+                                      : (is_reverb_ir ? @[ @"wav", @"WAV" ]
+                                                      : @[ @"nam", @"NAM", @"json" ])];
 #pragma clang diagnostic pop
 
     if ([panel runModal] == NSModalResponseOK) {

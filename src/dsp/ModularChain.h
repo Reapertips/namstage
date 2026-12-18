@@ -1061,6 +1061,8 @@ class ModularChain {
         total += ext_fx_[inst]->latency_samples();
       } else if (s.type == ModuleType::kAmp) {
         total += amp_.latency_samples();
+      } else if (s.type == ModuleType::kCab) {
+        total += cab_.latency_samples();
       }
     }
     return total;

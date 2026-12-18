@@ -446,6 +446,16 @@ struct UiLayout {
   UiRect t3k_source_dd;
   std::vector<UiBrowserChipHit> t3k_gear_tabs;
   UiRect t3k_filters_btn;
+  UiRect t3k_view_grid_btn;
+  UiRect t3k_view_list_btn;
+  UiRect t3k_expand_tab_btn;
+  UiRect t3k_collapse_btn;
+  UiRect t3k_expanded_panel_rect;
+  UiRect t3k_inspector_rect;
+  UiRect t3k_insp_primary_btn;
+  UiRect t3k_insp_secondary_btn;
+  UiRect t3k_insp_open_web_btn;
+  std::vector<UiBrowserChipHit> t3k_format_chips;
   UiRect t3k_tags_bar_rect;
   UiRect t3k_tags_toggle_btn;
   UiRect t3k_tags_clear_btn;
@@ -485,8 +495,12 @@ struct UiLayout {
     UiRect creator_rect;
     std::vector<T3kChipHit> chips;
     std::vector<T3kChipHit> tag_chips;
+    bool is_grid = false;
+    UiRect tray_rect;
+    float tray_caret_x = 0.0f;
   };
   std::vector<T3kCardHit> t3k_cards;
+  std::vector<T3kChipHit> t3k_insp_variant_rows;
 
   // Contextual Spotlight (over Sidebar + scrim over Canvas/Rail)
   UiRect spotlight_back_btn;
@@ -1217,6 +1231,8 @@ class UiRenderer {
   void draw_sidebar_presets(BLContext& ctx);
   void draw_sidebar_modules(BLContext& ctx);
   void draw_sidebar_tone3000(BLContext& ctx);
+  void draw_expanded_tone3000(BLContext& ctx);
+  void draw_t3k_edge_expand_tab(BLContext& ctx);
   int t3k_active_filter_count() const noexcept;
   bool t3k_item_matches_local_filters(const assets::Tone3000ToneItem& item) const;
   bool t3k_chain_has_nam_pedal() const noexcept;
@@ -1461,6 +1477,8 @@ class UiRenderer {
   uint64_t sidebar_mod_scroll_ms_ = 0;
 
   // Embedded TONE3000 Sidebar Browser state
+  bool t3k_grid_view_ = true;
+  bool t3k_expanded_ = false;
   bool t3k_search_focused_ = false;
   std::string t3k_query_{};
   uint64_t t3k_search_dirty_ms_ = 0;

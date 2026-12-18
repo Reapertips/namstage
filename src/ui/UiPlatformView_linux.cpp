@@ -286,11 +286,13 @@ class LinuxPlatformView final : public UiPlatformView {
   }
 
   bool open_file_dialog(CustomSlot slot, std::string& out_path) override {
-    const bool is_ir =
-        (slot == CustomSlot::kCabAIr || slot == CustomSlot::kCabBIr || slot == CustomSlot::kReverbIr);
-    const std::string title = is_ir ? "Select WAV Impulse Response" : "Select NAM Profile";
-    const std::string filter = is_ir ? "WAV Impulse Response | *.wav *.WAV"
-                                     : "NAM Profile | *.nam *.json";
+    const bool is_cab = (slot == CustomSlot::kCabAIr || slot == CustomSlot::kCabBIr);
+    const bool is_reverb_ir = (slot == CustomSlot::kReverbIr);
+    const std::string title = is_cab ? "Select Cabinet IR or NAM"
+                                     : (is_reverb_ir ? "Select WAV Impulse Response" : "Select NAM Profile");
+    const std::string filter = is_cab ? "Cabinet IR or NAM | *.wav *.WAV *.nam *.json"
+                                      : (is_reverb_ir ? "WAV Impulse Response | *.wav *.WAV"
+                                                      : "NAM Profile | *.nam *.json");
     return run_cmd_capture_stdout(
         {"zenity", "--file-selection", "--title=" + title, "--file-filter=" + filter,
          "--file-filter=All Files | *"},
@@ -300,11 +302,13 @@ class LinuxPlatformView final : public UiPlatformView {
 
   bool open_files_dialog(CustomSlot slot, std::vector<std::string>& out_paths) override {
     out_paths.clear();
-    const bool is_ir =
-        (slot == CustomSlot::kCabAIr || slot == CustomSlot::kCabBIr || slot == CustomSlot::kReverbIr);
-    const std::string title = is_ir ? "Select WAV Impulse Responses" : "Select NAM Profiles";
-    const std::string filter = is_ir ? "WAV Impulse Response | *.wav *.WAV"
-                                     : "NAM Profile | *.nam *.json";
+    const bool is_cab = (slot == CustomSlot::kCabAIr || slot == CustomSlot::kCabBIr);
+    const bool is_reverb_ir = (slot == CustomSlot::kReverbIr);
+    const std::string title = is_cab ? "Select Cabinet IRs or NAMs"
+                                     : (is_reverb_ir ? "Select WAV Impulse Responses" : "Select NAM Profiles");
+    const std::string filter = is_cab ? "Cabinet IR or NAM | *.wav *.WAV *.nam *.json"
+                                      : (is_reverb_ir ? "WAV Impulse Response | *.wav *.WAV"
+                                                      : "NAM Profile | *.nam *.json");
     std::string raw;
     if (!run_cmd_capture_stdout({"zenity", "--file-selection", "--multiple", "--separator=\n",
                                  "--title=" + title, "--file-filter=" + filter,

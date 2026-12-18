@@ -150,6 +150,7 @@ void scan_dir_recursive(const std::filesystem::path& dir,
     e.folder_tag = folder_tag;
     e.is_tone3000 = force_tone3000 || has_t3k_sidecar(p);
     e.includes_cab = check_full_rig ? detect_nam_includes_cab(p) : false;
+    e.is_cab_nam = check_full_rig ? detect_nam_is_cab(p) : false;
     out.push_back(std::move(e));
   }
 }
@@ -543,6 +544,37 @@ bool detect_nam_includes_cab(const std::filesystem::path& nam_path) {
     if (stem.find(hint) != std::string::npos) {
       return true;
     }
+  }
+  return false;
+}
+
+bool detect_nam_is_cab(const std::filesystem::path& nam_path) {
+  if (nam_path.empty()) return false;
+
+  auto is_cab_tag = [](std::string_view raw) -> bool {
+    const std::string t = ascii_lower(std::string(raw));
+    return t == "cab" || t == "cabinet" || t == "speaker" || t == "ir";
+  };
+
+  // Level 1: .t3kmeta sidecar ("gear" or "gear_type")
+  std::filesystem::path meta_path = nam_path;
+  meta_path += ".t3kmeta";
+  const std::string meta_txt = read_small_text_file(meta_path, 64u * 1024u);
+  if (!meta_txt.empty()) {
+    const auto mj = nlohmann::json::parse(meta_txt, nullptr, false);
+    if (mj.is_object()) {
+      for (const char* k : {"gear", "gear_type"}) {
+        if (mj.contains(k) && mj[k].is_string()) {
+          return is_cab_tag(mj[k].get<std::string>());
+        }
+      }
+    }
+  }
+
+  // Level 2: Embedded .nam JSON metadata.gear_type
+  const std::string nam_gear = extract_nam_gear_type_fast(nam_path);
+  if (!nam_gear.empty()) {
+    return is_cab_tag(nam_gear);
   }
   return false;
 }

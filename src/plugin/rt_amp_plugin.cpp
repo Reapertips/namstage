@@ -782,6 +782,7 @@ class RtAmpPlugin final : public ui::UiHostBridge {
       out.t3k_gear = t3k_gear_;
       out.t3k_fav_only = t3k_fav_only_;
       out.t3k_query = t3k_query_;
+      out.t3k_format_filter = t3k_format_filter_;
       out.t3k_loading = t3k_loading_;
       out.t3k_loading_more = t3k_loading_more_;
       out.t3k_has_more = t3k_has_more_;
@@ -2673,8 +2674,11 @@ class RtAmpPlugin final : public ui::UiHostBridge {
     {
       std::lock_guard<std::recursive_mutex> lk(asset_mutex_);
       is_b = is_dual_enabled_atomic() && (active_edit_chain_ == 1);
-      const bool is_ir = (slot == ui::CustomSlot::kCabAIr || slot == ui::CustomSlot::kCabBIr ||
-                          slot == ui::CustomSlot::kReverbIr);
+      std::string ext_lo = p.extension().string();
+      for (char& ch : ext_lo) {
+        ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+      }
+      const bool is_ir = (ext_lo == ".wav");
       auto ensure_stored = [&]() {
         const std::string imp = user_asset_library_.import_user_file(p, is_ir);
         if (!imp.empty()) stored_path = imp;
@@ -5376,13 +5380,14 @@ class RtAmpPlugin final : public ui::UiHostBridge {
       int n_nams = 0;
       int n_irs = 0;
       const auto imported = import_user_files_batch(chosen, n_nams, n_irs);
-      const bool wants_ir = (slot == ui::CustomSlot::kCabAIr || slot == ui::CustomSlot::kCabBIr ||
-                             slot == ui::CustomSlot::kReverbIr);
+      const bool is_cab_slot = (slot == ui::CustomSlot::kCabAIr || slot == ui::CustomSlot::kCabBIr);
+      const bool wants_ir = (slot == ui::CustomSlot::kReverbIr);
       for (const auto& sp : imported) {
         std::string ext = std::filesystem::path(sp).extension().string();
         for (char& ch : ext) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
         const bool is_ir_file = (ext == ".wav");
-        if (is_ir_file == wants_ir) {
+        const bool is_nam_file = (ext == ".nam" || ext == ".json");
+        if (is_cab_slot ? (is_ir_file || is_nam_file) : (is_ir_file == wants_ir)) {
           load_custom_file(slot, sp);
           break;
         }
@@ -6139,6 +6144,20 @@ class RtAmpPlugin final : public ui::UiHostBridge {
     start_t3k_fetch(false);
   }
 
+  void t3k_set_format_filter(const std::string& format_filter) override {
+    std::string norm = format_filter;
+    for (char& ch : norm) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    if (norm != "ir" && norm != "nam") norm.clear();
+    {
+      std::lock_guard<std::mutex> lk(t3k_browser_mutex_);
+      if (t3k_format_filter_ == norm) return;
+      t3k_format_filter_ = norm;
+      t3k_page_ = 1;
+      t3k_browse_error_.clear();
+    }
+    start_t3k_fetch(false);
+  }
+
   void t3k_load_more() override {
     {
       std::lock_guard<std::mutex> lk(t3k_browser_mutex_);
@@ -6167,7 +6186,7 @@ class RtAmpPlugin final : public ui::UiHostBridge {
     {
       std::lock_guard<std::mutex> lk(t3k_browser_mutex_);
       t3k_selected_tone_id_ = tone_id;
-      auto_load = auto_load_if_enabled && t3k_auto_load_;
+      auto_load = auto_load_if_enabled;
       authed = t3k_session_.is_authenticated();
       for (const auto& it : t3k_items_) {
         if (it.id == tone_id) {
@@ -6226,9 +6245,12 @@ class RtAmpPlugin final : public ui::UiHostBridge {
       auto models = assets::Tone3000Client::fetch_tone_models(
           ep, sess.access_token, tone_id, &err, cancel.get());
       if (models.empty() && err.find("401") != std::string::npos &&
-          !sess.refresh_token.empty() && !cancel->load(std::memory_order_acquire)) {
-        if (assets::Tone3000Client::refresh_access_token(
+          !cancel->load(std::memory_order_acquire)) {
+        bool refreshed = false;
+        if (!sess.refresh_token.empty() &&
+            assets::Tone3000Client::refresh_access_token(
                 ep, assets::Tone3000Client::default_client_id(), sess, nullptr, cancel.get())) {
+          refreshed = true;
           assets::Tone3000Client::save_session(tone3000_session_path(), sess);
           {
             std::lock_guard<std::mutex> lk(t3k_browser_mutex_);
@@ -6237,6 +6259,14 @@ class RtAmpPlugin final : public ui::UiHostBridge {
           err.clear();
           models = assets::Tone3000Client::fetch_tone_models(
               ep, sess.access_token, tone_id, &err, cancel.get());
+        }
+        if (!refreshed || err.find("401") != std::string::npos) {
+          assets::Tone3000Client::clear_session(tone3000_session_path());
+          {
+            std::lock_guard<std::mutex> lk(t3k_browser_mutex_);
+            t3k_session_ = {};
+          }
+          err = "Session expired · Sign in to TONE3000";
         }
       }
       if (t3k_shutdown_.load(std::memory_order_acquire) || cancel->load(std::memory_order_acquire) ||
@@ -6574,7 +6604,7 @@ class RtAmpPlugin final : public ui::UiHostBridge {
       if (gf == assets::Tone3000GearFilter::kAmp) url += "?gears=amp&format=nam";
       else if (gf == assets::Tone3000GearFilter::kAmpCab) url += "?gears=amp-cab&format=nam";
       else if (gf == assets::Tone3000GearFilter::kPedal) url += "?gears=pedal&format=nam";
-      else if (gf == assets::Tone3000GearFilter::kIr) url += "?gears=cab&format=ir";
+      else if (gf == assets::Tone3000GearFilter::kIr) url += "?gears=cab";
       assets::detail::platform_open_browser(url);
       return;
     }
@@ -11574,6 +11604,7 @@ class RtAmpPlugin final : public ui::UiHostBridge {
     bool fav_only = false;
     std::string query;
     std::string tags;
+    std::string fmt_filter;
     int page = 1;
     assets::Tone3000AuthSession sess{};
     {
@@ -11583,6 +11614,7 @@ class RtAmpPlugin final : public ui::UiHostBridge {
       fav_only = t3k_fav_only_;
       query = t3k_query_;
       tags = t3k_tags_;
+      fmt_filter = t3k_format_filter_;
       page = t3k_page_;
       sess = t3k_session_;
     }
@@ -11640,6 +11672,7 @@ class RtAmpPlugin final : public ui::UiHostBridge {
             !ci_contains(item.gear, query)) {
           return;
         }
+        if (!fmt_filter.empty() && item.format != fmt_filter) return;
         local_items.push_back(std::move(item));
       };
       for (const auto& u : user_asset_library_.user_nams()) append_asset(u, false);
@@ -11687,12 +11720,13 @@ class RtAmpPlugin final : public ui::UiHostBridge {
     };
 
     const auto make_cache_key = [](uint8_t s_val, uint8_t g_val, bool f_val,
-                                   const std::string& q_val, const std::string& t_val) -> std::string {
+                                   const std::string& q_val, const std::string& t_val,
+                                   const std::string& fmt_val) -> std::string {
       return std::to_string(s_val) + "|" + std::to_string(g_val) + "|" +
-             (f_val ? "1" : "0") + "|" + q_val + "|" + t_val;
+             (f_val ? "1" : "0") + "|" + q_val + "|" + t_val + "|" + fmt_val;
     };
 
-    const std::string cache_key = make_cache_key(src, gear, fav_only, query, tags);
+    const std::string cache_key = make_cache_key(src, gear, fav_only, query, tags, fmt_filter);
     bool cache_primed = false;
     if (!load_more && src != 8u) {
       std::lock_guard<std::mutex> lk(t3k_browser_mutex_);
@@ -11704,8 +11738,9 @@ class RtAmpPlugin final : public ui::UiHostBridge {
         page = t3k_page_;
         ++t3k_items_rev_;
         cache_primed = true;
-      } else if (gear != 0u) {
-        const auto it_all = t3k_browse_cache_.find(make_cache_key(src, 0u, fav_only, query, tags));
+      } else if (gear != 0u && fmt_filter.empty()) {
+        const auto it_all =
+            t3k_browse_cache_.find(make_cache_key(src, 0u, fav_only, query, tags, {}));
         if (it_all != t3k_browse_cache_.end() && !it_all->second.items.empty()) {
           std::vector<assets::Tone3000ToneItem> filtered;
           for (const auto& candidate : it_all->second.items) {
@@ -11730,7 +11765,7 @@ class RtAmpPlugin final : public ui::UiHostBridge {
     }
     request_ui_redraw();
 
-    spawn_t3k_worker(1, [this, gen, src, gear, fav_only, query, tags, page, load_more, cache_key](
+    spawn_t3k_worker(1, [this, gen, src, gear, fav_only, query, tags, fmt_filter, page, load_more, cache_key](
                             const std::shared_ptr<std::atomic<bool>>& cancel) {
       assets::Tone3000AuthSession s{};
       {
@@ -11753,18 +11788,29 @@ class RtAmpPlugin final : public ui::UiHostBridge {
 
       const auto gf = static_cast<assets::Tone3000GearFilter>(gear);
       auto pg = assets::Tone3000Client::fetch_tones(
-          ep, s.access_token, api_src, gf, query, page, 20, cancel.get(), tags);
-      if ((pg.status_code == 401 || pg.status_code == 403) && !s.refresh_token.empty() &&
+          ep, s.access_token, api_src, gf, query, page, 20, cancel.get(), tags, fmt_filter);
+      if ((pg.status_code == 401 || pg.status_code == 403) &&
           !cancel->load(std::memory_order_acquire)) {
-        if (assets::Tone3000Client::refresh_access_token(
+        bool refreshed = false;
+        if (!s.refresh_token.empty() &&
+            assets::Tone3000Client::refresh_access_token(
                 ep, assets::Tone3000Client::default_client_id(), s, nullptr, cancel.get())) {
+          refreshed = true;
           assets::Tone3000Client::save_session(tone3000_session_path(), s);
           {
             std::lock_guard<std::mutex> lk(t3k_browser_mutex_);
             t3k_session_ = s;
           }
           pg = assets::Tone3000Client::fetch_tones(
-              ep, s.access_token, api_src, gf, query, page, 20, cancel.get(), tags);
+              ep, s.access_token, api_src, gf, query, page, 20, cancel.get(), tags, fmt_filter);
+        }
+        if (pg.status_code == 401 && !s.access_token.empty() && (!refreshed || pg.status_code == 401)) {
+          assets::Tone3000Client::clear_session(tone3000_session_path());
+          {
+            std::lock_guard<std::mutex> lk(t3k_browser_mutex_);
+            t3k_session_ = {};
+          }
+          pg.error = "Session expired · Sign in to TONE3000";
         }
       }
 
@@ -11888,6 +11934,7 @@ class RtAmpPlugin final : public ui::UiHostBridge {
   bool t3k_fav_only_ = false;
   std::string t3k_query_;
   std::string t3k_tags_;
+  std::string t3k_format_filter_;
   int t3k_page_ = 1;
   bool t3k_loading_ = false;
   bool t3k_loading_more_ = false;
