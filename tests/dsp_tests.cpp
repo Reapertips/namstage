@@ -3086,6 +3086,85 @@ bool test_noise_floor_and_4cable_gate() {
     p->destroy(p);
   }
 
+  // 4. True-RMS soft-knee expander: crest-factor immunity, smooth non-chattering slope & fast pick attack
+  {
+    auto measure_gate_gr = [&](const std::vector<float>& sig, bool tight) -> double {
+      rt_amp::dsp::Gate g;
+      g.prepare(kSampleRate);
+      g.set_enabled(true);
+      g.set_threshold_db(-80.0);
+      g.set_release_ms(45.0);
+      g.set_range_db(-85.0);
+      g.set_tight(tight);
+      g.snap_targets();
+      g.reset();
+      std::vector<float> ol(sig.size(), 0.0f), or_(sig.size(), 0.0f);
+      for (size_t off = 0; off < sig.size(); off += 256) {
+        const uint32_t c = static_cast<uint32_t>(std::min<size_t>(256, sig.size() - off));
+        g.process(sig.data() + off, sig.data() + off, ol.data() + off, or_.data() + off, c);
+      }
+      const size_t half = sig.size() / 2;
+      return rms_db(ol, half, sig.size()) - rms_db(sig, half, sig.size());
+    };
+
+    const size_t n = 48000;
+    std::vector<float> sine_72(n), noise_72(n), sine_74(n), sine_76(n);
+    const double a72 = rt_amp::dsp::db_to_linear(-72.0) * std::sqrt(2.0);
+    const double a74 = rt_amp::dsp::db_to_linear(-74.0) * std::sqrt(2.0);
+    const double a76 = rt_amp::dsp::db_to_linear(-76.0) * std::sqrt(2.0);
+    uint32_t lcg = 0x12345678u;
+    double sq_sum = 0.0;
+    for (size_t i = 0; i < n; ++i) {
+      const double ph = 2.0 * rt_amp::dsp::kPi * 1000.0 * static_cast<double>(i) / kSampleRate;
+      sine_72[i] = static_cast<float>(a72 * std::sin(ph));
+      sine_74[i] = static_cast<float>(a74 * std::sin(ph));
+      sine_76[i] = static_cast<float>(a76 * std::sin(ph));
+      // Pseudo-Gaussian white noise (sum of 4 uniforms -> ~12 dB crest factor)
+      double u = 0.0;
+      for (int k = 0; k < 4; ++k) {
+        lcg = lcg * 1664525u + 1013904223u;
+        u += (static_cast<double>(lcg) / 4294967296.0) - 0.5;
+      }
+      noise_72[i] = static_cast<float>(u);
+      sq_sum += u * u;
+    }
+    const double n_scale = rt_amp::dsp::db_to_linear(-72.0) / std::sqrt(sq_sum / static_cast<double>(n));
+    for (float& x : noise_72) x = static_cast<float>(x * n_scale);
+
+    const double gr_sine72 = measure_gate_gr(sine_72, false);
+    const double gr_noise72 = measure_gate_gr(noise_72, false);
+    const double gr_sine74 = measure_gate_gr(sine_74, false);
+    const double gr_sine76 = measure_gate_gr(sine_76, false);
+    const double gr_step = std::abs(gr_sine76 - gr_sine74);
+    std::printf("    True-RMS Gate (-80dB Nat): sine72=%.2f dB, noise72=%.2f dB, 2dB-step=%.2f dB\n",
+                gr_sine72, gr_noise72, gr_step);
+    CHECK(std::abs(gr_sine72 - gr_noise72) < 1.2);
+    CHECK(gr_sine72 < -5.0 && gr_sine72 > -12.0);
+    CHECK(gr_step >= 1.5 && gr_step <= 4.0);
+
+    // Zero-latency pick attack: silence -> -20 dBFS opens to <1 dB GR within 2 ms
+    std::vector<float> atk_in(36000, 0.0f), atk_l(36000, 0.0f), atk_r(36000, 0.0f);
+    const double a_sil = rt_amp::dsp::db_to_linear(-92.0) * std::sqrt(2.0);
+    const double a_hit = rt_amp::dsp::db_to_linear(-20.0) * std::sqrt(2.0);
+    for (size_t i = 0; i < atk_in.size(); ++i) {
+      const double a = (i < 24000) ? a_sil : a_hit;
+      atk_in[i] = static_cast<float>(a * std::sin(2.0 * rt_amp::dsp::kPi * 2000.0 * static_cast<double>(i) / kSampleRate));
+    }
+    rt_amp::dsp::Gate g_atk;
+    g_atk.prepare(kSampleRate);
+    g_atk.set_enabled(true);
+    g_atk.set_threshold_db(-60.0);
+    g_atk.snap_targets();
+    g_atk.reset();
+    for (size_t off = 0; off < atk_in.size(); off += 256) {
+      const uint32_t c = static_cast<uint32_t>(std::min<size_t>(256, atk_in.size() - off));
+      g_atk.process(atk_in.data() + off, atk_in.data() + off, atk_l.data() + off, atk_r.data() + off, c);
+    }
+    const double atk_gr_2ms = rms_db(atk_l, 24000 + 96, 24000 + 192) - rms_db(atk_in, 24000 + 96, 24000 + 192);
+    std::printf("    True-RMS Gate pick attack (+2ms): GR=%.2f dB\n", atk_gr_2ms);
+    CHECK(atk_gr_2ms > -1.0);
+  }
+
   std::printf("  [PASS] Noise floor guard & 4-cable pre/post gate\n");
   return true;
 }
@@ -6809,7 +6888,7 @@ bool test_v14_bottom_bar_dsp() {
         ts.set_semitones(st);
         ts.snap_targets();
         if (sr == 48000.0 && st == -2) {
-          CHECK(ts.latency_samples() < 400u);  // Causal ~6 ms average low-latency drop tuning @ 48 kHz
+          CHECK(ts.latency_samples() == 0u);  // Zero DAW PDC padding (0.12 ms pick onset; matches Standalone)
         }
         const size_t n = static_cast<size_t>(std::round(0.45 * sr));
         std::vector<float> bl(n), br(n);

@@ -9,7 +9,9 @@
 
 namespace rt_amp::dsp {
 
-// Exact C++20 port of RT_Guitar_Gate.jsfx (Dual-Mono zero-latency adaptive guitar noise gate).
+// Zero-latency symmetric True-RMS soft-knee downward-expander guitar noise gate
+// (Dual-Mono / Stereo-Linked) with smooth dB-domain release and non-intrusive
+// 4-cable post-amp hiss clamping.
 class Gate {
  public:
   void prepare(double sample_rate) noexcept {
@@ -39,8 +41,8 @@ class Gate {
   }
 
   void reset() noexcept {
-    ch_[0].reset();
-    ch_[1].reset();
+    ch_[0].reset_to_floor(range_db_cur_);
+    ch_[1].reset_to_floor(range_db_cur_);
     sleep_cnt_ = 0;
     is_sleeping_ = false;
     post_bypass_ = true;
@@ -122,24 +124,30 @@ class Gate {
       if (is_sleeping_) {
         block_gr = range_g_;
         if (i < kMaxPostChunk) {
-          const double eff = 1.0 + wet_mix * (range_g_ - 1.0);
+          const double post_g = post_gain_from_gr_db(range_db_cur_);
+          const double eff = 1.0 + wet_mix * (post_g - 1.0);
           post_gain_l_[i] = eff;
           post_gain_r_[i] = eff;
         }
       } else {
-        double g_l = process_channel(ch_[0], raw_l);
-        double g_r = process_channel(ch_[1], raw_r);
+        double gr_l_db = process_channel_gr_db(ch_[0], raw_l);
+        double gr_r_db = process_channel_gr_db(ch_[1], raw_r);
         if (stereo_link_) {
-          const double g_link = std::max(g_l, g_r);
-          g_l = g_link;
-          g_r = g_link;
+          const double gr_link = std::max(gr_l_db, gr_r_db);
+          gr_l_db = gr_link;
+          gr_r_db = gr_link;
         }
+        const double g_l = linear_from_gr_db(gr_l_db);
+        const double g_r = linear_from_gr_db(gr_r_db);
         gated_l = raw_l * g_l;
         gated_r = raw_r * g_r;
         block_gr = std::max(g_l, g_r);
+
         if (i < kMaxPostChunk) {
-          post_gain_l_[i] = 1.0 + wet_mix * (g_l - 1.0);
-          post_gain_r_[i] = 1.0 + wet_mix * (g_r - 1.0);
+          const double pg_l = post_gain_from_gr_db(gr_l_db);
+          const double pg_r = post_gain_from_gr_db(gr_r_db);
+          post_gain_l_[i] = 1.0 + wet_mix * (pg_l - 1.0);
+          post_gain_r_[i] = 1.0 + wet_mix * (pg_r - 1.0);
         }
 
         if (std::abs(raw_l) < kSleepThreshold && std::abs(raw_r) < kSleepThreshold &&
@@ -147,8 +155,8 @@ class Gate {
           ++sleep_cnt_;
           if (sleep_cnt_ >= sleep_hold_) {
             is_sleeping_ = true;
-            ch_[0].reset_to_floor(range_g_);
-            ch_[1].reset_to_floor(range_g_);
+            ch_[0].reset_to_floor(range_db_cur_);
+            ch_[1].reset_to_floor(range_db_cur_);
           }
         } else {
           sleep_cnt_ = 0;
@@ -170,138 +178,147 @@ class Gate {
   }
 
  private:
+  static constexpr double kDbToLn = 0.11512925464970228420;  // ln(10) / 20
+  static constexpr double kPostEngageDb = -26.0;             // Keep post-amp 0 dB through full audible decay
+
   struct ChannelState {
-    BiquadState dhp1;
-    BiquadState dhp2;
-    BiquadState dlp;
-    double env_fast = 0.0;
-    double env_slow = 0.0;
-    bool open_state = false;
-    uint32_t hold = 0;
-    double gain = 0.0;
+    double dc_x1 = 0.0;
+    double dc_y1 = 0.0;
+    double env_sq = 0.0;
+    double gr_db = 0.0;
 
-    void reset() noexcept {
-      dhp1.reset();
-      dhp2.reset();
-      dlp.reset();
-      env_fast = 0.0;
-      env_slow = 0.0;
-      open_state = false;
-      hold = 0;
-      gain = 0.0;
-    }
-
-    void reset_to_floor(double floor_gain) noexcept {
-      reset();
-      gain = floor_gain;
+    void reset_to_floor(double floor_db) noexcept {
+      dc_x1 = 0.0;
+      dc_y1 = 0.0;
+      env_sq = 0.0;
+      gr_db = floor_db;
     }
   };
 
   void update_coeffs(double thresh_db, double rel_ms, double rng_db, bool tight) noexcept {
     tight_mode_ = tight;
     range_db_cur_ = rng_db;
-
-    open_th_ = db_to_linear(thresh_db);
-    trans_th_ = open_th_ * 5.0;  // +14 dB pre-LPF pick transient fast-open
-    const double hyst_db = tight ? 2.0 : 3.0;
-    close_th_ = open_th_ * db_to_linear(-hyst_db);
-    close_th_db_ = thresh_db - hyst_db;
-
     range_g_ = db_to_linear(rng_db);
-    range_snap_ = range_g_ * 1.0005;
-    base_rel_ms_ = std::max(10.0, rel_ms);
-    hold_samples_ = static_cast<uint32_t>(std::floor((tight ? 0.008 : 0.015) * sample_rate_));
 
-    fast_atk_c_ = std::exp(-1.0 / std::max(1.0, 0.0005 * sample_rate_));
-    fast_rel_c_ = std::exp(-1.0 / std::max(1.0, 0.020 * sample_rate_));
-    slow_atk_c_ = std::exp(-1.0 / std::max(1.0, 0.012 * sample_rate_));
-    slow_rel_c_ = std::exp(-1.0 / std::max(1.0, 0.320 * sample_rate_));
-    gain_atk_c_ = 1.0 - std::exp(-1.0 / std::max(1.0, 0.00007 * sample_rate_));
+    // Perceptual RMS knee mapping calibrated to Neural DSP Nolly X:
+    // -80 dB knob -> -64 dBFS RMS knee, -60 dB -> -52 dBFS, -40 dB -> -40 dBFS.
+    knee_db_ = 0.60 * thresh_db - 16.0;
+    knee_width_db_ = tight ? 4.5 : 5.0;
+    knee_top_db_ = knee_db_ + 0.5 * knee_width_db_;
+    slope1_ = tight ? 1.32 : 1.02;
+    slope2_ = tight ? 2.05 : 1.60;
+    sub_slope_ = tight ? 3.8 : 3.2;
 
-    inv_sr_ms_ = 1000.0 / std::max(1.0, sample_rate_);
-    const double x_base = inv_sr_ms_ / std::max(12.0, base_rel_ms_ * (tight ? 0.55 : 1.0));
-    base_rel_c_ = x_base / (1.0 + 0.5 * x_base);
-    const double neg_range = -rng_db;
-    const double floor_below_db =
-        tight ? (neg_range / 12.0 + 0.25)
-              : ((neg_range <= 15.0 ? neg_range / 6.0 : 2.5 + (neg_range - 15.0) / 20.0) + 0.25);
-    floor_env_ = close_th_ * db_to_linear(-floor_below_db);
+    // Deep silence floor transition: tracks -80 dBFS RMS for low thresholds and
+    // scales cleanly for higher thresholds so idle noise always fades to full Range.
+    floor_start_db_ = std::max(std::min(knee_db_ - 16.0, -79.5), knee_db_ - 28.0);
 
-    dhp_coeffs_ = BiquadCoeffs::make_hp2(sample_rate_, std::min(140.0, sample_rate_ * 0.40));
-    dlp_coeffs_ = BiquadCoeffs::make_lp2(sample_rate_, std::min(4500.0, sample_rate_ * 0.42));
+    // Instant zero-latency pick-attack boost only for genuine transients (+10 dB above knee),
+    // so high-crest noise spikes near threshold can never false-trigger the gate.
+    trans_lin_ = db_to_linear(knee_top_db_ + 10.0);
+
+    // 20 Hz 1-pole DC blocker (preserves full 40 Hz..20 kHz bandwidth, zero low-string loss).
+    dc_pole_ = std::exp(-kTwoPi * 20.0 / sample_rate_);
+
+    // Symmetric True-RMS squared-energy integrator (0 dB crest-factor bias on noise/hum).
+    // Note: in squared-energy space, amplitude decay tau = 2 * tau_sq.
+    // Natural: tau_sq = 13.5 ms -> 27 ms RMS decay (~320 dB/s, matches Neural DSP).
+    // Tight:   tau_sq =  7.0 ms -> 14 ms RMS decay + +10 dB over-knee ceiling so loud chugs
+    //          never overcharge the RMS detector and fast palm-mute gaps clamp crisply.
+    const double tau_sq = tight ? 0.0070 : 0.0135;
+    rms_c_ = std::exp(-1.0 / std::max(1.0, tau_sq * sample_rate_));
+    const double ceil_lin = db_to_linear(knee_top_db_ + 10.0);
+    tight_env_ceil_sq_ = ceil_lin * ceil_lin;
+
+    // Smooth dB-domain gain reduction ballistics (0.12 ms click-free attack, silky release).
+    const double base_rel = std::max(10.0, rel_ms);
+    const double tau_gr_atk = 0.00012;  // 0.12 ms (<0.5 ms full pick attack open)
+    const double tau_gr_rel = std::max(0.004, (base_rel * (tight ? 0.00035 : 0.00050)));
+    gr_atk_c_ = 1.0 - std::exp(-1.0 / std::max(1.0, tau_gr_atk * sample_rate_));
+    gr_rel_c_ = 1.0 - std::exp(-1.0 / std::max(1.0, tau_gr_rel * sample_rate_));
 
     sleep_hold_ = static_cast<uint32_t>(std::max(1.0, std::floor(0.5 * sample_rate_)));
   }
 
-  double process_channel(ChannelState& st, double in) const noexcept {
-    const double in_d = in + kAntiDenorm;
-    const double d0 = st.dhp1.process(in_d, dhp_coeffs_);
-    const double d = st.dhp2.process(d0, dhp_coeffs_);
-    const double y = st.dlp.process(d, dlp_coeffs_);
+  double linear_from_gr_db(double gr_db) const noexcept {
+    if (gr_db >= -1.0e-4) {
+      return 1.0;
+    }
+    if (gr_db <= range_db_cur_ + 0.05) {
+      return range_g_;
+    }
+    return std::exp(gr_db * kDbToLn);
+  }
 
-    const double a = std::abs(y);
-    const double ad = std::abs(d);
+  double post_gain_from_gr_db(double gr_db) const noexcept {
+    // Stay 100% transparent (1.0) during playing & audible note decay to avoid double-gating (g^2).
+    // Only ramp in post-amp hiss clamping once the pre-gate is already deep in silence.
+    if (gr_db >= kPostEngageDb) {
+      return 1.0;
+    }
+    const double post_db = std::max(range_db_cur_, gr_db - kPostEngageDb);
+    if (post_db <= range_db_cur_ + 0.05) {
+      return range_g_;
+    }
+    return std::exp(post_db * kDbToLn);
+  }
 
-    st.env_fast = a + ((a > st.env_fast) ? fast_atk_c_ : fast_rel_c_) * (st.env_fast - a);
-    st.env_slow = a + ((a > st.env_slow) ? slow_atk_c_ : slow_rel_c_) * (st.env_slow - a);
+  double process_channel_gr_db(ChannelState& st, double in) const noexcept {
+    // 20 Hz DC / sub-rumble blocker
+    const double y = in - st.dc_x1 + dc_pole_ * st.dc_y1;
+    st.dc_x1 = in;
+    st.dc_y1 = y + kAntiDenorm;
 
-    if (st.env_fast >= open_th_ || ad >= trans_th_) {
-      st.open_state = true;
-      st.hold = hold_samples_;
-      if (ad >= trans_th_ && st.env_fast < open_th_) {
-        st.env_fast = open_th_;
+    // Symmetric True-RMS squared energy detector (immune to high-crest noise spikes)
+    const double x2 = y * y;
+    st.env_sq = x2 + rms_c_ * (st.env_sq - x2) + kAntiDenorm;
+
+    // Zero-latency pick transient fast-open (ignores noise spikes near threshold)
+    const double abs_y = std::abs(y);
+    if (abs_y > trans_lin_) {
+      const double boost_sq = 0.5 * x2;
+      if (boost_sq > st.env_sq) {
+        st.env_sq = boost_sq;
       }
-    } else if (st.open_state) {
-      if (st.env_fast >= close_th_) {
-        st.hold = hold_samples_;
-      } else if (st.hold > 0) {
-        --st.hold;
-      } else {
-        st.open_state = false;
+    }
+    if (tight_mode_ && st.env_sq > tight_env_ceil_sq_) {
+      st.env_sq = tight_env_ceil_sq_;
+    }
+
+    const double rms_db = 0.5 * std::log(std::max(st.env_sq, 1.0e-20)) * kLog10To20;
+
+    // Continuous C1 soft-knee downward expander (zero binary open/close chattering)
+    double targ_gr_db = 0.0;
+    const double below = knee_top_db_ - rms_db;
+    if (below > 0.0) {
+      const double eff = (below < knee_width_db_)
+                             ? (below * below) / (2.0 * knee_width_db_)
+                             : (below - 0.5 * knee_width_db_);
+      double att_db = (eff <= 14.0) ? (eff * slope1_) : (14.0 * slope1_ + (eff - 14.0) * slope2_);
+      if (rms_db < floor_start_db_) {
+        att_db += (floor_start_db_ - rms_db) * sub_slope_;
       }
+      targ_gr_db = -std::min(-range_db_cur_, att_db);
     }
 
-    double targ = 1.0;
-    double rel_c = gain_atk_c_;
-    if (st.open_state) {
-      targ = 1.0;
-      rel_c = gain_atk_c_;
-    } else if (st.env_fast <= floor_env_) {
-      targ = range_g_;
-      rel_c = base_rel_c_;
+    // Smooth dB-domain gain ballistics
+    if (targ_gr_db > st.gr_db) {
+      st.gr_db += gr_atk_c_ * (targ_gr_db - st.gr_db);
     } else {
-      const double env_db = std::log(std::max(st.env_fast, 1.0e-9)) * kLog10To20;
-      const double below_db = std::max(0.0, close_th_db_ - env_db);
-      const double att_db =
-          tight_mode_
-              ? std::min(-range_db_cur_, below_db * 12.0)
-              : std::min(-range_db_cur_,
-                         below_db <= 2.5 ? (below_db * 6.0) : (15.0 + (below_db - 2.5) * 20.0));
-      targ = std::max(range_g_, db_to_linear(-att_db));
-      const double near_th = std::clamp(1.0 - below_db / 6.0, 0.0, 1.0);
-      const double sustain_boost =
-          tight_mode_
-              ? 0.50
-              : (1.0 + 1.2 * near_th * std::min(1.0, st.env_slow / std::max(open_th_, 1.0e-6)));
-      const double rel_ms = std::clamp(base_rel_ms_ * sustain_boost, 10.0, 140.0);
-      const double x_r = inv_sr_ms_ / rel_ms;
-      rel_c = x_r / (1.0 + 0.5 * x_r);
+      st.gr_db += gr_rel_c_ * (targ_gr_db - st.gr_db);
     }
-
-    if (targ > st.gain) {
-      st.gain += gain_atk_c_ * (targ - st.gain);
-    } else if (st.gain <= range_snap_ && targ <= range_g_) {
-      st.gain = range_g_;
-    } else {
-      st.gain += rel_c * (targ - st.gain);
+    if (st.gr_db > 0.0) {
+      st.gr_db = 0.0;
+    } else if (st.gr_db < range_db_cur_) {
+      st.gr_db = range_db_cur_;
     }
-    return st.gain;
+    return st.gr_db;
   }
 
   double sample_rate_ = 48000.0;
   bool enabled_ = true;
-  double threshold_db_ = -58.5;
-  double release_ms_ = 45.0;
+  double threshold_db_ = -79.0;
+  double release_ms_ = 35.0;
   double range_db_ = -85.0;
   bool tight_ = false;
   bool last_tight_ = false;
@@ -314,26 +331,21 @@ class Gate {
 
   bool tight_mode_ = false;
   double range_db_cur_ = -85.0;
-  double open_th_ = 0.001;
-  double trans_th_ = 0.005;
-  double close_th_ = 0.0006;
-  double close_th_db_ = -63.0;
   double range_g_ = 0.000056;
-  double range_snap_ = 0.000056;
-  double base_rel_ms_ = 45.0;
-  uint32_t hold_samples_ = 960;
+  double knee_db_ = -63.4;
+  double knee_width_db_ = 5.0;
+  double knee_top_db_ = -60.9;
+  double slope1_ = 1.02;
+  double slope2_ = 1.60;
+  double sub_slope_ = 3.2;
+  double floor_start_db_ = -79.5;
+  double trans_lin_ = 0.0028;
 
-  double fast_atk_c_ = 0.0;
-  double fast_rel_c_ = 0.0;
-  double slow_atk_c_ = 0.0;
-  double slow_rel_c_ = 0.0;
-  double gain_atk_c_ = 0.0;
-  double inv_sr_ms_ = 1.0 / 48.0;
-  double base_rel_c_ = 0.0;
-  double floor_env_ = 0.0;
-
-  BiquadCoeffs dhp_coeffs_;
-  BiquadCoeffs dlp_coeffs_;
+  double dc_pole_ = 0.997;
+  double rms_c_ = 0.0;
+  double tight_env_ceil_sq_ = 1.0e-4;
+  double gr_atk_c_ = 0.0;
+  double gr_rel_c_ = 0.0;
 
   static constexpr uint32_t kMaxPostChunk = 256;
   ChannelState ch_[2];

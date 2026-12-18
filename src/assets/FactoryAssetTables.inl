@@ -5,7 +5,7 @@ inline constexpr const char* kSharedWaveNetBaseConfigJson =
 
 inline constexpr FactoryAmpDesc kFactoryAmps[] = {
     {"dist_01", "[DIST] Solo 100 Lead", "Solo 100 Lead", AssetCategory::kDist, 0u, 1.9200, 7.0997},
-    {"dist_02", "[DIST] 5153 High Gain", "5153 High Gain", AssetCategory::kDist, 1u, 0.0000, 7.4791},
+    {"dist_02", "[DIST] 5153 High Gain", "5153 High Gain", AssetCategory::kDist, 1u, -14.0000, 7.4791},
     {"dist_03", "[DIST] Herb 180 Ch3", "Herb 180 Ch3", AssetCategory::kDist, 2u, 0.0000, 7.5850},
     {"dist_04", "[DIST] Herb 180 Ch4", "Herb 180 Ch4", AssetCategory::kDist, 3u, 0.0000, 7.1740},
     {"dist_07", "[DIST] Deliv 120 Ch4", "Deliv 120 Ch4", AssetCategory::kDist, 4u, 0.0000, 8.3360},
@@ -17,7 +17,7 @@ inline constexpr FactoryAmpDesc kFactoryAmps[] = {
     {"crunch_11", "[CRUNCH] Boutique ODS", "Boutique ODS", AssetCategory::kCrunch, 10u, -1.9200, 8.0901},
     {"crunch_14", "[CRUNCH] Sunset Drive Ch2", "Sunset Drive Ch2", AssetCategory::kCrunch, 11u, 0.0000, 9.4285},
     {"lead_01", "[LEAD] Solo 100 Liquid", "Solo 100 Liquid", AssetCategory::kLead, 0u, 5.2800, 6.9900},
-    {"lead_02", "[LEAD] 5153 Singing", "5153 Singing", AssetCategory::kLead, 1u, 2.8800, 8.0800},
+    {"lead_02", "[LEAD] 5153 Singing", "5153 Singing", AssetCategory::kLead, 1u, -13.5000, 8.0800},
     {"lead_03", "[LEAD] Herb 180 Smooth", "Herb 180 Smooth", AssetCategory::kLead, 2u, 3.8400, 7.2500},
     {"lead_05", "[LEAD] Tri-Lead Mk2 Ch6 Liquid", "Tri-Lead Mk2 Ch6 Liquid", AssetCategory::kLead, 12u, 2.8800, 8.3061},
     {"clean_01", "[CLEAN] Stereo Jazz 120", "Stereo Jazz 120", AssetCategory::kClean, 13u, 0.0000, 13.0472},

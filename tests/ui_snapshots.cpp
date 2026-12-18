@@ -2608,6 +2608,7 @@ static bool export_website_pedals(const fs::path& out_dir) {
   };
   const FxSpec kFxSpecs[] = {
       {"auto-wah", rt_amp::dsp::ModuleType::kAutoWah, true},
+      {"bass-driver", rt_amp::dsp::ModuleType::kBassDriver, true},
       {"chorus", rt_amp::dsp::ModuleType::kChorus, false},
       {"comp", rt_amp::dsp::ModuleType::kComp, true},
       {"flanger", rt_amp::dsp::ModuleType::kFlanger, false},
@@ -2615,6 +2616,7 @@ static bool export_website_pedals(const fs::path& out_dir) {
       {"graphic-eq", rt_amp::dsp::ModuleType::kEq, false},
       {"guitar-synth", rt_amp::dsp::ModuleType::kSynth, true},
       {"lofi-tape", rt_amp::dsp::ModuleType::kTape, false},
+      {"multiband-drive", rt_amp::dsp::ModuleType::kMultibandDrive, true},
       {"nam-pedal", rt_amp::dsp::ModuleType::kNamPedal, true},
       {"octaver", rt_amp::dsp::ModuleType::kOctaver, true},
       {"phaser", rt_amp::dsp::ModuleType::kPhaser, true},
@@ -2640,13 +2642,23 @@ static bool export_website_pedals(const fs::path& out_dir) {
     } else if (fx.type == rt_amp::dsp::ModuleType::kEq) {
       sl.params[rt_amp::dsp::slot_param::kEqChugAmount] = 58.0;
       sl.params[rt_amp::dsp::slot_param::kEqLevelDb] = 0.5;
+    } else if (fx.type == rt_amp::dsp::ModuleType::kMultibandDrive) {
+      sl.seg = 2;  // 3B mode
+      sl.params[rt_amp::dsp::slot_param::kMbDriveXover1Hz] = 145.0;
+      sl.params[rt_amp::dsp::slot_param::kMbDriveXover2Hz] = 904.0;
+      sl.params[rt_amp::dsp::slot_param::kMbDriveB1Drive] = 24.0;
+      sl.params[rt_amp::dsp::slot_param::kMbDriveB2Drive] = 64.0;
+      sl.params[rt_amp::dsp::slot_param::kMbDriveB2Mode] = 2.0;  // Tanh
+      sl.params[rt_amp::dsp::slot_param::kMbDriveB2Bias] = -0.06;
+      sl.params[rt_amp::dsp::slot_param::kMbDriveB2OutDb] = 1.5;
+      sl.params[rt_amp::dsp::slot_param::kMbDriveB3Drive] = 42.0;
     }
 
     if (!render_slot(uid, rt_amp::ui::kPedalRadius, fx.id)) return false;
   }
 
   fs::remove_all(temp_presets, ec);
-  std::printf("Successfully exported all 21 website pedal renders to %s\n", out_dir.string().c_str());
+  std::printf("Successfully exported all 23 website pedal renders to %s\n", out_dir.string().c_str());
   return true;
 }
 

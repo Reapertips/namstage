@@ -86,16 +86,11 @@ class Transpose {
     reinit_delay_state(false);
   }
 
-  uint32_t latency_samples() const noexcept {
-    if (semitones_ == 0 && wet_smoother_.settled(0.0)) {
-      return 0u;
-    }
-    if (semitones_ < 0) {
-      return static_cast<uint32_t>(std::max(0L, std::lround(0.005 * sample_rate_)));
-    }
-    return static_cast<uint32_t>(
-        std::max(0L, std::lround(min_trigger_up() + 0.006 * sample_rate_)));
-  }
+  // Report 0 DAW PDC samples (matching live guitar suites like Neural DSP):
+  // down-shift resets to kMinSafeDelay (6 samples = 0.12 ms) on every pick transient,
+  // so reporting a fixed PDC offset forces DAWs like REAPER to pad monitoring tracks
+  // by a full audio buffer block (+5..21 ms) that does not occur in Standalone.
+  uint32_t latency_samples() const noexcept { return 0u; }
 
   void process(float* ch_l, float* ch_r, uint32_t nframes) noexcept {
     if (!ch_l || !ch_r || nframes == 0u) {

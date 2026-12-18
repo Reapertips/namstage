@@ -894,9 +894,16 @@ def main() -> int:
         "",
         "inline constexpr FactoryAmpDesc kFactoryAmps[] = {",
     ]
+    # Per-amp input trim calibration for models lacking input_level_dbu metadata
+    # (5153.nam from TONE3000 built-in MIT captures was trained ~14 dB hotter than VoLum/standard +12 dBu).
+    calibrated_input_offset_db = {
+        "dist_02": -14.0,
+        "lead_02": -16.38,
+    }
     for idx, entry in enumerate(amps):
         p = entry["params"]
-        in_db = max(-12.0, min(6.0, (float(p.get("inputLevel", 0.5)) - 0.5) * 48.0))
+        base_in_db = max(-12.0, min(6.0, (float(p.get("inputLevel", 0.5)) - 0.5) * 48.0))
+        in_db = max(-20.0, min(6.0, base_in_db + calibrated_input_offset_db.get(entry["id"], 0.0)))
         out_db = max(-18.0, min(22.0, calibrated_output_trim_db[entry["id"]]))
         short_name = SAFE_AMP_NAMES.get(entry["id"], strip_amp_prefix(entry["preset_name"]))
         # Keep clean category-tagged labels
