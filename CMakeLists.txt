@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.24)
 set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
 
-project(RT_Amp VERSION 1.0.5 LANGUAGES C CXX)
+project(RT_Amp VERSION 1.0.6 LANGUAGES C CXX)
 
 if(APPLE)
   enable_language(OBJC OBJCXX)
@@ -286,6 +286,8 @@ add_library(rt_amp_impl STATIC
   src/dsp/AutoWah.h
   src/dsp/Flanger.h
   src/dsp/AutoSwell.h
+  src/dsp/BassDriver.h
+  src/dsp/MultibandDrive.h
   src/dsp/ModularTypes.h
   src/dsp/ModularChain.h
   src/dsp/NamPedal.h

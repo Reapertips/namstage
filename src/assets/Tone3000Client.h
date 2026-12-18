@@ -52,6 +52,9 @@ enum class Tone3000GearFilter : uint8_t {
   kAmpCab = 2,
   kPedal = 3,
   kIr = 4,
+  kOutboard = 5,
+  kSpaces = 6,
+  kExperimental = 7,
 };
 
 struct Tone3000Endpoints {

@@ -1832,6 +1832,49 @@ bool test_v2_dsp_modules_and_preset_manager() {
     shimmer.process(in.data(), in.data(), s_l.data(), s_r.data(), 4096);
     CHECK(rms_db(s_l) > -50.0);
 
+    // Regression: hot peak-normalized 2s dense plate IR must auto-normalize by L2 energy
+    // so it never clips even at 50% mix with a hot guitar-level signal.
+    {
+      rt_amp::dsp::SpaceVerb hot_v;
+      hot_v.prepare(kSampleRate);
+      hot_v.set_enabled(true);
+      hot_v.set_mode(7);
+      hot_v.set_mix_pct(50.0);
+      hot_v.set_predelay_ms(0.0);
+      hot_v.set_damp_pct(0.0);
+      hot_v.set_low_cut_hz(20.0);
+      hot_v.set_hi_cut_hz(20000.0);
+      hot_v.snap_targets();
+
+      const size_t ir_len = 96000;
+      std::vector<float> hot_ir(ir_len * 2, 0.0f);
+      uint32_t rng = 0x13579BDFu;
+      for (size_t i = 0; i < ir_len; ++i) {
+        const float env = std::exp(-3.0f * static_cast<float>(i) / static_cast<float>(ir_len));
+        rng = rng * 1664525u + 1013904223u;
+        const float n1 = (static_cast<float>(rng >> 8) / 8388608.0f) - 1.0f;
+        rng = rng * 1664525u + 1013904223u;
+        const float n2 = (static_cast<float>(rng >> 8) / 8388608.0f) - 1.0f;
+        hot_ir[i * 2] = n1 * env;
+        hot_ir[i * 2 + 1] = n2 * env;
+      }
+      CHECK(hot_v.load_custom_ir_samples(hot_ir.data(), ir_len, 2, kSampleRate));
+      hot_v.commit_pending_immediately();
+
+      std::vector<float> sig(8192, 0.0f), ol(8192), orr(8192);
+      for (size_t i = 0; i < sig.size(); ++i) {
+        sig[i] = 0.45f * std::sin(2.0f * static_cast<float>(rt_amp::dsp::kPi) * 220.0f *
+                                  static_cast<float>(i) / static_cast<float>(kSampleRate));
+      }
+      hot_v.process(sig.data(), sig.data(), ol.data(), orr.data(), 8192);
+      float peak = 0.0f;
+      for (size_t i = 0; i < ol.size(); ++i) {
+        peak = std::max(peak, std::max(std::abs(ol[i]), std::abs(orr[i])));
+      }
+      CHECK(peak < 0.98f);
+      CHECK(rms_db(ol, 2048, 8192) > -20.0);
+    }
+
     // Regression 1: immediate reverb onset after Pre-Delay (no dead-air ducking gap)
     for (int test_mode : {0, 3}) {
       rt_amp::dsp::SpaceVerb v;
@@ -9896,12 +9939,516 @@ bool test_cab_nam_support() {
   return true;
 }
 
+bool test_bass_driver_and_multiband_drive() {
+  // Synthetic bass signal + log chirp (40 Hz..4000 Hz) for quantitative parity & spectrum tests
+  auto make_bass_chirp = [](size_t n, double sr) {
+    std::vector<float> sig(n, 0.0f);
+    for (size_t i = 0; i < n; ++i) {
+      const double t = static_cast<double>(i) / sr;
+      const double env = std::min(1.0, t * 40.0) * (0.65 + 0.35 * std::sin(2.0 * rt_amp::dsp::kPi * 2.5 * t));
+      const double f_chirp = 45.0 * std::pow(80.0, t / (static_cast<double>(n) / sr));
+      const double bass = 0.28 * std::sin(2.0 * rt_amp::dsp::kPi * 55.0 * t)
+                        + 0.16 * std::sin(2.0 * rt_amp::dsp::kPi * 110.0 * t)
+                        + 0.09 * std::sin(2.0 * rt_amp::dsp::kPi * 220.0 * t)
+                        + 0.05 * std::sin(2.0 * rt_amp::dsp::kPi * 880.0 * t)
+                        + 0.04 * std::sin(2.0 * rt_amp::dsp::kPi * f_chirp * t);
+      sig[i] = static_cast<float>(env * bass);
+    }
+    return sig;
+  };
+
+  auto compute_parity_metrics = [](const std::vector<float>& a, const std::vector<float>& b,
+                                   size_t start_idx,
+                                   double& rms_diff_db, double& peak_diff_db,
+                                   double& max_err, double& corr) {
+    double sum_a2 = 0.0, sum_b2 = 0.0, sum_ab = 0.0;
+    double pk_a = 0.0, pk_b = 0.0;
+    max_err = 0.0;
+    for (size_t i = start_idx; i < a.size(); ++i) {
+      const double va = static_cast<double>(a[i]);
+      const double vb = static_cast<double>(b[i]);
+      sum_a2 += va * va;
+      sum_b2 += vb * vb;
+      sum_ab += va * vb;
+      pk_a = std::max(pk_a, std::abs(va));
+      pk_b = std::max(pk_b, std::abs(vb));
+      max_err = std::max(max_err, std::abs(va - vb));
+    }
+    const double n = static_cast<double>(a.size() - start_idx);
+    const double rms_a = std::sqrt(sum_a2 / std::max(1.0, n));
+    const double rms_b = std::sqrt(sum_b2 / std::max(1.0, n));
+    rms_diff_db = 20.0 * std::log10((rms_a + 1.0e-15) / (rms_b + 1.0e-15));
+    peak_diff_db = 20.0 * std::log10((pk_a + 1.0e-15) / (pk_b + 1.0e-15));
+    corr = sum_ab / (std::sqrt(sum_a2 * sum_b2) + 1.0e-20);
+  };
+
+  // =========================================================================
+  // 1. BassDriver (RT_Bass_Driver.jsfx port)
+  // =========================================================================
+  {
+    // 1a. Silence, NaN/Inf, denormal safety & bypass transparency
+    rt_amp::dsp::BassDriver bd;
+    bd.prepare(kSampleRate);
+    bd.set_enabled(true);
+    bd.snap_targets();
+
+    std::vector<float> zeros(2048, 0.0f), ol(2048, 0.0f), orr(2048, 0.0f);
+    bd.process(zeros.data(), zeros.data(), ol.data(), orr.data(), 2048);
+    CHECK(all_finite(ol) && all_finite(orr));
+    CHECK(rms_db(ol) <= -140.0);
+
+    std::vector<float> dirty(512, 0.0f);
+    dirty[10] = std::numeric_limits<float>::quiet_NaN();
+    dirty[20] = std::numeric_limits<float>::infinity();
+    dirty[30] = -std::numeric_limits<float>::infinity();
+    dirty[40] = 1.0e-38f;
+    bd.process(dirty.data(), dirty.data(), ol.data(), orr.data(), 512);
+    CHECK(all_finite(ol) && all_finite(orr));
+
+    // Bypass transparency
+    const std::vector<float> sig_l = make_bass_chirp(4096, kSampleRate);
+    std::vector<float> sig_r(4096, 0.0f);
+    for (size_t i = 0; i < 4096; ++i) sig_r[i] = sig_l[i] * 0.5f;
+    bd.set_enabled(false);
+    bd.snap_targets();
+    std::vector<float> byp_l(4096), byp_r(4096);
+    bd.process(sig_l.data(), sig_r.data(), byp_l.data(), byp_r.data(), 4096);
+    CHECK(null_rms_db(byp_l, sig_l, 0) <= -140.0);
+    CHECK(null_rms_db(byp_r, sig_r, 0) <= -140.0);
+
+    // Mono-summed input -> identical L/R output when enabled
+    bd.set_enabled(true);
+    bd.snap_targets();
+    bd.reset();
+    std::vector<float> out_l(4096), out_r(4096);
+    bd.process(sig_l.data(), sig_r.data(), out_l.data(), out_r.data(), 4096);
+    CHECK(all_finite(out_l) && all_finite(out_r));
+    CHECK(null_rms_db(out_l, out_r, 0) <= -140.0);
+
+    // 1b. Sample-rate independence (44.1k, 48k, 96k)
+    double sr_rms[3]{};
+    const double rates[3] = {44100.0, 48000.0, 96000.0};
+    for (int r = 0; r < 3; ++r) {
+      rt_amp::dsp::BassDriver bdr;
+      bdr.prepare(rates[r]);
+      bdr.set_enabled(true);
+      bdr.snap_targets();
+      const size_t n = static_cast<size_t>(std::llround(0.25 * rates[r]));
+      const std::vector<float> s = make_bass_chirp(n, rates[r]);
+      std::vector<float> yl(n), yr(n);
+      bdr.process(s.data(), s.data(), yl.data(), yr.data(), static_cast<uint32_t>(n));
+      CHECK(all_finite(yl) && all_finite(yr));
+      sr_rms[r] = rms_db(yl, n / 8, n);
+      CHECK(sr_rms[r] > -30.0 && sr_rms[r] < 6.0);
+    }
+    CHECK(std::abs(sr_rms[0] - sr_rms[1]) < 0.8);
+    CHECK(std::abs(sr_rms[1] - sr_rms[2]) < 0.8);
+
+    // 1c. Parameter sweep stability
+    bd.prepare(kSampleRate);
+    bd.set_enabled(true);
+    for (int step = 0; step < 32; ++step) {
+      const double u = static_cast<double>(step) / 31.0;
+      bd.set_input_db(-12.0 + 24.0 * u);
+      bd.set_drive_pct(100.0 * u);
+      bd.set_bass_pct(100.0 * (1.0 - u));
+      bd.set_treble_pct(100.0 * u);
+      bd.set_presence_pct(100.0 * (1.0 - u));
+      bd.set_blend_pct(100.0 * u);
+      bd.set_level_pct(20.0 + 80.0 * u);
+      bd.set_output_db(-6.0 + 12.0 * u);
+      std::vector<float> yl(128), yr(128);
+      bd.process(sig_l.data() + (step * 128) % 2048, sig_l.data() + (step * 128) % 2048,
+                 yl.data(), yr.data(), 128);
+      CHECK(all_finite(yl) && all_finite(yr));
+    }
+
+    // 1d. Quantitative parity against direct RT_Bass_Driver.jsfx reference equations
+    constexpr size_t kN = 16384;
+    const std::vector<float> test_sig = make_bass_chirp(kN, kSampleRate);
+    rt_amp::dsp::BassDriver dut;
+    dut.prepare(kSampleRate);
+    dut.set_enabled(true);
+    dut.set_input_db(0.0);
+    dut.set_drive_pct(37.4);
+    dut.set_bass_pct(63.3);
+    dut.set_treble_pct(64.1);
+    dut.set_presence_pct(36.4);
+    dut.set_blend_pct(57.2);
+    dut.set_level_pct(81.4);
+    dut.set_output_db(0.0);
+    dut.snap_targets();
+    dut.reset();
+    std::vector<float> dut_l(kN), dut_r(kN);
+    dut.process(test_sig.data(), test_sig.data(), dut_l.data(), dut_r.data(), static_cast<uint32_t>(kN));
+
+    // Independent JSFX-formula reference
+    std::vector<float> ref_l(kN, 0.0f);
+    {
+      struct RefBq {
+        double b0 = 1, b1 = 0, b2 = 0, a1 = 0, a2 = 0, z1 = 0, z2 = 0;
+        double run(double x) {
+          const double y = b0 * x + z1;
+          z1 = b1 * x - a1 * y + z2;
+          z2 = b2 * x - a2 * y;
+          return y;
+        }
+      };
+      const double sr = kSampleRate;
+      const double pi = 3.14159265358979323846;
+      auto mk_peak = [&](double f, double q, double db) {
+        f = std::min(std::max(f, 15.0), sr * 0.46);
+        const double A = std::pow(10.0, db / 40.0), w0 = 2 * pi * f / sr;
+        const double cw = std::cos(w0), sw = std::sin(w0), al = sw / (2 * q), a0 = 1 + al / A;
+        return RefBq{(1 + al * A) / a0, (-2 * cw) / a0, (1 - al * A) / a0, (-2 * cw) / a0, (1 - al / A) / a0};
+      };
+      auto mk_ls = [&](double f, double q, double db) {
+        f = std::min(std::max(f, 15.0), sr * 0.46);
+        const double A = std::pow(10.0, db / 40.0), w0 = 2 * pi * f / sr;
+        const double cw = std::cos(w0), sw = std::sin(w0), al = sw / (2 * q), sqA = 2 * std::sqrt(A) * al;
+        const double a0 = (A + 1) + (A - 1) * cw + sqA;
+        return RefBq{(A * ((A + 1) - (A - 1) * cw + sqA)) / a0, (2 * A * ((A - 1) - (A + 1) * cw)) / a0,
+                     (A * ((A + 1) - (A - 1) * cw - sqA)) / a0, (-2 * ((A - 1) + (A + 1) * cw)) / a0,
+                     ((A + 1) + (A - 1) * cw - sqA) / a0};
+      };
+      auto mk_hs = [&](double f, double q, double db) {
+        f = std::min(std::max(f, 15.0), sr * 0.46);
+        const double A = std::pow(10.0, db / 40.0), w0 = 2 * pi * f / sr;
+        const double cw = std::cos(w0), sw = std::sin(w0), al = sw / (2 * q), sqA = 2 * std::sqrt(A) * al;
+        const double a0 = (A + 1) - (A - 1) * cw + sqA;
+        return RefBq{(A * ((A + 1) + (A - 1) * cw + sqA)) / a0, (-2 * A * ((A - 1) + (A + 1) * cw)) / a0,
+                     (A * ((A + 1) + (A - 1) * cw - sqA)) / a0, (2 * ((A - 1) - (A + 1) * cw)) / a0,
+                     ((A + 1) - (A - 1) * cw - sqA) / a0};
+      };
+      auto mk_lp = [&](double f, double q) {
+        f = std::min(std::max(f, 15.0), sr * 0.46);
+        const double w0 = 2 * pi * f / sr, cw = std::cos(w0), sw = std::sin(w0), al = sw / (2 * q), a0 = 1 + al;
+        return RefBq{((1 - cw) * 0.5) / a0, (1 - cw) / a0, ((1 - cw) * 0.5) / a0, (-2 * cw) / a0, (1 - al) / a0};
+      };
+      auto mk_hp = [&](double f, double q) {
+        f = std::min(std::max(f, 15.0), sr * 0.46);
+        const double w0 = 2 * pi * f / sr, cw = std::cos(w0), sw = std::sin(w0), al = sw / (2 * q), a0 = 1 + al;
+        return RefBq{((1 + cw) * 0.5) / a0, -(1 + cw) / a0, ((1 + cw) * 0.5) / a0, (-2 * cw) / a0, (1 - al) / a0};
+      };
+      auto mk_hp1 = [&](double f) {
+        f = std::min(std::max(f, 10.0), sr * 0.46);
+        const double t = std::tan(pi * f / sr), a0 = 1.0 + t;
+        return RefBq{1.0 / a0, -1.0 / a0, 0.0, (t - 1.0) / a0, 0.0};
+      };
+      auto mk_ap1 = [&](double f) {
+        f = std::min(std::max(f, 15.0), sr * 0.48);
+        const double t = std::tan(pi * f / sr), k = (t - 1.0) / (t + 1.0);
+        return RefBq{k, 1.0, 0.0, k, 0.0};
+      };
+
+      RefBq bq[17] = {
+          mk_hp1(138.6334),
+          mk_ls(1230.4185, 1.3130, -6.7439),
+          mk_hp(13.9788, 0.2593),
+          mk_lp(2183.7535, 0.7671),
+          mk_lp(4191.4867, 1.1898),
+          mk_peak(724.8494, 1.0957, -40.0859),
+          mk_peak(906.3340, 1.1062, 9.8518),
+          mk_peak(48.6310, 0.8076, 2.1831),
+          mk_peak(310.6389, 1.0700, -1.7085),
+          mk_ap1(21107.9188),
+          mk_hs(1350.0, 0.70, (36.4 * 0.01 - 0.36421) * 26.0),
+          mk_hp1(31.82),
+          mk_ls(702.28, 0.534, -1.586),
+          mk_peak(10927.0, 0.961, 0.966),
+          mk_ap1(20701.4),
+          mk_ls(101.201, 0.683, (63.3 * 0.01 - 0.5) * 18.278),
+          mk_hs(486.499, 0.419, (64.1 * 0.01 - 0.5) * 12.573),
+      };
+      const double dn = 0.374;
+      const double g_pre = std::pow(10.0, (12.8155 + (38.31 * dn - 18.80 * dn * dn + 7.52 * dn * dn * dn)) * 0.05);
+      const double g_post = std::pow(10.0, 1.8869 * 0.05);
+      const double g_dry = std::pow(10.0, 0.995 * 0.05);
+      const double mw = 0.572, meff = std::pow(mw, 0.918), bsum = 1.0 - 0.623 * mw * (1.0 - mw);
+      const double w_wet = meff * bsum, w_dry = (1.0 - meff) * bsum;
+      const double out_g = std::pow(10.0, ((81.4 * 0.01 - 0.81375) * 33.14) * 0.05);
+      double wd1 = 0, wd2 = 0, dd1 = 0, dd2 = 0;
+      for (size_t i = 0; i < kN; ++i) {
+        const double inM = static_cast<double>(test_sig[i]);
+        double xp = bq[1].run(bq[0].run(inM)) * g_pre;
+        const double ax = std::abs(xp);
+        double xnl = xp;
+        if (ax > 0.8083) {
+          const double ex = std::min((ax - 0.8083) / (1.0 - 0.8083), 12.0);
+          const double e = std::exp(2.0 * ex);
+          xnl = (xp >= 0.0 ? 1.0 : -1.0) * (0.8083 + (1.0 - 0.8083) * ((e - 1.0) / (e + 1.0)));
+        }
+        double xw = xnl;
+        for (int s = 2; s <= 10; ++s) xw = bq[s].run(xw);
+        xw *= g_post;
+        const double xwo = wd2; wd2 = wd1; wd1 = xw;
+
+        double xd = inM;
+        for (int s = 11; s <= 14; ++s) xd = bq[s].run(xd);
+        xd *= g_dry;
+        const double xdo = dd2; dd2 = dd1; dd1 = xd;
+
+        double m = w_wet * xwo + w_dry * xdo;
+        m = bq[16].run(bq[15].run(m)) * out_g;
+        ref_l[i] = static_cast<float>(m);
+      }
+    }
+
+    double rms_diff = 0.0, pk_diff = 0.0, max_err = 0.0, corr = 0.0;
+    compute_parity_metrics(dut_l, ref_l, 0, rms_diff, pk_diff, max_err, corr);
+    std::printf("    BassDriver parity @48kHz: rms_diff=%.6f dB, peak_diff=%.6f dB, max_err=%.2e, corr=%.8f\n",
+                rms_diff, pk_diff, max_err, corr);
+    CHECK(std::abs(rms_diff) < 0.05);
+    CHECK(std::abs(pk_diff) < 0.05);
+    CHECK(corr > 0.999);
+  }
+
+  // =========================================================================
+  // 2. MultibandDrive (clean-room LR4 1/2/3-band saturator + BASS AGGRO parity)
+  // =========================================================================
+  {
+    rt_amp::dsp::MultibandDrive mb;
+    mb.prepare(kSampleRate);
+    mb.set_enabled(true);
+    mb.set_num_bands(3);
+    mb.set_xover1_hz(145.0);
+    mb.set_xover2_hz(904.0);
+    mb.set_band_bias(2, -0.06);
+    mb.snap_targets();
+
+    // 2a. Silence (with non-zero bias -> DC gated to 0) + NaN/Inf safety
+    std::vector<float> zeros(4096, 0.0f), ol(4096), orr(4096);
+    mb.process(zeros.data(), zeros.data(), ol.data(), orr.data(), 4096);
+    CHECK(all_finite(ol) && all_finite(orr));
+    CHECK(rms_db(ol, 512, 4096) <= -120.0);
+
+    std::vector<float> dirty(512, 0.0f);
+    dirty[5] = std::numeric_limits<float>::quiet_NaN();
+    dirty[15] = std::numeric_limits<float>::infinity();
+    dirty[25] = 1.0e-38f;
+    mb.process(dirty.data(), dirty.data(), ol.data(), orr.data(), 512);
+    CHECK(all_finite(ol) && all_finite(orr));
+
+    // Bypass transparency
+    const std::vector<float> sig_l = make_bass_chirp(4096, kSampleRate);
+    std::vector<float> sig_r(4096, 0.0f);
+    for (size_t i = 0; i < 4096; ++i) sig_r[i] = -0.7f * sig_l[i];
+    mb.set_enabled(false);
+    mb.snap_targets();
+    std::vector<float> byp_l(4096), byp_r(4096);
+    mb.process(sig_l.data(), sig_r.data(), byp_l.data(), byp_r.data(), 4096);
+    CHECK(null_rms_db(byp_l, sig_l, 0) <= -140.0);
+    CHECK(null_rms_db(byp_r, sig_r, 0) <= -140.0);
+
+    // 2b. All 9 shaper modes + 1/2/3 band modes + sample-rate independence (44.1k, 48k, 96k)
+    for (int bands = 1; bands <= 3; ++bands) {
+      for (int mode = 0; mode < 9; ++mode) {
+        rt_amp::dsp::MultibandDrive m;
+        m.prepare(kSampleRate);
+        m.set_enabled(true);
+        m.set_num_bands(bands);
+        m.set_band_drive(0, 40.0);
+        m.set_band_mode(0, mode);
+        m.set_band_drive(1, 40.0);
+        m.set_band_mode(1, mode);
+        m.set_band_drive(2, 40.0);
+        m.set_band_mode(2, mode);
+        m.snap_targets();
+        std::vector<float> yl(2048), yr(2048);
+        m.process(sig_l.data(), sig_r.data(), yl.data(), yr.data(), 2048);
+        CHECK(all_finite(yl) && all_finite(yr));
+        CHECK(rms_db(yl, 256, 2048) > -50.0);
+      }
+    }
+
+    // 2c. Sample-rate independence with BASS AGGRO settings
+    auto configure_bass_aggro = [](rt_amp::dsp::MultibandDrive& m) {
+      m.set_enabled(true);
+      m.set_num_bands(3);
+      m.set_xover1_hz(145.0);
+      m.set_xover2_hz(904.0);
+      m.set_band_drive(0, 18.67);
+      m.set_band_mode(0, 0);  // Arctan
+      m.set_band_bias(0, 0.0);
+      m.set_band_output_db(0, -1.1);
+      m.set_band_mix_pct(0, 100.0);
+      m.set_band_drive(1, 33.26);
+      m.set_band_mode(1, 8);  // Limit Clip
+      m.set_band_bias(1, 0.0);
+      m.set_band_output_db(1, -7.3);
+      m.set_band_mix_pct(1, 100.0);
+      m.set_band_drive(2, 74.03);
+      m.set_band_mode(2, 8);  // Limit Clip
+      m.set_band_bias(2, -0.06);
+      m.set_band_output_db(2, -3.9);
+      m.set_band_mix_pct(2, 100.0);
+      m.set_safe_mode(true);
+      m.set_master_output_db(-1.1);
+      m.set_master_mix_pct(100.0);
+    };
+
+    double mb_sr_rms[3]{};
+    const double rates[3] = {44100.0, 48000.0, 96000.0};
+    for (int r = 0; r < 3; ++r) {
+      rt_amp::dsp::MultibandDrive mr;
+      mr.prepare(rates[r]);
+      configure_bass_aggro(mr);
+      mr.snap_targets();
+      const size_t n = static_cast<size_t>(std::llround(0.25 * rates[r]));
+      const std::vector<float> s = make_bass_chirp(n, rates[r]);
+      std::vector<float> yl(n), yr(n);
+      mr.process(s.data(), s.data(), yl.data(), yr.data(), static_cast<uint32_t>(n));
+      CHECK(all_finite(yl) && all_finite(yr));
+      mb_sr_rms[r] = rms_db(yl, n / 8, n);
+      CHECK(mb_sr_rms[r] > -35.0 && mb_sr_rms[r] < 6.0);
+    }
+    CHECK(std::abs(mb_sr_rms[0] - mb_sr_rms[1]) < 1.0);
+    CHECK(std::abs(mb_sr_rms[1] - mb_sr_rms[2]) < 1.0);
+
+    // 2d. Quantitative parity test for BASS AGGRO settings against independent LR4 + shaper reference
+    constexpr size_t kN = 16384;
+    const std::vector<float> test_sig = make_bass_chirp(kN, kSampleRate);
+    rt_amp::dsp::MultibandDrive dut;
+    dut.prepare(kSampleRate);
+    configure_bass_aggro(dut);
+    dut.snap_targets();
+    dut.reset();
+    std::vector<float> dut_l(kN), dut_r(kN);
+    dut.process(test_sig.data(), test_sig.data(), dut_l.data(), dut_r.data(), static_cast<uint32_t>(kN));
+
+    // Independent double-precision reference of 3-band LR4 (145 Hz / 904 Hz) + Arctan / LimitClip + Safe Mode
+    std::vector<float> ref_l(kN, 0.0f);
+    {
+      struct RefLr4 {
+        double b0 = 1, b1 = 0, b2 = 0, a1 = 0, a2 = 0;
+        double z1 = 0, z2 = 0, z3 = 0, z4 = 0;
+        double run(double x) {
+          const double y1 = b0 * x + z1;
+          z1 = b1 * x - a1 * y1 + z2;
+          z2 = b2 * x - a2 * y1;
+          const double y2 = b0 * y1 + z3;
+          z3 = b1 * y1 - a1 * y2 + z4;
+          z4 = b2 * y1 - a2 * y2;
+          return y2;
+        }
+      };
+      const double sr = kSampleRate, pi = 3.14159265358979323846, sq2 = std::sqrt(2.0);
+      auto mk_lp = [&](double f) {
+        const double w0 = 2 * pi * f / sr, cw = std::cos(w0), sw = std::sin(w0), al = sw / sq2, a0 = 1 + al;
+        return RefLr4{((1 - cw) * 0.5) / a0, (1 - cw) / a0, ((1 - cw) * 0.5) / a0, (-2 * cw) / a0, (1 - al) / a0};
+      };
+      auto mk_hp = [&](double f) {
+        const double w0 = 2 * pi * f / sr, cw = std::cos(w0), sw = std::sin(w0), al = sw / sq2, a0 = 1 + al;
+        return RefLr4{((1 + cw) * 0.5) / a0, -(1 + cw) / a0, ((1 + cw) * 0.5) / a0, (-2 * cw) / a0, (1 - al) / a0};
+      };
+      RefLr4 lp1 = mk_lp(145.0), hp1 = mk_hp(145.0), lp2 = mk_lp(904.0), hp2 = mk_hp(904.0);
+      const uint32_t win_len = static_cast<uint32_t>(std::floor(0.005 * sr));
+      const double ramp_len = std::floor(0.050 * sr);
+      const double bias_ramp = std::floor(0.001 * sr);
+      struct RefBand {
+        double dexp, dgain, bias, og, pk = 0, cur_d, tgt_d, dstep = 0, cur_b;
+        int mode;
+        uint32_t cnt = 0;
+        double run(double x, uint32_t wl, double rl, double br) {
+          const double ax = std::abs(x);
+          if (ax > pk) pk = ax;
+          if (++cnt >= wl) {
+            tgt_d = (pk * dgain > 2.0) ? (2.0 / pk + 0.1 * dexp) : dgain;
+            dstep = (tgt_d - cur_d) / rl;
+            pk = 0.0; cnt = 0;
+          }
+          if (ax * cur_d > 2.0) {
+            tgt_d = std::min(tgt_d, 2.0 / ax + 0.1 * dexp);
+            dstep = (tgt_d - cur_d) / rl;
+          }
+          if (std::abs(tgt_d - cur_d) > std::abs(dstep)) cur_d += dstep; else cur_d = tgt_d;
+          const double tb = (ax < 1.0e-5) ? 0.0 : bias;
+          const double bs = (tb - cur_b) / br;
+          if (std::abs(tb - cur_b) > std::abs(bs)) cur_b += bs; else cur_b = tb;
+          const double xs = x * cur_d + cur_b;
+          const double shaped = (mode == 0) ? (0.5 * std::atan(xs)) : std::clamp(xs, -0.1, 0.1);
+          return (shaped - cur_b) * og;
+        }
+      };
+      auto mk_b = [](double drv, int mode, double bias, double odb) {
+        const double de = drv * 0.065, dg = std::exp2(de);
+        return RefBand{de, dg, bias, std::pow(10.0, odb * 0.05), 0.0, dg, dg, 0.0, bias, mode, 0u};
+      };
+      RefBand b0 = mk_b(18.67, 0, 0.0, -1.1);
+      RefBand b1 = mk_b(33.26, 8, 0.0, -7.3);
+      RefBand b2 = mk_b(74.03, 8, -0.06, -3.9);
+      const double master_g = std::pow(10.0, -1.1 * 0.05);
+      for (size_t i = 0; i < kN; ++i) {
+        const double x = static_cast<double>(test_sig[i]);
+        const double lo = lp1.run(x);
+        const double mid = lp2.run(hp1.run(x));
+        const double hi = hp2.run(x);
+        const double y = (b0.run(lo, win_len, ramp_len, bias_ramp)
+                        + b1.run(mid, win_len, ramp_len, bias_ramp)
+                        + b2.run(hi, win_len, ramp_len, bias_ramp)) * master_g;
+        ref_l[i] = static_cast<float>(y);
+      }
+    }
+
+    double rms_diff = 0.0, pk_diff = 0.0, max_err = 0.0, corr = 0.0;
+    compute_parity_metrics(dut_l, ref_l, 0, rms_diff, pk_diff, max_err, corr);
+    std::printf("    MultibandDrive BASS AGGRO parity @48kHz: rms_diff=%.6f dB, peak_diff=%.6f dB, max_err=%.2e, corr=%.8f\n",
+                rms_diff, pk_diff, max_err, corr);
+    CHECK(std::abs(rms_diff) < 0.05);
+    CHECK(std::abs(pk_diff) < 0.05);
+    CHECK(corr > 0.999);
+  }
+
+  // =========================================================================
+  // 3. ModularChain wiring & JSON descriptor verification
+  // =========================================================================
+  {
+    CHECK(rt_amp::dsp::module_type_from_json("bass_driver") ==
+          static_cast<int>(rt_amp::dsp::ModuleType::kBassDriver));
+    CHECK(rt_amp::dsp::module_type_from_json("multiband_drive") ==
+          static_cast<int>(rt_amp::dsp::ModuleType::kMultibandDrive));
+
+    auto bd_slot = rt_amp::dsp::make_default_slot(rt_amp::dsp::ModuleType::kBassDriver, 101, 0, true);
+    auto mb_slot = rt_amp::dsp::make_default_slot(rt_amp::dsp::ModuleType::kMultibandDrive, 102, 0, true);
+    CHECK(std::abs(bd_slot.params[rt_amp::dsp::slot_param::kBassDriverDrive] - 37.4) < 1e-6);
+    CHECK(std::abs(bd_slot.params[rt_amp::dsp::slot_param::kBassDriverBlend] - 57.2) < 1e-6);
+    CHECK(mb_slot.seg == 2);
+    CHECK(mb_slot.toggles[0] == true);
+    CHECK(std::abs(mb_slot.params[rt_amp::dsp::slot_param::kMbDriveXover1Hz] - 145.0) < 1e-6);
+    CHECK(std::abs(mb_slot.params[rt_amp::dsp::slot_param::kMbDriveXover2Hz] - 904.0) < 1e-6);
+
+    rt_amp::dsp::ModularChain chain;
+    chain.prepare(kSampleRate, 256);
+    rt_amp::dsp::ModularChainSnapshot plan{};
+    plan.slots[0] = bd_slot;
+    plan.slots[1] = mb_slot;
+    plan.count = 2;
+    plan.next_uid = 103;
+    chain.publish_plan(plan);
+    chain.pull_published_plan_no_xfade();
+
+    const std::vector<float> sig = make_bass_chirp(2048, kSampleRate);
+    std::vector<float> yl = sig;
+    std::vector<float> yr = sig;
+    for (uint32_t off = 0; off < 2048; off += rt_amp::dsp::ModularChain::kChunkSize) {
+      chain.process_slots_chunk(yl.data() + off, yr.data() + off,
+                                rt_amp::dsp::ModularChain::kChunkSize, nullptr);
+    }
+    CHECK(all_finite(yl) && all_finite(yr));
+    CHECK(rms_db(yl, 256, 2048) > -35.0);
+  }
+
+  std::printf("  [PASS] BassDriver & MultibandDrive DSP, parity, sample-rate, and ModularChain wiring\n");
+  return true;
+}
+
 }  // namespace
 
 int main() {
   std::setvbuf(stdout, nullptr, _IONBF, 0);
   std::setvbuf(stderr, nullptr, _IONBF, 0);
   std::printf("Running RT Amp v2 DSP, Asset & GUI Contract Tests...\n");
+  if (!test_bass_driver_and_multiband_drive()) return 1;
   if (!test_eq_mid_side_and_tape_lofi()) return 1;
   if (!test_pitch_tracker_octaver_and_guitar_synth()) return 1;
   if (!test_stereo_widener_dsp()) return 1;

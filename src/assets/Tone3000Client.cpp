@@ -1428,6 +1428,9 @@ std::string gear_filter_api_param(Tone3000GearFilter gear) {
     case Tone3000GearFilter::kAmpCab: return "amp-cab";
     case Tone3000GearFilter::kPedal: return "pedal";
     case Tone3000GearFilter::kIr: return "cab";
+    case Tone3000GearFilter::kOutboard: return "outboard";
+    case Tone3000GearFilter::kSpaces: return "space";
+    case Tone3000GearFilter::kExperimental: return "experimental";
     case Tone3000GearFilter::kAll: break;
   }
   return {};
@@ -1645,8 +1648,13 @@ bool tone_matches_gear_filter(const Tone3000ToneItem& t, Tone3000GearFilter filt
     case Tone3000GearFilter::kAll: return true;
     case Tone3000GearFilter::kAmp: return t.gear == "amp" || t.gear == "amp-head" || t.gear == "amp_head";
     case Tone3000GearFilter::kAmpCab: return t.gear == "amp-cab" || t.gear == "amp_cab" || t.gear == "full-rig";
-    case Tone3000GearFilter::kPedal: return t.gear == "pedal" || t.gear == "outboard";
-    case Tone3000GearFilter::kIr: return t.format == "ir" || t.gear == "cab" || t.gear == "cabinet" || t.gear == "ir" || t.gear == "space" || t.gear == "spaces";
+    case Tone3000GearFilter::kPedal: return t.gear == "pedal";
+    case Tone3000GearFilter::kIr:
+      return t.gear == "cab" || t.gear == "cabinet" ||
+             (t.format == "ir" && t.gear != "space" && t.gear != "spaces" && t.gear != "experimental");
+    case Tone3000GearFilter::kOutboard: return t.gear == "outboard";
+    case Tone3000GearFilter::kSpaces: return t.gear == "space" || t.gear == "spaces";
+    case Tone3000GearFilter::kExperimental: return t.gear == "experimental";
   }
   return true;
 }
@@ -1707,6 +1715,15 @@ std::string Tone3000Client::build_catalog_url(const std::string& base_url,
       break;
     case Tone3000GearFilter::kIr:
       url << "&gears=cab";
+      break;
+    case Tone3000GearFilter::kOutboard:
+      url << "&gears=outboard";
+      break;
+    case Tone3000GearFilter::kSpaces:
+      url << "&gears=space";
+      break;
+    case Tone3000GearFilter::kExperimental:
+      url << "&gears=experimental";
       break;
     case Tone3000GearFilter::kAll:
       break;

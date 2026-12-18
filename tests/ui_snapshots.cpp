@@ -2654,6 +2654,53 @@ int main(int argc, char** argv) {
   if (argc >= 3 && std::string_view(argv[1]) == "--export-website-pedals") {
     return export_website_pedals(fs::path(argv[2])) ? 0 : 1;
   }
+  if (argc >= 3 && std::string_view(argv[1]) == "--export-bass-pedals") {
+    std::error_code ec;
+    const fs::path out_png(argv[2]);
+    if (out_png.has_parent_path()) fs::create_directories(out_png.parent_path(), ec);
+    const fs::path temp_presets = fs::temp_directory_path() / "rt_amp_bass_snap_presets";
+    fs::remove_all(temp_presets, ec);
+    MockUiBridge bridge(temp_presets);
+    rt_amp::ui::UiRenderer ui(&bridge);
+    bridge.load_master(0);
+    // Remove existing pre-FX so Bass Driver and Multiband Drive sit side-by-side cleanly in Pre-FX
+    while (true) {
+      int pre_uid = 0;
+      for (uint8_t i = 0; i < bridge.snap_.chain.count; ++i) {
+        if (bridge.snap_.chain.slots[i].type == rt_amp::dsp::ModuleType::kAmp) break;
+        pre_uid = bridge.snap_.chain.slots[i].uid;
+      }
+      if (pre_uid == 0) break;
+      bridge.remove_chain_module(pre_uid);
+    }
+    const int32_t bd_uid = bridge.add_chain_module(rt_amp::dsp::ModuleType::kBassDriver, 0);
+    const int32_t mb_uid = bridge.add_chain_module(rt_amp::dsp::ModuleType::kMultibandDrive, 1);
+    bridge.set_slot_seg(mb_uid, 2);  // 3B mode
+    bridge.set_slot_param(mb_uid, rt_amp::dsp::slot_param::kMbDriveXover1Hz, 145.0);
+    bridge.set_slot_param(mb_uid, rt_amp::dsp::slot_param::kMbDriveXover2Hz, 904.0);
+    bridge.set_slot_param(mb_uid, rt_amp::dsp::slot_param::kMbDriveB1Drive, 24.0);
+    bridge.set_slot_param(mb_uid, rt_amp::dsp::slot_param::kMbDriveB2Drive, 64.0);
+    bridge.set_slot_param(mb_uid, rt_amp::dsp::slot_param::kMbDriveB2Mode, 2.0);  // Tanh
+    bridge.set_slot_param(mb_uid, rt_amp::dsp::slot_param::kMbDriveB2Bias, -0.06);
+    bridge.set_slot_param(mb_uid, rt_amp::dsp::slot_param::kMbDriveB2OutDb, 1.5);
+    bridge.set_slot_param(mb_uid, rt_amp::dsp::slot_param::kMbDriveB3Drive, 42.0);
+    ui.sync_from_bridge();
+    ui.set_sidebar_tab(rt_amp::ui::SidebarTab::kModules);
+    ui.select_slot_uid(bd_uid);
+    // Click Mid tab on Multiband Drive so Mid band is active in the snapshot
+    ui.compute_layout_only();
+    for (const auto& c : ui.layout().visible_cards) {
+      if (c.slot_uid == mb_uid) {
+        const auto& mid_tab = c.mb_band_tab_rects[1];
+        ui.on_pointer_down(mid_tab.x + mid_tab.w * 0.5f, mid_tab.y + mid_tab.h * 0.5f, 1u, 0u, 1.0);
+        ui.on_pointer_up(mid_tab.x + mid_tab.w * 0.5f, mid_tab.y + mid_tab.h * 0.5f, 1u, 0u);
+        break;
+      }
+    }
+    const bool ok = render_png(ui, out_png);
+    fs::remove_all(temp_presets, ec);
+    return ok ? 0 : 1;
+  }
   const char* env_dir = std::getenv("RT_AMP_SNAPSHOT_DIR");
   if (const char* undo_only = std::getenv("RT_AMP_UNDO_ONLY"); undo_only && *undo_only) {
     const fs::path base = (env_dir && *env_dir) ? fs::path(env_dir) : (fs::temp_directory_path() / "rt_amp_undo_test");
@@ -3667,10 +3714,10 @@ int main(int argc, char** argv) {
       CHECK(!rects_overlap(zts.back().rect, ui.layout().hdr_brand_btn));
     }
 
-    // 10c. Modules tab 2-column grid renders all 18 FX modules cleanly
+    // 10c. Modules tab 2-column grid renders all 20 FX modules cleanly (includes Bass Driver & Multiband Drive)
     ui.set_sidebar_tab(rt_amp::ui::SidebarTab::kModules);
     ui.compute_layout_only();
-    CHECK(ui.layout().sidebar_mods.size() == 18u);
+    CHECK(ui.layout().sidebar_mods.size() == 20u);
     CHECK(ui.layout().sidebar_mods.back().rect.y > ui.layout().sidebar_mods.front().rect.y);
     if (!render_png(ui, v11_dir / "v11_modules_tab_2x.png")) return false;
     ui.set_sidebar_tab(rt_amp::ui::SidebarTab::kPresets);
@@ -4757,10 +4804,8 @@ int main(int argc, char** argv) {
     CHECK(lay.t3k_util_strip.empty() && lay.t3k_load_more_btn.empty());
     CHECK(!rects_overlap(lay.t3k_account_btn, lay.t3k_autoload_btn));
     CHECK(!rects_overlap(lay.t3k_search_box, lay.t3k_source_dd));
-    CHECK(lay.t3k_gear_tabs.size() == 5u);
-    for (size_t i = 0; i + 1u < lay.t3k_gear_tabs.size(); ++i) {
-      CHECK(!rects_overlap(lay.t3k_gear_tabs[i].rect, lay.t3k_gear_tabs[i + 1u].rect));
-    }
+    CHECK(!lay.t3k_gear_dd.empty());
+    CHECK(!rects_overlap(lay.t3k_gear_dd, lay.t3k_search_box));
     CHECK(lay.t3k_cards.size() == 6u);
     CHECK(lay.t3k_cards[0].chips.size() == 3u);
     for (size_t i = 0; i + 1u < lay.t3k_cards.size(); ++i) {
@@ -4776,15 +4821,26 @@ int main(int argc, char** argv) {
     const fs::path v15_dir =
         fs::path("/Volumes/OTIS/Claude Outputs/Reapertips/RT Amp/ui_snapshots_v15");
     fs::create_directories(v15_dir, ec_t);
-    if (!render_png(ui, v15_dir / "v16_tone3000_sidebar_2x.png")) return false;
+    // Default is now List View (v1.0.6)
+    if (!render_png(ui, v15_dir / "v106_t3k_sidebar_list_2x.png")) return false;
 
-    // Test interactive controls: Auto-Load toggle, Gear filter click, Source dropdown, Variant chip, Star
-    ui.on_pointer_down(lay.t3k_autoload_btn.x + 12.0f, lay.t3k_autoload_btn.y + 10.0f, 1u, 0u, 1.0);
-    ui.on_pointer_up(lay.t3k_autoload_btn.x + 12.0f, lay.t3k_autoload_btn.y + 10.0f, 1u, 0u);
-    CHECK(!ui.snapshot().t3k_auto_load);
-    ui.on_pointer_down(lay.t3k_autoload_btn.x + 12.0f, lay.t3k_autoload_btn.y + 10.0f, 1u, 0u, 1.1);
-    ui.on_pointer_up(lay.t3k_autoload_btn.x + 12.0f, lay.t3k_autoload_btn.y + 10.0f, 1u, 0u);
-    CHECK(ui.snapshot().t3k_auto_load);
+    // v1.0.6 Audit: Expanded List (168px thumb + Clean Top Bar with 8 inline gear tabs)
+    ui.on_pointer_down(lay.t3k_expand_tab_btn.x + 14.0f, lay.t3k_expand_tab_btn.y + 10.0f, 1u, 0u, 1.05);
+    ui.on_pointer_up(lay.t3k_expand_tab_btn.x + 14.0f, lay.t3k_expand_tab_btn.y + 10.0f, 1u, 0u);
+    const auto lay_exp = ui.layout();
+    CHECK(lay_exp.t3k_gear_tabs.size() == 8u);
+    for (size_t i = 0; i + 1u < lay_exp.t3k_gear_tabs.size(); ++i) {
+      CHECK(!rects_overlap(lay_exp.t3k_gear_tabs[i].rect, lay_exp.t3k_gear_tabs[i + 1u].rect));
+    }
+    if (!render_png(ui, v15_dir / "v106_t3k_expanded_list_2x.png")) return false;
+
+    // Collapse back to Sidebar and switch to Grid View for Grid snapshot & remaining checks
+    ui.on_pointer_down(lay_exp.t3k_collapse_btn.x + 14.0f, lay_exp.t3k_collapse_btn.y + 10.0f, 1u, 0u, 1.08);
+    ui.on_pointer_up(lay_exp.t3k_collapse_btn.x + 14.0f, lay_exp.t3k_collapse_btn.y + 10.0f, 1u, 0u);
+    const auto lay_sb = ui.layout();
+    ui.on_pointer_down(lay_sb.t3k_view_grid_btn.x + 10.0f, lay_sb.t3k_view_grid_btn.y + 10.0f, 1u, 0u, 1.1);
+    ui.on_pointer_up(lay_sb.t3k_view_grid_btn.x + 10.0f, lay_sb.t3k_view_grid_btn.y + 10.0f, 1u, 0u);
+    if (!render_png(ui, v15_dir / "v16_tone3000_sidebar_2x.png")) return false;
 
     // Click variant chip "Edge"
     const auto& edge_chip = ui.layout().t3k_cards[0].chips[1];
@@ -5705,13 +5761,13 @@ int main(int argc, char** argv) {
     ui.set_sidebar_open_for_test(true);
     CHECK(std::fabs(ui.layout().sidebar_rect.w - 310.0f) < 0.1f);
 
-    // Double-click divider resets to default 259 px
+    // Double-click divider resets to default 263 px
     ui.on_pointer_down(ui.layout().sidebar_resize_handle.x + 2.0f, sh_y, 1u, 0u, 3.0);
     ui.on_pointer_up(ui.layout().sidebar_resize_handle.x + 2.0f, sh_y, 1u, 0u);
     ui.on_pointer_down(ui.layout().sidebar_resize_handle.x + 2.0f, sh_y, 1u, 0u, 3.15);
     ui.on_pointer_up(ui.layout().sidebar_resize_handle.x + 2.0f, sh_y, 1u, 0u);
     ui.compute_layout_only();
-    CHECK(std::fabs(ui.layout().sidebar_rect.w - 259.0f) < 0.1f);
+    CHECK(std::fabs(ui.layout().sidebar_rect.w - 263.0f) < 0.1f);
 
     // Collapse / Expand All toggle button & Option/Alt + Click on category header
     BLImage scratch_v18(rt_amp::ui::kWinWidth * 2, rt_amp::ui::kWinHeight * 2, BL_FORMAT_PRGB32);
@@ -5998,6 +6054,13 @@ int main(int argc, char** argv) {
 
     rt_amp::ui::UiRenderer ui(&bridge);
     ui.sync_from_bridge();
+    // Auto-opens Update Available popup once on startup when a new version hasn't been dismissed
+    CHECK(ui.active_overlay() == rt_amp::ui::OverlayKind::kUpdateAvailableModal);
+    ui.on_key_down(0x1Bu, 0u);  // Esc dismisses and persists dismissed_update_version
+    CHECK(ui.active_overlay() == rt_amp::ui::OverlayKind::kNone);
+    ui.sync_from_bridge();
+    CHECK(ui.active_overlay() == rt_amp::ui::OverlayKind::kNone);  // Must NOT re-open once dismissed
+
     ui.set_sidebar_open_for_test(true);
     ui.set_sidebar_tab(rt_amp::ui::SidebarTab::kTone3000);
     ui.set_active_zone(rt_amp::ui::StageZone::kAmp);

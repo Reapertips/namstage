@@ -668,6 +668,13 @@ class WinPlatformView final : public UiPlatformView {
         return 0;
       }
 
+      case WM_GETDLGCODE: {
+        if (renderer_ && renderer_->is_text_input_active()) {
+          return DLGC_WANTALLKEYS | DLGC_WANTCHARS;
+        }
+        return DLGC_WANTARROWS;
+      }
+
       case WM_KEYDOWN: {
         const uint32_t mods = current_win_mods();
         const bool ctrl = (mods & kModCtrl) != 0u;

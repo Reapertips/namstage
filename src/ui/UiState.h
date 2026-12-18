@@ -213,6 +213,7 @@ struct UiSnapshot {
   bool update_last_check_manual = false;
   uint64_t update_check_seq = 0;
   std::string update_latest_version;
+  std::string update_dismissed_version;
   std::vector<std::string> update_release_notes;
   std::string update_info_url;
   std::string update_error;
@@ -632,6 +633,7 @@ class UiHostBridge {
   virtual bool request_copy_system_info() { return false; }
   virtual void request_check_for_updates() {}
   virtual void set_update_auto_check(bool /*enabled*/) {}
+  virtual void dismiss_update_version(const std::string& /*version*/) {}
   virtual void request_open_update_page() {}
   virtual void set_cpu_profile_enabled(bool /*enabled*/) {}
   virtual bool export_rig_bundle(const std::string& /*bundle_path*/, std::string& /*out_error*/) {

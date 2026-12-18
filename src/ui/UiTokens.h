@@ -20,7 +20,7 @@ inline constexpr float kUiZoomMin = 0.75f;
 inline constexpr float kUiZoomMax = 1.80f;
 
 inline constexpr float kSidebarW = 296.0f;
-inline constexpr float kSidebarDefaultW = 259.0f;
+inline constexpr float kSidebarDefaultW = 263.0f;
 inline constexpr float kSidebarMinW = 205.0f;
 inline constexpr float kSidebarMaxW = 360.0f;
 inline constexpr float kSidebarSnapCloseW = 150.0f;
@@ -445,6 +445,14 @@ inline ModuleFamilyPalette module_family_palette(dsp::ModuleType type) noexcept 
       // v6 Anodized Cool Slate + Soft Ice Blue
       return {0xFF363A40, 0xFF24272B, 0xFF191C1F, 0xFF7B90AD, 0xFF93A9C7, 0xFFB0C2DA,
               0x2693A9C7, 0x6293A9C7, 0xFFDCE8FA, 0xFFA6BCD8, 0xFF637690, 0x74A6BCD8};
+    case dsp::ModuleType::kBassDriver:
+      // Matte black enclosure + vivid studio yellow accents + classic BOD red jewel LED
+      return {0xFF22211E, 0xFF131311, 0xFF0A0A09, 0xFFD4AC20, 0xFFEBC630, 0xFFF3D75E,
+              0x26EBC630, 0x62EBC630, 0xFFFFD6D4, 0xFFF0473E, 0xFF9C1D17, 0x78F0473E};
+    case dsp::ModuleType::kMultibandDrive:
+      // Deep Saturn 2 burgundy + crimson primary / warm rose-amber secondary + ruby jewel LED
+      return {0xFF3A1C20, 0xFF1D0F12, 0xFF11080A, 0xFFC93D42, 0xFFEE4E53, 0xFFF5A38C,
+              0x26EE4E53, 0x66EE4E53, 0xFFFFD6D8, 0xFFEE5256, 0xFF941B20, 0x78EE5256};
 
     // Untouched Core / Utility / External FX modules
     case dsp::ModuleType::kEq:

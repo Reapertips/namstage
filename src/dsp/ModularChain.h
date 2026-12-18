@@ -2,6 +2,7 @@
 
 #include "dsp/AutoSwell.h"
 #include "dsp/AutoWah.h"
+#include "dsp/BassDriver.h"
 #include "dsp/Chorus.h"
 #include "dsp/DualCab.h"
 #include "dsp/Flanger.h"
@@ -11,6 +12,7 @@
 #include "dsp/GuitarComp.h"
 #include "dsp/GuitarSynth.h"
 #include "dsp/ModularTypes.h"
+#include "dsp/MultibandDrive.h"
 #include "dsp/NamAmp.h"
 #include "dsp/NamPedal.h"
 #include "dsp/Octaver.h"
@@ -106,6 +108,8 @@ class ModularChain {
       if (widener_[i]) widener_[i]->prepare(sample_rate_);
       if (tape_[i]) tape_[i]->prepare(sample_rate_);
       if (synth_[i]) synth_[i]->prepare(sample_rate_);
+      if (bass_driver_[i]) bass_driver_[i]->prepare(sample_rate_);
+      if (mb_drive_[i]) mb_drive_[i]->prepare(sample_rate_);
       if (nam_pedal_[i]) nam_pedal_[i]->prepare(sample_rate_);
       if (delay_[i]) {
         delay_[i]->prepare(sample_rate_);
@@ -190,6 +194,8 @@ class ModularChain {
       if (utility_[i]) utility_[i]->snap_targets();
       if (tape_[i]) tape_[i]->snap_targets();
       if (synth_[i]) synth_[i]->snap_targets();
+      if (bass_driver_[i]) bass_driver_[i]->snap_targets();
+      if (mb_drive_[i]) mb_drive_[i]->snap_targets();
       if (nam_pedal_[i]) nam_pedal_[i]->snap_targets();
       if (delay_[i]) delay_[i]->snap_targets();
       if (reverb_[i]) reverb_[i]->snap_targets();
@@ -216,6 +222,8 @@ class ModularChain {
       if (widener_[i]) widener_[i]->reset();
       if (tape_[i]) tape_[i]->reset();
       if (synth_[i]) synth_[i]->reset();
+      if (bass_driver_[i]) bass_driver_[i]->reset();
+      if (mb_drive_[i]) mb_drive_[i]->reset();
       if (nam_pedal_[i]) nam_pedal_[i]->reset();
       if (delay_[i]) delay_[i]->reset();
       if (reverb_[i]) reverb_[i]->reset();
@@ -1267,6 +1275,8 @@ class ModularChain {
       case ModuleType::kWidener: init_fx(widener_[idx]); break;
       case ModuleType::kTape: init_fx(tape_[idx]); break;
       case ModuleType::kSynth: init_fx(synth_[idx]); break;
+      case ModuleType::kBassDriver: init_fx(bass_driver_[idx]); break;
+      case ModuleType::kMultibandDrive: init_fx(mb_drive_[idx]); break;
       case ModuleType::kNamPedal: init_fx(nam_pedal_[idx]); break;
       case ModuleType::kExternalFx:
         if (!ext_fx_[idx]) {
@@ -1547,6 +1557,47 @@ class ModularChain {
         sy.set_unison(s.toggles[0]);
         break;
       }
+      case ModuleType::kBassDriver: {
+        if (!bass_driver_[inst]) break;
+        auto& bd = *bass_driver_[inst];
+        bd.set_enabled(s.enabled);
+        bd.set_drive_pct(s.params[slot_param::kBassDriverDrive]);
+        bd.set_bass_pct(s.params[slot_param::kBassDriverBass]);
+        bd.set_treble_pct(s.params[slot_param::kBassDriverTreble]);
+        bd.set_presence_pct(s.params[slot_param::kBassDriverPresence]);
+        bd.set_blend_pct(s.params[slot_param::kBassDriverBlend]);
+        bd.set_level_pct(s.params[slot_param::kBassDriverLevel]);
+        bd.set_input_db(s.params[slot_param::kBassDriverInputDb]);
+        bd.set_output_db(s.params[slot_param::kBassDriverOutputDb]);
+        break;
+      }
+      case ModuleType::kMultibandDrive: {
+        if (!mb_drive_[inst]) break;
+        auto& mb = *mb_drive_[inst];
+        mb.set_enabled(s.enabled);
+        mb.set_num_bands(std::clamp(s.seg, 0, 2) + 1);
+        mb.set_xover1_hz(s.params[slot_param::kMbDriveXover1Hz]);
+        mb.set_xover2_hz(s.params[slot_param::kMbDriveXover2Hz]);
+        mb.set_band_drive(0, s.params[slot_param::kMbDriveB1Drive]);
+        mb.set_band_mode(0, static_cast<int>(std::floor(s.params[slot_param::kMbDriveB1Mode] + 0.5)));
+        mb.set_band_bias(0, s.params[slot_param::kMbDriveB1Bias]);
+        mb.set_band_output_db(0, s.params[slot_param::kMbDriveB1OutDb]);
+        mb.set_band_mix_pct(0, s.params[slot_param::kMbDriveB1Mix]);
+        mb.set_band_drive(1, s.params[slot_param::kMbDriveB2Drive]);
+        mb.set_band_mode(1, static_cast<int>(std::floor(s.params[slot_param::kMbDriveB2Mode] + 0.5)));
+        mb.set_band_bias(1, s.params[slot_param::kMbDriveB2Bias]);
+        mb.set_band_output_db(1, s.params[slot_param::kMbDriveB2OutDb]);
+        mb.set_band_mix_pct(1, s.params[slot_param::kMbDriveB2Mix]);
+        mb.set_band_drive(2, s.params[slot_param::kMbDriveB3Drive]);
+        mb.set_band_mode(2, static_cast<int>(std::floor(s.params[slot_param::kMbDriveB3Mode] + 0.5)));
+        mb.set_band_bias(2, s.params[slot_param::kMbDriveB3Bias]);
+        mb.set_band_output_db(2, s.params[slot_param::kMbDriveB3OutDb]);
+        mb.set_band_mix_pct(2, s.params[slot_param::kMbDriveB3Mix]);
+        mb.set_safe_mode(s.toggles[0]);
+        mb.set_master_output_db(s.params[slot_param::kMbDriveMasterOutDb]);
+        mb.set_master_mix_pct(s.params[slot_param::kMbDriveMasterMix]);
+        break;
+      }
       case ModuleType::kNamPedal: {
         if (!nam_pedal_[inst]) break;
         auto& np = *nam_pedal_[inst];
@@ -1615,6 +1666,8 @@ class ModularChain {
       case ModuleType::kWidener: if (widener_[inst]) widener_[inst]->snap_targets(); break;
       case ModuleType::kTape: if (tape_[inst]) tape_[inst]->snap_targets(); break;
       case ModuleType::kSynth: if (synth_[inst]) synth_[inst]->snap_targets(); break;
+      case ModuleType::kBassDriver: if (bass_driver_[inst]) bass_driver_[inst]->snap_targets(); break;
+      case ModuleType::kMultibandDrive: if (mb_drive_[inst]) mb_drive_[inst]->snap_targets(); break;
       case ModuleType::kNamPedal: if (nam_pedal_[inst]) nam_pedal_[inst]->snap_targets(); break;
       case ModuleType::kExternalFx: if (ext_fx_[inst]) ext_fx_[inst]->snap_targets(); break;
       default: break;
@@ -1675,6 +1728,8 @@ class ModularChain {
       case ModuleType::kWidener: if (widener_[inst]) widener_[inst]->process(wet_l, wet_r, wet_l, wet_r, chunk); break;
       case ModuleType::kTape: if (tape_[inst]) tape_[inst]->process(wet_l, wet_r, wet_l, wet_r, chunk); break;
       case ModuleType::kSynth: if (synth_[inst]) synth_[inst]->process(wet_l, wet_r, wet_l, wet_r, chunk); break;
+      case ModuleType::kBassDriver: if (bass_driver_[inst]) bass_driver_[inst]->process(wet_l, wet_r, wet_l, wet_r, chunk); break;
+      case ModuleType::kMultibandDrive: if (mb_drive_[inst]) mb_drive_[inst]->process(wet_l, wet_r, wet_l, wet_r, chunk); break;
       case ModuleType::kNamPedal: if (nam_pedal_[inst]) nam_pedal_[inst]->process(wet_l, wet_r, wet_l, wet_r, chunk); break;
       case ModuleType::kExternalFx: if (ext_fx_[inst]) ext_fx_[inst]->process(wet_l, wet_r, chunk); break;
       default: break;
@@ -1722,6 +1777,8 @@ class ModularChain {
   std::array<std::unique_ptr<StereoWidener>, kMaxFxSlots> widener_{};
   std::array<std::unique_ptr<TapeLofi>, kMaxFxSlots> tape_{};
   std::array<std::unique_ptr<GuitarSynth>, kMaxFxSlots> synth_{};
+  std::array<std::unique_ptr<BassDriver>, kMaxFxSlots> bass_driver_{};
+  std::array<std::unique_ptr<MultibandDrive>, kMaxFxSlots> mb_drive_{};
   std::array<std::unique_ptr<NamPedal>, kMaxFxSlots> nam_pedal_{};
   std::array<std::unique_ptr<StereoDelay>, kMaxFxSlots> delay_{};
   std::array<std::unique_ptr<SpaceVerb>, kMaxFxSlots> reverb_{};

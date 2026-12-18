@@ -951,6 +951,10 @@ class RtAmpPlugin final : public ui::UiHostBridge {
     out.update_last_check_manual = rel.is_manual;
     out.update_check_seq = update_check_seq_.load(std::memory_order_relaxed);
     out.update_latest_version = rel.latest_version;
+    {
+      std::lock_guard<std::mutex> lk(update_prefs_mutex_);
+      out.update_dismissed_version = dismissed_update_version_;
+    }
     out.update_release_notes = rel.release_notes;
     out.update_info_url = rel.info_url;
     out.update_error = rel.error_message;
@@ -2352,24 +2356,46 @@ class RtAmpPlugin final : public ui::UiHostBridge {
       s.params[dsp::slot_param::kCompModel] = (clamped == 1) ? 2.0 : 1.0;
     } else if (s.type == dsp::ModuleType::kDrive) {
       if (clamped == 0 && s.mode >= 5) {
-        s.mode = 0;
+        slot_nam_engine_cache_[uid] = {s.mode, s.asset_idx, s.params};
+        if (auto it = slot_dsp_engine_cache_.find(uid); it != slot_dsp_engine_cache_.end()) {
+          s.mode = std::clamp(it->second.mode, 0, 4);
+          s.params = it->second.params;
+        } else {
+          s.mode = 0;
+        }
         if (is_b) dsp_.clear_chain_b_drive_embedded(s.inst_idx);
         else dsp_.clear_drive_embedded(s.inst_idx);
       } else if (clamped == 1 && s.mode < 5) {
-        if (prev_seg == 0) {
-          s.params[dsp::slot_param::kDriveAmount] = 50.0;
-          s.params[dsp::slot_param::kDriveTone] = 50.0;
+        slot_dsp_engine_cache_[uid] = {s.mode, s.asset_idx, s.params};
+        int nam_idx = 0;
+        if (auto it = slot_nam_engine_cache_.find(uid); it != slot_nam_engine_cache_.end()) {
+          s.mode = std::max(5, it->second.mode);
+          s.params = it->second.params;
+          nam_idx = std::max(0, s.mode - 5);
+        } else {
+          if (prev_seg == 0) {
+            s.params[dsp::slot_param::kDriveAmount] = 50.0;
+            s.params[dsp::slot_param::kDriveTone] = 50.0;
+          }
+          s.mode = 5;
         }
-        s.mode = 5;
         if (assets::factory_drive_count() > 0) {
-          if (is_b) dsp_.load_chain_b_drive_embedded(0, s.inst_idx);
-          else dsp_.load_drive_embedded(0, s.inst_idx);
+          const size_t clamped_nam =
+              std::min(static_cast<size_t>(nam_idx), assets::factory_drive_count() - 1u);
+          if (is_b) dsp_.load_chain_b_drive_embedded(clamped_nam, s.inst_idx);
+          else dsp_.load_drive_embedded(clamped_nam, s.inst_idx);
           if (!active_.load(std::memory_order_acquire)) dsp_.commit_pending_assets();
         }
       }
     } else if (s.type == dsp::ModuleType::kFuzz) {
       if (clamped == 0 && s.mode >= 4) {
-        s.mode = 0;
+        slot_nam_engine_cache_[uid] = {s.mode, s.asset_idx, s.params};
+        if (auto it = slot_dsp_engine_cache_.find(uid); it != slot_dsp_engine_cache_.end()) {
+          s.mode = std::clamp(it->second.mode, 0, 3);
+          s.params = it->second.params;
+        } else {
+          s.mode = 0;
+        }
         if (is_b) {
           dsp_.clear_chain_b_fuzz_embedded(s.inst_idx);
           dsp_.clear_chain_b_fuzz_nam(s.inst_idx);
@@ -2379,15 +2405,26 @@ class RtAmpPlugin final : public ui::UiHostBridge {
         }
         path_map.erase(uid);
       } else if (clamped == 1 && s.mode < 4) {
-        if (prev_seg == 0) {
-          s.params[dsp::slot_param::kFuzzSustain] = 50.0;
-          s.params[dsp::slot_param::kFuzzTone] = 50.0;
-        }
-        s.mode = 4;
-        if (assets::factory_fuzz_count() > 0) {
+        slot_dsp_engine_cache_[uid] = {s.mode, s.asset_idx, s.params};
+        int fuzz_nam_idx = 0;
+        if (auto it = slot_nam_engine_cache_.find(uid); it != slot_nam_engine_cache_.end()) {
+          s.mode = std::max(4, it->second.mode);
+          s.asset_idx = it->second.asset_idx;
+          s.params = it->second.params;
+          fuzz_nam_idx = std::max(0, s.asset_idx);
+        } else {
+          if (prev_seg == 0) {
+            s.params[dsp::slot_param::kFuzzSustain] = 50.0;
+            s.params[dsp::slot_param::kFuzzTone] = 50.0;
+          }
+          s.mode = 4;
           s.asset_idx = 0;
-          if (is_b) dsp_.load_chain_b_fuzz_embedded(0, s.inst_idx);
-          else dsp_.load_fuzz_embedded(0, s.inst_idx);
+        }
+        if (assets::factory_fuzz_count() > 0) {
+          const size_t clamped_fn =
+              std::min(static_cast<size_t>(fuzz_nam_idx), assets::factory_fuzz_count() - 1u);
+          if (is_b) dsp_.load_chain_b_fuzz_embedded(clamped_fn, s.inst_idx);
+          else dsp_.load_fuzz_embedded(clamped_fn, s.inst_idx);
           if (!active_.load(std::memory_order_acquire)) dsp_.commit_pending_assets();
         }
       }
@@ -5482,6 +5519,16 @@ class RtAmpPlugin final : public ui::UiHostBridge {
     save_ui_prefs();
   }
 
+  void dismiss_update_version(const std::string& version) override {
+    if (version.empty()) return;
+    {
+      std::lock_guard<std::mutex> lk(update_prefs_mutex_);
+      if (dismissed_update_version_ == version) return;
+      dismissed_update_version_ = version;
+    }
+    save_ui_prefs();
+  }
+
   void request_open_update_page() override {
     const auto rel = release_checker_.snapshot();
     const std::string url =
@@ -6120,7 +6167,7 @@ class RtAmpPlugin final : public ui::UiHostBridge {
   void t3k_set_browse_params(uint8_t source, uint8_t gear, bool fav_only,
                              const std::string& query) override {
     const uint8_t clamped_src = std::min<uint8_t>(source, 8u);
-    const uint8_t clamped_gear = std::min<uint8_t>(gear, 4u);
+    const uint8_t clamped_gear = std::min<uint8_t>(gear, 7u);
     {
       std::lock_guard<std::mutex> lk(t3k_browser_mutex_);
       t3k_source_ = clamped_src;
@@ -11119,6 +11166,11 @@ class RtAmpPlugin final : public ui::UiHostBridge {
       last_update_check_unix_.store(j["last_update_check_unix"].get<int64_t>(),
                                     std::memory_order_relaxed);
     }
+    if (j.is_object() && j.contains("dismissed_update_version") &&
+        j["dismissed_update_version"].is_string()) {
+      std::lock_guard<std::mutex> lk(update_prefs_mutex_);
+      dismissed_update_version_ = j["dismissed_update_version"].get<std::string>();
+    }
   }
 
   void save_ui_prefs() const {
@@ -11141,6 +11193,11 @@ class RtAmpPlugin final : public ui::UiHostBridge {
       std::lock_guard<std::mutex> lk(t3k_browser_mutex_);
       t3k_auto = t3k_auto_load_;
     }
+    std::string dismissed_ver;
+    {
+      std::lock_guard<std::mutex> lk(update_prefs_mutex_);
+      dismissed_ver = dismissed_update_version_;
+    }
     nlohmann::json j = {{"ui_zoom", static_cast<double>(ui_zoom_.load(std::memory_order_relaxed))},
                         {"full_rig_drop_mode",
                          static_cast<int>(full_rig_drop_mode_.load(std::memory_order_relaxed))},
@@ -11158,7 +11215,8 @@ class RtAmpPlugin final : public ui::UiHostBridge {
                         {"auto_check_updates",
                          auto_check_updates_.load(std::memory_order_relaxed)},
                         {"last_update_check_unix",
-                         last_update_check_unix_.load(std::memory_order_relaxed)}};
+                         last_update_check_unix_.load(std::memory_order_relaxed)},
+                        {"dismissed_update_version", dismissed_ver}};
     {
       std::ofstream ofs(tmp, std::ios::binary | std::ios::trunc);
       if (!ofs) return;
@@ -11453,9 +11511,11 @@ class RtAmpPlugin final : public ui::UiHostBridge {
                              int32_t* out_slot_uid = nullptr) {
     std::string ext = std::filesystem::path(pl.path).extension().string();
     for (char& ch : ext) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    const bool is_space = (pl.gear == "space" || pl.gear == "spaces");
+    const bool is_experimental = (pl.gear == "experimental");
     const bool is_ir = (ext == ".wav") || (pl.format == "ir") ||
-                       (pl.gear == "cab" || pl.gear == "ir" || pl.gear == "space");
-    const bool is_pedal = (pl.gear == "pedal" || pl.gear == "outboard");
+                       (pl.gear == "cab" || pl.gear == "ir" || is_space);
+    const bool is_pedal = (pl.gear == "pedal" || pl.gear == "outboard" || (is_experimental && !is_ir));
 
     auto finish_meta = [&](uint8_t zone, int32_t uid) {
       if (out_zone) *out_zone = zone;
@@ -11548,7 +11608,38 @@ class RtAmpPlugin final : public ui::UiHostBridge {
       return ok;
     }
 
+    if (pl.target_kind == 9u) {
+      const int32_t rev_uid = ensure_core_present(dsp::ModuleType::kReverb);
+      const bool ok = load_custom_file(ui::CustomSlot::kReverbIr, pl.path);
+      if (ok) {
+        if (rev_uid > 0) {
+          set_slot_mode(rev_uid, 7);
+          set_slot_enabled(rev_uid, true);
+        }
+        if (!is_dual_enabled_atomic() || active_edit_chain_ == 0) {
+          set_param_from_ui(kParamReverbMode, 7.0);
+        }
+        finish_meta(2u, rev_uid);
+      }
+      return ok;
+    }
+
     // Auto-route (0xFF or fallthrough after Blank Rig 7u)
+    if (is_ir && (is_space || is_experimental)) {
+      const int32_t rev_uid = ensure_core_present(dsp::ModuleType::kReverb);
+      const bool ok = load_custom_file(ui::CustomSlot::kReverbIr, pl.path);
+      if (ok) {
+        if (rev_uid > 0) {
+          set_slot_mode(rev_uid, 7);
+          set_slot_enabled(rev_uid, true);
+        }
+        if (!is_dual_enabled_atomic() || active_edit_chain_ == 0) {
+          set_param_from_ui(kParamReverbMode, 7.0);
+        }
+        finish_meta(2u, rev_uid);
+      }
+      return ok;
+    }
     if (is_ir) {
       const int32_t cab_uid = ensure_core_present(dsp::ModuleType::kCab);
       const bool ok = load_custom_file(ui::CustomSlot::kCabAIr, pl.path);
@@ -11709,13 +11800,17 @@ class RtAmpPlugin final : public ui::UiHostBridge {
       if (gf == assets::Tone3000GearFilter::kAmpCab) {
         return item.gear == "amp-cab" || item.gear == "amp_cab" || item.gear == "full-rig";
       }
-      if (gf == assets::Tone3000GearFilter::kPedal) {
-        return item.gear == "pedal" || item.gear == "outboard";
-      }
+      if (gf == assets::Tone3000GearFilter::kPedal) return item.gear == "pedal";
       if (gf == assets::Tone3000GearFilter::kIr) {
-        return item.format == "ir" || item.gear == "cab" || item.gear == "ir" ||
-               item.gear == "space";
+        return item.gear == "cab" || item.gear == "cabinet" ||
+               (item.format == "ir" && item.gear != "space" && item.gear != "spaces" &&
+                item.gear != "experimental");
       }
+      if (gf == assets::Tone3000GearFilter::kOutboard) return item.gear == "outboard";
+      if (gf == assets::Tone3000GearFilter::kSpaces) {
+        return item.gear == "space" || item.gear == "spaces";
+      }
+      if (gf == assets::Tone3000GearFilter::kExperimental) return item.gear == "experimental";
       return true;
     };
 
@@ -11728,6 +11823,7 @@ class RtAmpPlugin final : public ui::UiHostBridge {
 
     const std::string cache_key = make_cache_key(src, gear, fav_only, query, tags, fmt_filter);
     bool cache_primed = false;
+    bool exact_cache_hit = false;
     if (!load_more && src != 8u) {
       std::lock_guard<std::mutex> lk(t3k_browser_mutex_);
       const auto it_exact = t3k_browse_cache_.find(cache_key);
@@ -11738,6 +11834,7 @@ class RtAmpPlugin final : public ui::UiHostBridge {
         page = t3k_page_;
         ++t3k_items_rev_;
         cache_primed = true;
+        exact_cache_hit = true;
       } else if (gear != 0u && fmt_filter.empty()) {
         const auto it_all =
             t3k_browse_cache_.find(make_cache_key(src, 0u, fav_only, query, tags, {}));
@@ -11748,12 +11845,22 @@ class RtAmpPlugin final : public ui::UiHostBridge {
               filtered.push_back(candidate);
             }
           }
-          t3k_items_ = std::move(filtered);
-          t3k_has_more_ = it_all->second.has_more;
-          ++t3k_items_rev_;
-          cache_primed = true;
+          if (!filtered.empty()) {
+            t3k_items_ = std::move(filtered);
+            t3k_has_more_ = it_all->second.has_more;
+            ++t3k_items_rev_;
+            cache_primed = true;
+          }
         }
       }
+    }
+    if (exact_cache_hit) {
+      std::lock_guard<std::mutex> lk(t3k_browser_mutex_);
+      t3k_loading_ = false;
+      t3k_loading_more_ = false;
+      t3k_browse_error_.clear();
+      request_ui_redraw();
+      return;
     }
 
     const uint64_t gen = ++t3k_fetch_gen_;
@@ -12009,6 +12116,15 @@ class RtAmpPlugin final : public ui::UiHostBridge {
   std::atomic<bool> auto_check_updates_{true};
   std::atomic<int64_t> last_update_check_unix_{0};
   std::atomic<uint64_t> update_check_seq_{0};
+  mutable std::mutex update_prefs_mutex_;
+  std::string dismissed_update_version_;
+  struct EngineModeCache {
+    int32_t mode = 0;
+    int32_t asset_idx = 0;
+    std::array<double, dsp::kMaxSlotParams> params{};
+  };
+  std::unordered_map<int32_t, EngineModeCache> slot_dsp_engine_cache_;
+  std::unordered_map<int32_t, EngineModeCache> slot_nam_engine_cache_;
   std::mutex tap_mutex_;
   std::array<std::chrono::steady_clock::time_point, 4> tap_times_{};
   size_t tap_count_ = 0;

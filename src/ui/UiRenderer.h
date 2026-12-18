@@ -213,6 +213,7 @@ enum class OverlayKind {
   kSceneContextMenu,
   kRenameSceneModal,
   kT3kSourceMenu,
+  kT3kGearMenu,
   kT3kAccountMenu,
   kT3kToneContextMenu,
   kPresetPopover,
@@ -247,6 +248,7 @@ enum class SpotlightTarget {
   kDriveNam,
   kCompNam,
   kNamPedal,
+  kReverbIr,
 };
 
 enum class StageZone : uint8_t {
@@ -324,6 +326,16 @@ struct PedalCardLayout {
   UiRect extfx_quick_bind_btn{};
   std::array<UiRect, 4> extfx_quick_assign_btns{};
   std::array<UiRect, 4> extfx_quick_hit_rects{};
+
+  // Multiband Drive card hit rects
+  UiRect mb_spectrum_rect{};
+  std::array<UiRect, 3> mb_band_zone_rects{};
+  std::array<UiRect, 2> mb_xover_pill_rects{};
+  std::array<UiRect, 3> mb_band_tab_rects{};
+  UiRect mb_mode_prev_btn{};
+  UiRect mb_mode_center_btn{};
+  UiRect mb_mode_next_btn{};
+  UiRect mb_bias_btn{};
 };
 
 struct UiLayout {
@@ -444,6 +456,7 @@ struct UiLayout {
   UiRect t3k_search_clear_btn;
   UiRect t3k_fav_filter_btn;
   UiRect t3k_source_dd;
+  UiRect t3k_gear_dd;
   std::vector<UiBrowserChipHit> t3k_gear_tabs;
   UiRect t3k_filters_btn;
   UiRect t3k_view_grid_btn;
@@ -1221,6 +1234,9 @@ class UiRenderer {
   StageZone zone_of_slot(int32_t uid) const noexcept;
   int eq_tab_for_slot(int32_t uid) const noexcept;
   void set_eq_tab_for_slot(int32_t uid, int tab);
+  int mb_band_for_slot(int32_t uid, int seg) const noexcept;
+  void set_mb_band_for_slot(int32_t uid, int band);
+  void apply_bass_driver_preset(int32_t uid, int mode);
   const PedalCardLayout* find_visible_card(int32_t uid) const noexcept;
   void ensure_selected_tile_visible();
   void ensure_card_visible_in_board(int32_t uid, bool center_card = false);
@@ -1234,6 +1250,10 @@ class UiRenderer {
   void draw_expanded_tone3000(BLContext& ctx);
   void draw_t3k_edge_expand_tab(BLContext& ctx);
   int t3k_active_filter_count() const noexcept;
+  std::string t3k_effective_query() const;
+  float t3k_list_thumb_w(bool in_exp) const noexcept;
+  void t3k_sync_browse_query();
+  void scroll_t3k_to_selected();
   bool t3k_item_matches_local_filters(const assets::Tone3000ToneItem& item) const;
   bool t3k_chain_has_nam_pedal() const noexcept;
   void draw_t3k_list_rows(BLContext& ctx, const UiRect& list_rect,
@@ -1277,6 +1297,9 @@ class UiRenderer {
   void draw_extfx_card(BLContext& ctx, const PedalCardLayout& card,
                        const dsp::ChainSlotState& slot, bool eff_on, float scale,
                        bool spotlight_highlight);
+  void draw_multiband_drive_card(BLContext& ctx, const PedalCardLayout& card,
+                                 const dsp::ChainSlotState& slot, bool eff_on, float scale,
+                                 bool spotlight_highlight);
   void draw_extfx_picker_popover(BLContext& ctx);
   void draw_extfx_param_picker_popover(BLContext& ctx);
   void draw_editor_canvas(BLContext& ctx, float scale);
@@ -1477,7 +1500,7 @@ class UiRenderer {
   uint64_t sidebar_mod_scroll_ms_ = 0;
 
   // Embedded TONE3000 Sidebar Browser state
-  bool t3k_grid_view_ = true;
+  bool t3k_grid_view_ = false;
   bool t3k_expanded_ = false;
   bool t3k_search_focused_ = false;
   std::string t3k_query_{};
@@ -1490,6 +1513,7 @@ class UiRenderer {
   std::vector<std::string> t3k_selected_tags_{};
   bool t3k_filters_open_ = false;
   std::string t3k_filter_make_{};
+  int t3k_auto_load_more_pages_ = 0;
   std::string t3k_filter_size_{};
   bool t3k_filter_calibrated_ = false;
   bool t3k_filter_verified_ = false;
@@ -1545,6 +1569,7 @@ class UiRenderer {
   float board_content_w_ = 0.0f;
   int32_t pressed_stomp_uid_ = 0;
   std::unordered_map<int32_t, int> eq_tabs_{};
+  std::unordered_map<int32_t, int> mb_active_bands_{};
 
   // CPU meter smoothing/throttle & update notification tracking
   float displayed_cpu_pct_ = 0.0f;
@@ -1555,6 +1580,7 @@ class UiRenderer {
   std::vector<UiSnapshot::CpuModuleStat> displayed_cpu_breakdown_{};
   uint64_t last_cpu_breakdown_ms_ = 0u;
   uint64_t last_handled_update_seq_ = 0u;
+  std::string local_update_popup_shown_version_;
 
   // Overlays & modals
   OverlayKind active_overlay_ = OverlayKind::kNone;
@@ -1633,6 +1659,18 @@ class UiRenderer {
 
   int eq_selected_notch_ = 0;
   int32_t eq_analyzer_uid_ = -1;
+
+  bool dragging_mb_xover_ = false;
+  int drag_mb_xover_idx_ = -1;
+  int32_t drag_mb_xover_slot_uid_ = 0;
+  double drag_mb_xover_cur_hz_ = 145.0;
+
+  bool dragging_mb_bias_ = false;
+  int32_t drag_mb_bias_slot_uid_ = 0;
+  int drag_mb_bias_band_ = 0;
+  double drag_mb_bias_start_val_ = 0.0;
+  double drag_mb_bias_cur_val_ = 0.0;
+  bool drag_mb_bias_moved_ = false;
 
   // v1.5 External FX UI picker state
   int32_t extfx_picker_slot_uid_ = 0;

@@ -39,7 +39,9 @@ enum class ModuleType : uint8_t {
   kWidener = 18,
   kTape = 19,
   kSynth = 20,
-  kCount = 21,
+  kBassDriver = 21,
+  kMultibandDrive = 22,
+  kCount = 23,
 };
 
 enum class ModuleCat : uint8_t {
@@ -251,6 +253,38 @@ inline constexpr size_t kSynthGlide = 3;
 inline constexpr size_t kSynthSub = 4;
 inline constexpr size_t kSynthMix = 5;
 // kSynth mode: 0=Mono Lead, 1=8-Bit, 2=Sub Bass, 3=Super Saw, 4=Fifths, 5=Poly Synth; toggle[0]=Wide
+
+// kBassDriver (Bass Driver DI)
+inline constexpr size_t kBassDriverDrive = 0;
+inline constexpr size_t kBassDriverBass = 1;
+inline constexpr size_t kBassDriverTreble = 2;
+inline constexpr size_t kBassDriverPresence = 3;
+inline constexpr size_t kBassDriverBlend = 4;
+inline constexpr size_t kBassDriverLevel = 5;
+inline constexpr size_t kBassDriverInputDb = 6;
+inline constexpr size_t kBassDriverOutputDb = 7;
+
+// kMultibandDrive (Multiband Drive)
+inline constexpr size_t kMbDriveXover1Hz = 0;
+inline constexpr size_t kMbDriveXover2Hz = 1;
+inline constexpr size_t kMbDriveB1Drive = 2;
+inline constexpr size_t kMbDriveB1Mode = 3;
+inline constexpr size_t kMbDriveB1Bias = 4;
+inline constexpr size_t kMbDriveB1OutDb = 5;
+inline constexpr size_t kMbDriveB1Mix = 6;
+inline constexpr size_t kMbDriveB2Drive = 7;
+inline constexpr size_t kMbDriveB2Mode = 8;
+inline constexpr size_t kMbDriveB2Bias = 9;
+inline constexpr size_t kMbDriveB2OutDb = 10;
+inline constexpr size_t kMbDriveB2Mix = 11;
+inline constexpr size_t kMbDriveB3Drive = 12;
+inline constexpr size_t kMbDriveB3Mode = 13;
+inline constexpr size_t kMbDriveB3Bias = 14;
+inline constexpr size_t kMbDriveB3OutDb = 15;
+inline constexpr size_t kMbDriveB3Mix = 16;
+inline constexpr size_t kMbDriveMasterOutDb = 17;
+inline constexpr size_t kMbDriveMasterMix = 18;
+// kMultibandDrive seg: 0=1 Band, 1=2 Bands, 2=3 Bands; toggle[0]=Safe
 }  // namespace slot_param
 
 struct ModuleKnobDesc {
@@ -437,7 +471,7 @@ inline const ModuleTypeDesc& module_desc(ModuleType type) noexcept {
               ModuleKnobDesc{"lowCut", "Low Cut", "Hz", 20.0, 1000.0, 220.0, false, true, 0},
               ModuleKnobDesc{"hiCut", "Hi Cut", "kHz", 1000.0, 20000.0, 5800.0, false, true, 1},
               ModuleKnobDesc{"damp", "Damp", "%", 0.0, 100.0, 48.0, false, false, 0}},
-             7, {"Room", "Plate", "Hall", "Spring", "Shimmer", "Ambient", "80s Space"},
+             8, {"Room", "Plate", "Hall", "Spring", "Shimmer", "Ambient", "80s Space", "Custom IR"},
              0, {}, 2, {"Freeze", "Parallel"}, {false, false}, 0};
 
     // 14: 6-Band EQ (3 simultaneous layers: Stereo + Mid + Side +-12 dB + Level + Chug Tamer + 3 Notches)
@@ -535,6 +569,42 @@ inline const ModuleTypeDesc& module_desc(ModuleType type) noexcept {
              6, {"Mono Lead", "8-Bit", "Sub Bass", "Super Saw", "Fifths", "Poly Synth"},
              0, {}, 1, {"Wide"}, {false, false, false}, 0};
 
+    // 21: Bass Driver (Pre-Amp by default; SansAmp-style Bass Driver DI)
+    d[21] = {ModuleType::kBassDriver, "bass_driver", "Bass Driver", ModuleCat::kDrive, CardSize::kLarge, false, true, 6, 8,
+             {ModuleKnobDesc{"drive", "Drive", "%", 0.0, 100.0, 37.4, false, false, 1},
+              ModuleKnobDesc{"bass", "Bass", "%", 0.0, 100.0, 63.3, true, false, 1},
+              ModuleKnobDesc{"treble", "Treble", "%", 0.0, 100.0, 64.1, true, false, 1},
+              ModuleKnobDesc{"presence", "Presence", "%", 0.0, 100.0, 36.4, false, false, 1},
+              ModuleKnobDesc{"blend", "Blend", "%", 0.0, 100.0, 57.2, false, false, 1},
+              ModuleKnobDesc{"level", "Level", "%", 0.0, 100.0, 81.4, false, false, 1},
+              ModuleKnobDesc{"input", "Input", "dB", -12.0, 12.0, 0.0, true, false, 1},
+              ModuleKnobDesc{"output", "Output", "dB", -12.0, 12.0, 0.0, true, false, 1}},
+             4, {"Modern Crunch", "Warm DI", "Heavy Grit", "Scooped Pick"},
+             0, {}, 0, {}, {false, false, false}, 0};
+
+    // 22: Multiband Drive (1/2/3-band LR4 stereo waveshaper with Safe Mode)
+    d[22] = {ModuleType::kMultibandDrive, "multiband_drive", "Multiband Drive", ModuleCat::kDrive, CardSize::kXLarge, false, false, 6, 19,
+             {ModuleKnobDesc{"xover1", "Xover 1", "Hz", 20.0, 16000.0, 145.0, false, true, 0},
+              ModuleKnobDesc{"xover2", "Xover 2", "Hz", 20.0, 16000.0, 904.0, false, true, 0},
+              ModuleKnobDesc{"b1Drive", "Low Drive", "%", 0.0, 100.0, 0.0, false, false, 1},
+              ModuleKnobDesc{"b1Mode", "Low Mode", "", 0.0, 8.0, 0.0, false, false, 0},
+              ModuleKnobDesc{"b1Bias", "Low Bias", "", -1.0, 1.0, 0.0, true, false, 2},
+              ModuleKnobDesc{"b1Out", "Low Out", "dB", -24.0, 24.0, 0.0, true, false, 1},
+              ModuleKnobDesc{"b1Mix", "Low Mix", "%", 0.0, 100.0, 100.0, false, false, 0},
+              ModuleKnobDesc{"b2Drive", "Mid Drive", "%", 0.0, 100.0, 0.0, false, false, 1},
+              ModuleKnobDesc{"b2Mode", "Mid Mode", "", 0.0, 8.0, 0.0, false, false, 0},
+              ModuleKnobDesc{"b2Bias", "Mid Bias", "", -1.0, 1.0, 0.0, true, false, 2},
+              ModuleKnobDesc{"b2Out", "Mid Out", "dB", -24.0, 24.0, 0.0, true, false, 1},
+              ModuleKnobDesc{"b2Mix", "Mid Mix", "%", 0.0, 100.0, 100.0, false, false, 0},
+              ModuleKnobDesc{"b3Drive", "High Drive", "%", 0.0, 100.0, 0.0, false, false, 1},
+              ModuleKnobDesc{"b3Mode", "High Mode", "", 0.0, 8.0, 0.0, false, false, 0},
+              ModuleKnobDesc{"b3Bias", "High Bias", "", -1.0, 1.0, 0.0, true, false, 2},
+              ModuleKnobDesc{"b3Out", "High Out", "dB", -24.0, 24.0, 0.0, true, false, 1},
+              ModuleKnobDesc{"b3Mix", "High Mix", "%", 0.0, 100.0, 100.0, false, false, 0},
+              ModuleKnobDesc{"masterOut", "Output", "dB", -24.0, 24.0, 0.0, true, false, 1},
+              ModuleKnobDesc{"masterMix", "Mix", "%", 0.0, 100.0, 100.0, false, false, 0}},
+             0, {}, 3, {"1 Band", "2 Bands", "3 Bands"}, 1, {"Safe"}, {true, false, false}, 2};
+
     return d;
   }();
 
@@ -594,6 +664,8 @@ inline ChainSlotState make_default_slot(ModuleType type, int32_t uid, uint8_t in
     s.mode = 1;  // Wide default
   } else if (type == ModuleType::kTape) {
     s.mode = 1;  // Cassette default
+  } else if (type == ModuleType::kMultibandDrive) {
+    s.seg = 2;  // 3 Bands default
   }
   return s;
 }
@@ -658,6 +730,10 @@ inline std::string slot_short_subtitle(const ChainSlotState& s) {
     }
     case ModuleType::kNamPedal:
       return "Neural";
+    case ModuleType::kBassDriver:
+      return "DI";
+    case ModuleType::kMultibandDrive:
+      return (s.seg == 0) ? "1-Band" : ((s.seg == 1) ? "2-Band" : "3-Band");
     case ModuleType::kExternalFx:
       return "VST3 / AU";
     case ModuleType::kUtility: {

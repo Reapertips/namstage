@@ -934,7 +934,7 @@ class SpaceVerb {
           sgn = -sgn;
         }
 
-        const double g_sc = (w_sum != 0.0) ? (0.25 * rs_ratio / w_sum) : 0.0;
+        const double g_sc = (w_sum != 0.0) ? (rs_ratio / w_sum) : 0.0;
         out_l[k] = static_cast<float>(acc_l * g_sc);
         out_r[k] = mono_flag ? out_l[k] : static_cast<float>(acc_r * g_sc);
       }
@@ -943,8 +943,8 @@ class SpaceVerb {
       out_l.resize(rs_len);
       out_r.resize(rs_len);
       for (size_t k = 0; k < rs_len; ++k) {
-        out_l[k] = raw.samples[k * raw.channels] * 0.25f;
-        out_r[k] = mono_flag ? out_l[k] : (raw.samples[k * raw.channels + 1] * 0.25f);
+        out_l[k] = raw.samples[k * raw.channels];
+        out_r[k] = mono_flag ? out_l[k] : raw.samples[k * raw.channels + 1];
       }
     }
   }
@@ -956,6 +956,28 @@ class SpaceVerb {
     if (ir_l.empty()) {
       return false;
     }
+
+    // Automatic L2 (RMS energy) normalization so dense/long reverb IRs (e.g. plates & halls)
+    // sit at a consistent, clip-free level matching algorithmic modes while preserving L/R balance.
+    double sum_sq_l = 0.0;
+    double sum_sq_r = 0.0;
+    for (size_t k = 0; k < ir_l.size(); ++k) {
+      const double l = static_cast<double>(ir_l[k]);
+      const double r = static_cast<double>(ir_r[k]);
+      sum_sq_l += l * l;
+      sum_sq_r += r * r;
+    }
+    const double ref_l2 = std::max(std::sqrt(sum_sq_l), std::sqrt(sum_sq_r));
+    if (ref_l2 > 1.0e-7) {
+      constexpr double kTargetIrL2 = 0.45;  // ~-7 dB broadband wet headroom (safe for modal peaks)
+      const float norm_gain =
+          static_cast<float>(std::clamp(kTargetIrL2 / ref_l2, 1.0e-4, 4.0));
+      for (size_t k = 0; k < ir_l.size(); ++k) {
+        ir_l[k] *= norm_gain;
+        ir_r[k] *= norm_gain;
+      }
+    }
+
     auto slot = std::make_unique<IrSlot>();
     slot->ir_len = ir_l.size();
     if (!slot->conv_l.init(kHeadBlockSize, kTailBlockSize, ir_l.data(), ir_l.size()) ||
