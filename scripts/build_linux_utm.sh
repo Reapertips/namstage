@@ -92,10 +92,10 @@ if grep -q 'RT_AMP_TONE3000_CLIENT_ID ""' "$HOME/namstage/build-x86_64/generated
 fi
 echo "OK: live TONE3000 key configured (x86_64)"
 
-# Verify ELF exports & version string
-x86_64-linux-gnu-nm -D "$HOME/namstage/build-x86_64/artifacts/NamStage.clap" | grep -q ' clap_entry$'
-x86_64-linux-gnu-nm -D "$HOME/namstage/build-x86_64/artifacts/NamStage.vst3/Contents/x86_64-linux/NamStage.so" | grep -q ' GetPluginFactory$'
-strings "$HOME/namstage/build-x86_64/artifacts/NamStage" | grep -qx "$VERSION"
+# Verify ELF exports & version string (avoid -q so pipefail doesn't hit SIGPIPE 141)
+x86_64-linux-gnu-nm -D "$HOME/namstage/build-x86_64/artifacts/NamStage.clap" | grep ' clap_entry$' >/dev/null
+x86_64-linux-gnu-nm -D "$HOME/namstage/build-x86_64/artifacts/NamStage.vst3/Contents/x86_64-linux/NamStage.so" | grep ' GetPluginFactory$' >/dev/null
+strings "$HOME/namstage/build-x86_64/artifacts/NamStage" | grep -x "$VERSION" >/dev/null
 echo "OK: x86_64 ELF exports (clap_entry, GetPluginFactory) & version ${VERSION}"
 
 if [ "$QUICK" != "1" ]; then
