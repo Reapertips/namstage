@@ -223,6 +223,10 @@ try {
         Copy-Item -Path $clap.FullName -Destination (Join-Path $distWin "NamStage.clap") -Force
         Copy-Item -Path $exe.FullName -Destination (Join-Path $distWin "NamStage.exe") -Force
         Copy-Item -Path $scanner.FullName -Destination (Join-Path $distWin "namstage_vst3_scanner.exe") -Force
+        # Also bundle scanner inside NamStage.vst3\Contents\Helpers so VST3 works even in portable installs
+        $vst3Helpers = Join-Path $distWin "NamStage.vst3\Contents\Helpers"
+        New-Item -ItemType Directory -Force -Path $vst3Helpers | Out-Null
+        Copy-Item -Path $scanner.FullName -Destination (Join-Path $vst3Helpers "namstage_vst3_scanner.exe") -Force
 
         # Include mandatory license, EULA, third-party notices, User Guide PDF, and README in portable zip
         if (Test-Path "docs\NamStage User Guide.pdf") {

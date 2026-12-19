@@ -142,6 +142,15 @@ sign_path() {
   codesign "${args[@]}" "$target"
 }
 
+SCANNER_ARM="$ARM64_DIR/artifacts/namstage_vst3_scanner"
+SCANNER_X86="$X86_DIR/artifacts/namstage_vst3_scanner"
+ENTITLEMENTS="$REPO_ROOT/src/standalone/NamStage.entitlements"
+
+if [ ! -f "$SCANNER_ARM" ] || [ ! -f "$SCANNER_X86" ]; then
+  echo "ERROR: Missing namstage_vst3_scanner slice ($SCANNER_ARM or $SCANNER_X86)" >&2
+  exit 1
+fi
+
 for ext in clap vst3; do
   SRC_ARM="$ARM64_DIR/artifacts/NamStage.$ext"
   SRC_X86="$X86_DIR/artifacts/NamStage.$ext"
@@ -158,6 +167,13 @@ for ext in clap vst3; do
     "$SRC_ARM/Contents/MacOS/NamStage" \
     "$SRC_X86/Contents/MacOS/NamStage" \
     -output "$DST/Contents/MacOS/NamStage"
+  mkdir -p "$DST/Contents/Helpers"
+  lipo -create \
+    "$SCANNER_ARM" \
+    "$SCANNER_X86" \
+    -output "$DST/Contents/Helpers/namstage_vst3_scanner"
+  chmod +x "$DST/Contents/Helpers/namstage_vst3_scanner"
+  sign_path --entitlements "$ENTITLEMENTS" "$DST/Contents/Helpers/namstage_vst3_scanner"
   if [ -f "$REPO_ROOT/docs/NamStage User Guide.pdf" ]; then
     mkdir -p "$DST/Contents/Resources"
     cp "$REPO_ROOT/docs/NamStage User Guide.pdf" "$DST/Contents/Resources/NamStage User Guide.pdf"
@@ -168,17 +184,10 @@ done
 
 APP_ARM="$ARM64_DIR/artifacts/NamStage.app"
 APP_X86="$X86_DIR/artifacts/NamStage.app"
-SCANNER_ARM="$ARM64_DIR/artifacts/namstage_vst3_scanner"
-SCANNER_X86="$X86_DIR/artifacts/namstage_vst3_scanner"
 APP_DST="$UNIV_DIR/NamStage.app"
-ENTITLEMENTS="$REPO_ROOT/src/standalone/NamStage.entitlements"
 
 if [ ! -d "$APP_ARM" ] || [ ! -d "$APP_X86" ]; then
   echo "ERROR: Missing NamStage.app slice ($APP_ARM or $APP_X86)" >&2
-  exit 1
-fi
-if [ ! -f "$SCANNER_ARM" ] || [ ! -f "$SCANNER_X86" ]; then
-  echo "ERROR: Missing namstage_vst3_scanner slice ($SCANNER_ARM or $SCANNER_X86)" >&2
   exit 1
 fi
 

@@ -47,7 +47,7 @@ Name: "desktopicon"; Description: "Create a desktop shortcut for NamStage"; Grou
 
 [Files]
 Source: "..\..\dist\windows\NamStage.exe"; DestDir: "{app}"; Flags: ignoreversion; Components: standalone
-Source: "..\..\dist\windows\namstage_vst3_scanner.exe"; DestDir: "{app}"; Flags: ignoreversion; Components: standalone
+Source: "..\..\dist\windows\namstage_vst3_scanner.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\docs\NamStage User Guide.pdf"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\EULA.txt"; DestDir: "{app}"; Flags: ignoreversion

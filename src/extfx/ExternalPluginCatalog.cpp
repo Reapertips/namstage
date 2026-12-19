@@ -50,6 +50,51 @@ bool has_vst3_extension_ci(const fs::path& p) {
   return ext == ".vst3";
 }
 
+fs::path current_module_dir() {
+#ifdef __APPLE__
+  Dl_info info{};
+  if (dladdr(reinterpret_cast<const void*>(&current_module_dir), &info) && info.dli_fname) {
+    std::error_code ec;
+    fs::path p = fs::weakly_canonical(fs::path(info.dli_fname), ec);
+    return ec ? fs::path(info.dli_fname).parent_path() : p.parent_path();
+  }
+  uint32_t sz = 0;
+  _NSGetExecutablePath(nullptr, &sz);
+  if (sz > 0) {
+    std::string buf(sz, '\0');
+    if (_NSGetExecutablePath(buf.data(), &sz) == 0) {
+      std::error_code ec;
+      fs::path p = fs::weakly_canonical(fs::path(buf.c_str()), ec);
+      return p.parent_path();
+    }
+  }
+#elif defined(_WIN32)
+  HMODULE mod = nullptr;
+  if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                             GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                         reinterpret_cast<LPCWSTR>(&current_module_dir), &mod) &&
+      mod != nullptr) {
+    std::vector<wchar_t> buf(4096, L'\0');
+    DWORD len = GetModuleFileNameW(mod, buf.data(), static_cast<DWORD>(buf.size()));
+    if (len > 0 && len < buf.size()) {
+      return fs::path(buf.data()).parent_path();
+    }
+  }
+#elif defined(__linux__)
+  Dl_info info{};
+  if (dladdr(reinterpret_cast<const void*>(&current_module_dir), &info) && info.dli_fname) {
+    return fs::path(info.dli_fname).parent_path();
+  }
+  char buf[4096]{};
+  const ssize_t n = readlink("/proc/self/exe", buf, sizeof(buf) - 1);
+  if (n > 0) {
+    buf[n] = '\0';
+    return fs::path(buf).parent_path();
+  }
+#endif
+  return {};
+}
+
 fs::path current_executable_dir() {
 #ifdef __APPLE__
   uint32_t sz = 0;
@@ -62,15 +107,11 @@ fs::path current_executable_dir() {
       return p.parent_path();
     }
   }
-  Dl_info info{};
-  if (dladdr(reinterpret_cast<const void*>(&current_executable_dir), &info) && info.dli_fname) {
-    return fs::path(info.dli_fname).parent_path();
-  }
 #elif defined(_WIN32)
-  wchar_t buf[MAX_PATH]{};
-  DWORD len = GetModuleFileNameW(nullptr, buf, MAX_PATH);
-  if (len > 0) {
-    return fs::path(buf).parent_path();
+  std::vector<wchar_t> buf(4096, L'\0');
+  DWORD len = GetModuleFileNameW(nullptr, buf.data(), static_cast<DWORD>(buf.size()));
+  if (len > 0 && len < buf.size()) {
+    return fs::path(buf.data()).parent_path();
   }
 #elif defined(__linux__)
   char buf[4096]{};
@@ -78,10 +119,6 @@ fs::path current_executable_dir() {
   if (n > 0) {
     buf[n] = '\0';
     return fs::path(buf).parent_path();
-  }
-  Dl_info info{};
-  if (dladdr(reinterpret_cast<const void*>(&current_executable_dir), &info) && info.dli_fname) {
-    return fs::path(info.dli_fname).parent_path();
   }
 #endif
   return {};
@@ -146,46 +183,57 @@ fs::path ExternalPluginCatalog::cache_path() const {
 }
 
 fs::path ExternalPluginCatalog::resolve_scanner_executable() {
+  const fs::path mod_dir = current_module_dir();
   const fs::path exe_dir = current_executable_dir();
+  std::error_code ec;
+  auto exists_file = [&](const fs::path& p) { return !p.empty() && fs::exists(p, ec); };
 #ifdef __APPLE__
   const char* bin_name = "namstage_vst3_scanner";
-  // 1) Inside NamStage.app/Contents/MacOS -> ../Helpers/namstage_vst3_scanner
-  if (!exe_dir.empty()) {
-    const fs::path helpers = exe_dir.parent_path() / "Helpers" / bin_name;
-    std::error_code ec;
-    if (fs::exists(helpers, ec)) return helpers;
-    const fs::path sibling = exe_dir / bin_name;
-    if (fs::exists(sibling, ec)) return sibling;
-    // Also check build/artifacts when running tests from build root
-    const fs::path in_artifacts = exe_dir / "artifacts" / bin_name;
-    if (fs::exists(in_artifacts, ec)) return in_artifacts;
+  for (const fs::path* base : {&mod_dir, &exe_dir}) {
+    if (base->empty()) continue;
+    // 1) Inside bundle Contents/MacOS -> ../Helpers/namstage_vst3_scanner
+    const fs::path helpers = base->parent_path() / "Helpers" / bin_name;
+    if (exists_file(helpers)) return helpers;
+    const fs::path sibling = *base / bin_name;
+    if (exists_file(sibling)) return sibling;
+    const fs::path in_artifacts = *base / "artifacts" / bin_name;
+    if (exists_file(in_artifacts)) return in_artifacts;
   }
+  const fs::path app_helper("/Applications/NamStage.app/Contents/Helpers/namstage_vst3_scanner");
+  if (exists_file(app_helper)) return app_helper;
 #elif defined(_WIN32)
   const char* bin_name = "namstage_vst3_scanner.exe";
-  if (!exe_dir.empty()) {
-    const fs::path sibling = exe_dir / bin_name;
-    std::error_code ec;
-    if (fs::exists(sibling, ec)) return sibling;
-    const fs::path in_artifacts = exe_dir / "artifacts" / bin_name;
-    if (fs::exists(in_artifacts, ec)) return in_artifacts;
+  for (const fs::path* base : {&mod_dir, &exe_dir}) {
+    if (base->empty()) continue;
+    const fs::path sibling = *base / bin_name;
+    if (exists_file(sibling)) return sibling;
+    // Bundle layout: NamStage.vst3\Contents\x86_64-win -> ..\Helpers\namstage_vst3_scanner.exe
+    const fs::path helpers = base->parent_path() / "Helpers" / bin_name;
+    if (exists_file(helpers)) return helpers;
+    const fs::path in_artifacts = *base / "artifacts" / bin_name;
+    if (exists_file(in_artifacts)) return in_artifacts;
   }
+  for (const char* env_var : {"ProgramW6432", "ProgramFiles"}) {
+    if (const char* pf = std::getenv(env_var); pf && *pf != '\0') {
+      const fs::path installed = fs::path(pf) / "NamStage" / bin_name;
+      if (exists_file(installed)) return installed;
+    }
+  }
+  const fs::path default_installed("C:/Program Files/NamStage/namstage_vst3_scanner.exe");
+  if (exists_file(default_installed)) return default_installed;
 #elif defined(__linux__)
   const char* bin_name = "namstage_vst3_scanner";
-  std::error_code ec;
-  if (!exe_dir.empty()) {
-    const fs::path sibling = exe_dir / bin_name;
-    if (fs::exists(sibling, ec)) return sibling;
-    const fs::path in_artifacts = exe_dir / "artifacts" / bin_name;
-    if (fs::exists(in_artifacts, ec)) return in_artifacts;
-  }
-  Dl_info info{};
-  if (dladdr(reinterpret_cast<const void*>(&current_executable_dir), &info) && info.dli_fname) {
-    const fs::path mod_dir = fs::path(info.dli_fname).parent_path();
-    const fs::path sibling = mod_dir / bin_name;
-    if (fs::exists(sibling, ec)) return sibling;
+  for (const fs::path* base : {&mod_dir, &exe_dir}) {
+    if (base->empty()) continue;
+    const fs::path sibling = *base / bin_name;
+    if (exists_file(sibling)) return sibling;
+    const fs::path helpers = base->parent_path() / "Helpers" / bin_name;
+    if (exists_file(helpers)) return helpers;
+    const fs::path in_artifacts = *base / "artifacts" / bin_name;
+    if (exists_file(in_artifacts)) return in_artifacts;
   }
   const fs::path sys_bin("/usr/local/lib/namstage/namstage_vst3_scanner");
-  if (fs::exists(sys_bin, ec)) return sys_bin;
+  if (exists_file(sys_bin)) return sys_bin;
 #endif
   return {};
 }
@@ -596,6 +644,17 @@ void ExternalPluginCatalog::run_scan(bool force_full) {
 #endif
 
   const auto bundles = discover_vst3_bundles();
+  if (scanner_exe.empty() && !bundles.empty()) {
+    std::lock_guard<std::mutex> lk(mutex_);
+    if (!next_entries.empty()) {
+      sort_entries(next_entries);
+      entries_ = std::move(next_entries);
+    }
+    scan_status_ = "VST3 scanner helper not found. Reinstall NamStage.";
+    entries_rev_.fetch_add(1, std::memory_order_release);
+    scan_progress_.store(1.0f, std::memory_order_release);
+    return;
+  }
   const size_t total = std::max<size_t>(1, bundles.size());
   size_t newly_added_since_publish = 0;
   auto last_publish = std::chrono::steady_clock::now();
