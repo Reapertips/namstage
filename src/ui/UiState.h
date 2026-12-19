@@ -46,6 +46,7 @@ struct SceneSlotSnapshot {
   int32_t asset_idx = 0;
   int32_t asset_idx_b = 0;
   std::string custom_path;
+  std::string ext_fx_state_b64;
   std::array<bool, dsp::kMaxSlotToggles> toggles{false, false, false};
   std::array<double, dsp::kMaxSlotParams> params{};
 };
@@ -284,6 +285,11 @@ struct UiSnapshot {
   bool ext_fx_scanning = false;
   float ext_fx_scan_progress = 0.0f;
   std::string ext_fx_scan_status;
+  size_t ext_fx_skipped_count = 0;
+  std::vector<std::string> ext_fx_favorites;
+  std::vector<std::string> ext_fx_recents;
+  std::vector<std::string> ext_fx_custom_dirs;
+  std::vector<extfx::SavedExternalPedal> ext_fx_saved_pedals;
 
   std::vector<assets::UserAssetEntry> user_nams;
   std::vector<assets::UserAssetEntry> user_irs;
@@ -305,6 +311,8 @@ struct UiSnapshot {
   int eq_listening_notch = -1;
   bool eq_fizz_spectrum_active = false;
   std::array<float, kEqSpectrumBins> eq_fizz_spectrum{};
+  bool mb_spectrum_active = false;
+  std::array<float, kEqSpectrumBins> mb_spectrum{};
   static constexpr size_t kWidenerScopeSamples = 256;
   bool widener_scope_active = false;
   float widener_correlation = 1.0f;
@@ -507,6 +515,7 @@ class UiHostBridge {
   virtual void set_input_coach_suppressed(bool /*suppressed*/) {}
   virtual void set_eq_listening_notch(int32_t /*uid*/, int /*notch_idx*/) {}
   virtual void set_eq_analyzer_active(int32_t /*uid*/, bool /*active*/) {}
+  virtual void set_mb_analyzer_active(int32_t /*uid*/, bool /*active*/) {}
   virtual void set_widener_scope_active(int32_t /*uid*/, bool /*active*/) {}
 
   // TONE3000 OAuth Select Flow (v0.9 Phase 2)
@@ -667,7 +676,7 @@ class UiHostBridge {
     return false;
   }
   virtual void clear_external_plugin(int32_t /*slot_uid*/) {}
-  virtual void open_external_plugin_ui(int32_t /*slot_uid*/) {}
+  virtual bool open_external_plugin_ui(int32_t /*slot_uid*/) { return false; }
   virtual void close_external_plugin_ui(int32_t /*slot_uid*/) {}
   virtual std::vector<extfx::ExternalParamInfo> list_external_slot_params(int32_t /*slot_uid*/) const {
     return {};
@@ -675,6 +684,25 @@ class UiHostBridge {
   virtual void bind_external_quick_knob(int32_t /*slot_uid*/, size_t /*knob_idx*/,
                                         uint32_t /*param_id*/, const std::string& /*label*/) {}
   virtual void clear_external_quick_knob(int32_t /*slot_uid*/, size_t /*knob_idx*/) {}
+  virtual void swap_external_quick_knobs(int32_t /*slot_uid*/, size_t /*a*/, size_t /*b*/) {}
+  virtual void set_external_pedal_color(int32_t /*slot_uid*/, uint8_t /*color_idx*/) {}
+  virtual void toggle_external_plugin_favorite(const std::string& /*uid*/) {}
+  virtual bool save_external_as_pedal(int32_t /*slot_uid*/, const std::string& /*name*/) {
+    return false;
+  }
+  virtual bool load_saved_external_pedal(const std::string& /*pedal_id*/,
+                                         int /*insert_gap_idx*/ = -1) {
+    return false;
+  }
+  virtual bool rename_saved_external_pedal(const std::string& /*pedal_id*/,
+                                           const std::string& /*new_name*/) {
+    return false;
+  }
+  virtual bool duplicate_saved_external_pedal(const std::string& /*pedal_id*/) { return false; }
+  virtual void set_saved_external_pedal_color(const std::string& /*pedal_id*/,
+                                              uint8_t /*color_idx*/) {}
+  virtual void delete_saved_external_pedal(const std::string& /*pedal_id*/) {}
+  virtual bool request_add_custom_vst3_dir() { return false; }
 
   // MIDI Mapping (Standalone + Plugin)
   virtual void start_midi_learn_preset(const std::string& /*preset_id*/,

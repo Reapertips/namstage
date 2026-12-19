@@ -846,10 +846,10 @@ class DspChain {
         coach_raw_max_ = std::max(coach_raw_max_, coach_blk_raw_pk);
         coach_eff_max_ = std::max(coach_eff_max_, eff_pk);
 
-        if (coach_blk_raw_pk >= 0.944f) {  // >= -0.5 dBFS pre-gain (interface clipping)
+        if (coach_blk_raw_pk >= 0.990f) {  // >= -0.09 dBFS pre-gain (sustained interface clipping)
           coach_raw_clip_samples_ += nframes;
         } else if (in_gain_db_ >= 3.0 && coach_blk_raw_pk < 0.85f &&
-                   coach_blk_post_pk >= 0.891f) {  // Input knob boosting clean DI >= -1 dBFS
+                   coach_blk_post_pk >= 0.985f) {  // Input knob hard-clipping clean DI
           coach_post_clip_samples_ += nframes;
         }
 
@@ -862,14 +862,14 @@ class DspChain {
           coach_healthy_samples_ = 0u;
         }
 
-        const uint32_t clip_thresh = std::max(128u, static_cast<uint32_t>(0.04 * sr_u));
+        const uint32_t clip_thresh = std::max(256u, static_cast<uint32_t>(0.20 * sr_u));
         if (coach_raw_clip_samples_ >= clip_thresh &&
-            coach_playing_samples_ >= static_cast<uint32_t>(1.5 * sr_u)) {
+            coach_playing_samples_ >= static_cast<uint32_t>(4.0 * sr_u)) {
           const float db = static_cast<float>(20.0 * std::log10(std::max(coach_raw_max_, 1.0e-6f)));
           coach_peak_db_.store(db, std::memory_order_relaxed);
           coach_state_.store(2u, std::memory_order_release);
         } else if (coach_post_clip_samples_ >= clip_thresh && in_gain_db_ >= 3.0 &&
-                   coach_playing_samples_ >= static_cast<uint32_t>(2.5 * sr_u)) {
+                   coach_playing_samples_ >= static_cast<uint32_t>(4.0 * sr_u)) {
           const float db = static_cast<float>(20.0 * std::log10(std::max(coach_raw_max_, 1.0e-6f)));
           coach_peak_db_.store(db, std::memory_order_relaxed);
           coach_state_.store(3u, std::memory_order_release);

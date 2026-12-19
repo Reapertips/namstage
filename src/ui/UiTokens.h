@@ -472,6 +472,26 @@ inline ModuleFamilyPalette module_family_palette(dsp::ModuleType type) noexcept 
   }
 }
 
+inline constexpr size_t kNumExtFxColors = 6;
+
+inline const char* extfx_color_name(uint8_t idx) noexcept {
+  static constexpr const char* kNames[kNumExtFxColors] = {
+      "Slate Blue", "Seafoam", "Dusty Plum", "Terracotta", "Oxblood", "Olive"};
+  return kNames[idx % kNumExtFxColors];
+}
+
+inline ModuleFamilyPalette extfx_color_palette(uint8_t idx) noexcept {
+  switch (idx % kNumExtFxColors) {
+    case 1: return module_family_palette(dsp::ModuleType::kSwell);       // Seafoam
+    case 2: return module_family_palette(dsp::ModuleType::kReverb);      // Dusty Plum
+    case 3: return module_family_palette(dsp::ModuleType::kPhaser);      // Terracotta
+    case 4: return module_family_palette(dsp::ModuleType::kFuzz);        // Oxblood
+    case 5: return module_family_palette(dsp::ModuleType::kAutoWah);     // Olive
+    case 0:
+    default: return module_family_palette(dsp::ModuleType::kExternalFx); // Slate Blue
+  }
+}
+
 namespace colors_compat {
 }  // namespace colors_compat
 

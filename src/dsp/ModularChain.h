@@ -1095,6 +1095,18 @@ class ModularChain {
     return eq_[idx] ? eq_[idx]->copy_analyzer_samples(dst_1024, out_sr) : false;
   }
 
+  void set_mb_analyzer_enabled(size_t inst, bool on) noexcept {
+    const size_t idx = std::min(inst, kMaxFxSlots - 1);
+    if (mb_drive_[idx]) {
+      mb_drive_[idx]->set_analyzer_enabled(on);
+    }
+  }
+
+  bool read_mb_analyzer_samples(size_t inst, float* dst_1024, double& out_sr) const noexcept {
+    const size_t idx = std::min(inst, kMaxFxSlots - 1);
+    return mb_drive_[idx] ? mb_drive_[idx]->copy_analyzer_samples(dst_1024, out_sr) : false;
+  }
+
   void set_widener_scope_enabled(size_t inst, bool on) noexcept {
     const size_t idx = std::min(inst, kMaxFxSlots - 1);
     if (widener_[idx]) {

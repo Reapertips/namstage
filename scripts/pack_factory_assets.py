@@ -29,6 +29,7 @@ TEMPLATE_ROOT = os.environ.get(
 )
 WORKBENCH_JSON = os.path.join(TEMPLATE_ROOT, "_claude/tone_audition/workbench_presets.json")
 NAM_DIR = os.path.join(TEMPLATE_ROOT, "_claude/tone_audition/nam")
+SOURCE_NAMS_DIR = os.path.join(REPO_ROOT, "assets/source_nams")
 IR_08_PATH = os.path.join(TEMPLATE_ROOT, "pkg_staging/Data/rt_mm_irs/08_RT_Guitar_Cab_IR.wav")
 IR_09_39_DIR = os.path.join(TEMPLATE_ROOT, "_claude/tone_audition/irs/rt_mm_cabs")
 
@@ -236,6 +237,8 @@ def make_ir_labels(filename: str) -> tuple[str, str, str]:
 
 
 def nam_provenance(filename: str) -> tuple[str, str]:
+    if filename == "RT-RyanLafford-Clean.nam":
+        return ("Ryan Lafford via TONE3000 (`t3k_id: 968225`, permitted by author)", "MIT / Author OK")
     if filename == "riffsmith-clean.nam":
         return ("Fannon/nam-grid (`riffsmith-clean.nam`)", "MIT")
     if filename.startswith("AMP-") or filename.startswith("FX-"):
@@ -569,6 +572,56 @@ def main() -> int:
             }
         )
 
+    # Append extra repo-local factory amp captures (outside workbench_presets.json)
+    extra_amp_specs = [
+        ("clean_10", "US Modeler Clean", "clean", "RT-RyanLafford-Clean.nam", 0.0, 0.0),
+    ]
+    for amp_id, disp_name, cat, fn, in_trim, out_trim in extra_amp_specs:
+        path = os.path.join(SOURCE_NAMS_DIR, fn)
+        raw_bytes = open(path, "rb").read()
+        j = json.loads(raw_bytes)
+        if j.get("architecture") != "SlimmableContainer":
+            raise RuntimeError(f"{fn}: expected SlimmableContainer, got {j.get('architecture')}")
+        subs = j["config"]["submodels"]
+        if not subs:
+            raise RuntimeError(f"{fn}: empty submodels")
+        sub = subs[-1]["model"]
+        if sub.get("architecture") != "WaveNet":
+            raise RuntimeError(f"{fn}: expected WaveNet submodel, got {sub.get('architecture')}")
+        sr = int(sub.get("sample_rate") or j.get("sample_rate") or 48000)
+        if sr != 48000:
+            raise RuntimeError(f"{fn}: expected sample_rate 48000, got {sr}")
+        weights = sub["weights"]
+        if len(weights) != 12146:
+            raise RuntimeError(f"{fn}: expected 12146 weights, got {len(weights)}")
+        cfg_copy = json.loads(json.dumps(sub["config"]))
+        head_scale = float(cfg_copy.pop("head_scale"))
+        cfg_canonical = json.dumps(cfg_copy, sort_keys=True, separators=(",", ":"))
+        cfg_hash = sha256_bytes(cfg_canonical.encode("utf-8"))
+        if cfg_hash != expected_config_hash:
+            raise RuntimeError(f"{fn}: WaveNet config hash mismatch ({cfg_hash} != {expected_config_hash})")
+        loudness = float(sub.get("metadata", {}).get("loudness", j.get("metadata", {}).get("loudness", -18.0)))
+        nam_index_by_file[fn] = len(nam_records)
+        nam_records.append(
+            {
+                "filename": fn,
+                "sha256": sha256_bytes(raw_bytes),
+                "weights": [float(w) for w in weights],
+                "head_scale": head_scale,
+                "loudness_db": loudness,
+                "sample_rate": sr,
+            }
+        )
+        amps.append(
+            {
+                "id": amp_id,
+                "preset_name": disp_name,
+                "role": cat,
+                "nam": fn,
+                "params": {},
+            }
+        )
+
     # Append 4 MIT-licensed guitarlum/VoLum Drive Pedal NAM models (indices 38..41)
     drive_specs = [
         ("drive_klon", "Mythic Boost", "Mythic", "FX-Minotaur-Klon-1.nam", 0.0, 0.4),
@@ -876,6 +929,7 @@ def main() -> int:
         "clean_07": 10.5619,
         "clean_08": 6.2763,
         "clean_09": 7.7993,
+        "clean_10": 0.0000,
     }
     role_enum = {
         "dist": "AssetCategory::kDist",

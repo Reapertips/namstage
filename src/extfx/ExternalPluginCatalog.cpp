@@ -131,6 +131,81 @@ std::string to_lower_copy(const std::string& s) {
   return out;
 }
 
+std::string trim_copy(std::string s) {
+  auto is_ws = [](unsigned char c) { return std::isspace(c) != 0; };
+  while (!s.empty() && is_ws(static_cast<unsigned char>(s.front()))) s.erase(s.begin());
+  while (!s.empty() && is_ws(static_cast<unsigned char>(s.back()))) s.pop_back();
+  return s;
+}
+
+std::vector<fs::path> read_reaper_vst_dirs() {
+  std::vector<fs::path> out;
+  fs::path ini_path;
+#ifdef _WIN32
+  if (const char* appdata = std::getenv("APPDATA"); appdata && *appdata != '\0') {
+    ini_path = fs::path(appdata) / "REAPER" / "reaper.ini";
+  }
+#elif defined(__APPLE__)
+  if (const char* home = std::getenv("HOME"); home && *home != '\0') {
+    ini_path = fs::path(home) / "Library" / "Application Support" / "REAPER" / "reaper.ini";
+  }
+#elif defined(__linux__)
+  const char* xdg = std::getenv("XDG_CONFIG_HOME");
+  const char* home = std::getenv("HOME");
+  if (xdg && *xdg != '\0') {
+    ini_path = fs::path(xdg) / "REAPER" / "reaper.ini";
+  } else if (home && *home != '\0') {
+    ini_path = fs::path(home) / ".config" / "REAPER" / "reaper.ini";
+  }
+#endif
+  if (ini_path.empty()) return out;
+  std::error_code ec;
+  if (!fs::exists(ini_path, ec) || !fs::is_regular_file(ini_path, ec)) return out;
+
+  std::ifstream ifs(ini_path);
+  if (!ifs.is_open()) return out;
+
+  bool in_reaper_section = false;
+  std::string line;
+  while (std::getline(ifs, line)) {
+    if (!line.empty() && line.back() == '\r') line.pop_back();
+    const std::string trimmed = trim_copy(line);
+    if (trimmed.empty() || trimmed[0] == '#' || trimmed[0] == ';') continue;
+    if (trimmed.front() == '[' && trimmed.back() == ']') {
+      in_reaper_section = (to_lower_copy(trimmed) == "[reaper]");
+      continue;
+    }
+    if (!in_reaper_section) continue;
+    const size_t eq = trimmed.find('=');
+    if (eq == std::string::npos) continue;
+    const std::string key = to_lower_copy(trim_copy(trimmed.substr(0, eq)));
+    if (key != "vstpath64" && key != "vstpath") continue;
+    const std::string val = trimmed.substr(eq + 1);
+    size_t pos = 0;
+    while (pos <= val.size()) {
+      const size_t semi = val.find(';', pos);
+      const std::string raw_dir =
+          trim_copy(val.substr(pos, semi == std::string::npos ? std::string::npos : semi - pos));
+      if (!raw_dir.empty()) {
+        std::string cleaned = raw_dir;
+        if (cleaned.size() >= 2 && cleaned.front() == '"' && cleaned.back() == '"') {
+          cleaned = cleaned.substr(1, cleaned.size() - 2);
+        }
+        if (!cleaned.empty()) {
+          fs::path p(cleaned);
+          std::error_code dec;
+          if (fs::exists(p, dec) && fs::is_directory(p, dec)) {
+            out.push_back(std::move(p));
+          }
+        }
+      }
+      if (semi == std::string::npos) break;
+      pos = semi + 1;
+    }
+  }
+  return out;
+}
+
 }  // namespace
 
 ExternalPluginCatalog::ExternalPluginCatalog() = default;
@@ -251,6 +326,9 @@ std::vector<fs::path> ExternalPluginCatalog::default_vst3_search_dirs() {
   } else {
     dirs.emplace_back("C:/Program Files/Common Files/VST3");
   }
+  if (const char* cp64 = std::getenv("CommonProgramW6432")) {
+    dirs.push_back(fs::path(cp64) / "VST3");
+  }
   if (const char* local = std::getenv("LOCALAPPDATA")) {
     dirs.push_back(fs::path(local) / "Programs" / "Common" / "VST3");
   }
@@ -261,25 +339,88 @@ std::vector<fs::path> ExternalPluginCatalog::default_vst3_search_dirs() {
   dirs.emplace_back("/usr/local/lib/vst3");
   dirs.emplace_back("/usr/lib/vst3");
 #endif
-  return dirs;
+
+  // Also include any custom plugin paths configured in REAPER's reaper.ini (vstpath64 / vstpath).
+  for (auto& rp : read_reaper_vst_dirs()) {
+    dirs.push_back(std::move(rp));
+  }
+
+  // Deduplicate while preserving order.
+  std::vector<fs::path> unique_dirs;
+  std::vector<std::string> seen;
+  for (auto& d : dirs) {
+    std::string key = d.lexically_normal().string();
+#ifdef _WIN32
+    key = to_lower_copy(key);
+#endif
+    while (key.size() > 3 && (key.back() == '/' || key.back() == '\\')) key.pop_back();
+    if (std::find(seen.begin(), seen.end(), key) == seen.end()) {
+      seen.push_back(std::move(key));
+      unique_dirs.push_back(std::move(d));
+    }
+  }
+  return unique_dirs;
 }
 
-std::vector<fs::path> ExternalPluginCatalog::discover_vst3_bundles() {
+std::vector<fs::path> ExternalPluginCatalog::all_vst3_search_dirs() const {
+  std::vector<fs::path> dirs = default_vst3_search_dirs();
+  {
+    std::lock_guard<std::mutex> lk(mutex_);
+    for (const auto& cd : custom_dirs_) {
+      if (!cd.empty()) dirs.emplace_back(cd);
+    }
+  }
+  std::vector<fs::path> unique_dirs;
+  std::vector<std::string> seen;
+  for (auto& d : dirs) {
+    std::string key = d.lexically_normal().string();
+#ifdef _WIN32
+    key = to_lower_copy(key);
+#endif
+    while (key.size() > 3 && (key.back() == '/' || key.back() == '\\')) key.pop_back();
+    if (std::find(seen.begin(), seen.end(), key) == seen.end()) {
+      seen.push_back(std::move(key));
+      unique_dirs.push_back(std::move(d));
+    }
+  }
+  return unique_dirs;
+}
+
+std::vector<fs::path> ExternalPluginCatalog::discover_vst3_bundles() const {
   std::vector<fs::path> bundles;
-  for (const auto& root : default_vst3_search_dirs()) {
+  for (const auto& root : all_vst3_search_dirs()) {
     std::error_code ec;
     if (!fs::exists(root, ec) || !fs::is_directory(root, ec)) continue;
     fs::recursive_directory_iterator it(
         root, fs::directory_options::skip_permission_denied, ec);
     fs::recursive_directory_iterator end;
-    while (it != end) {
+    while (!ec && it != end) {
+      std::error_code entry_ec;
       const fs::path p = it->path();
       if (has_vst3_extension_ci(p)) {
-        bundles.push_back(p);
-        it.disable_recursion_pending();
+        const bool is_file = fs::is_regular_file(p, entry_ec);
+        entry_ec.clear();
+        const bool is_dir = fs::is_directory(p, entry_ec);
+        entry_ec.clear();
+        if (is_file) {
+          bundles.push_back(p);
+        } else if (is_dir) {
+          // Only treat a .vst3 directory as a bundle if it actually contains Contents/.
+          // Otherwise it is just a subfolder named *.vst3 and we keep recursing into it!
+          const bool has_contents = fs::exists(p / "Contents", entry_ec);
+          entry_ec.clear();
+          if (has_contents) {
+            bundles.push_back(p);
+            it.disable_recursion_pending();
+          }
+        }
       }
       it.increment(ec);
-      if (ec) break;
+      if (ec) {
+        // Don't abort the entire scan tree on one unreadable subfolder/entry if recoverable.
+        ec.clear();
+        break;
+      }
     }
   }
   std::sort(bundles.begin(), bundles.end());
@@ -332,7 +473,7 @@ bool ExternalPluginCatalog::run_scanner_subprocess(const fs::path& scanner_exe,
   close(pipefd[1]);
   fcntl(pipefd[0], F_SETFL, O_NONBLOCK);
 
-  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(15);
   bool eof = false;
   bool timed_out = false;
   int status = 0;
@@ -376,7 +517,7 @@ bool ExternalPluginCatalog::run_scanner_subprocess(const fs::path& scanner_exe,
   close(pipefd[0]);
 
   if (timed_out) {
-    out_error = "Scanner timeout (5s)";
+    out_error = "Scanner timeout (15s)";
     return false;
   }
   if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
@@ -422,13 +563,13 @@ bool ExternalPluginCatalog::run_scanner_subprocess(const fs::path& scanner_exe,
   if (nul_err != INVALID_HANDLE_VALUE) CloseHandle(nul_err);
   CloseHandle(write_pipe);
 
-  const DWORD wait_res = WaitForSingleObject(pi.hProcess, 5000);
+  const DWORD wait_res = WaitForSingleObject(pi.hProcess, 15000);
   if (wait_res == WAIT_TIMEOUT) {
     TerminateProcess(pi.hProcess, 1);
     CloseHandle(pi.hProcess);
     CloseHandle(pi.hThread);
     CloseHandle(read_pipe);
-    out_error = "Scanner timeout (5s)";
+    out_error = "Scanner timeout (15s)";
     return false;
   }
 
@@ -512,19 +653,49 @@ void ExternalPluginCatalog::load_cache() {
     }
   }
 
+  std::vector<std::string> loaded_custom, loaded_favs, loaded_recents;
+  if (j.contains("custom_dirs") && j["custom_dirs"].is_array()) {
+    for (const auto& item : j["custom_dirs"]) {
+      if (item.is_string() && !item.get<std::string>().empty()) {
+        loaded_custom.push_back(item.get<std::string>());
+      }
+    }
+  }
+  if (j.contains("favorite_uids") && j["favorite_uids"].is_array()) {
+    for (const auto& item : j["favorite_uids"]) {
+      if (item.is_string() && !item.get<std::string>().empty()) {
+        loaded_favs.push_back(item.get<std::string>());
+      }
+    }
+  }
+  if (j.contains("recent_uids") && j["recent_uids"].is_array()) {
+    for (const auto& item : j["recent_uids"]) {
+      if (item.is_string() && !item.get<std::string>().empty()) {
+        loaded_recents.push_back(item.get<std::string>());
+      }
+    }
+  }
+
   std::lock_guard<std::mutex> lk(mutex_);
   entries_ = std::move(loaded_entries);
   blacklist_ = std::move(loaded_bl);
+  custom_dirs_ = std::move(loaded_custom);
+  favorite_uids_ = std::move(loaded_favs);
+  recent_uids_ = std::move(loaded_recents);
   entries_rev_.fetch_add(1, std::memory_order_release);
 }
 
 void ExternalPluginCatalog::save_cache() const {
   std::vector<ExternalPluginEntry> snap_entries;
   std::vector<BlacklistRecord> snap_bl;
+  std::vector<std::string> snap_custom, snap_favs, snap_recents;
   {
     std::lock_guard<std::mutex> lk(mutex_);
     snap_entries = entries_;
     snap_bl = blacklist_;
+    snap_custom = custom_dirs_;
+    snap_favs = favorite_uids_;
+    snap_recents = recent_uids_;
   }
   const fs::path p = cache_path();
   std::error_code ec;
@@ -556,6 +727,9 @@ void ExternalPluginCatalog::save_cache() const {
       {"version", 1},
       {"entries", std::move(earr)},
       {"blacklist", std::move(barr)},
+      {"custom_dirs", std::move(snap_custom)},
+      {"favorite_uids", std::move(snap_favs)},
+      {"recent_uids", std::move(snap_recents)},
   };
   std::ofstream ofs(p);
   if (ofs.is_open()) {
@@ -790,12 +964,109 @@ bool ExternalPluginCatalog::find_by_uid_or_path(
   return false;
 }
 
+bool ExternalPluginCatalog::find_smart_fallback(
+    const std::string& uid, const std::string& path,
+    const std::string& name, const std::string& vendor,
+    ExternalPluginFormat fmt, ExternalPluginEntry& out) const {
+  if (find_by_uid_or_path(uid, path, fmt, out)) return true;
+  if (name.empty()) return false;
+  std::lock_guard<std::mutex> lk(mutex_);
+  const std::string ln = to_lower_copy(name);
+  const std::string lv = to_lower_copy(vendor);
+  if (!lv.empty()) {
+    for (const auto& e : entries_) {
+      if (fmt != ExternalPluginFormat::kNone && e.format != fmt) continue;
+      if (to_lower_copy(e.name) == ln && to_lower_copy(e.vendor) == lv) {
+        out = e;
+        return true;
+      }
+    }
+  }
+  for (const auto& e : entries_) {
+    if (fmt != ExternalPluginFormat::kNone && e.format != fmt) continue;
+    if (to_lower_copy(e.name) == ln) {
+      out = e;
+      return true;
+    }
+  }
+  return false;
+}
+
 std::vector<std::string> ExternalPluginCatalog::blacklisted_paths() const {
   std::lock_guard<std::mutex> lk(mutex_);
   std::vector<std::string> out;
   out.reserve(blacklist_.size());
   for (const auto& b : blacklist_) out.push_back(b.path);
   return out;
+}
+
+size_t ExternalPluginCatalog::skipped_count() const {
+  std::lock_guard<std::mutex> lk(mutex_);
+  return blacklist_.size();
+}
+
+std::vector<std::string> ExternalPluginCatalog::custom_vst3_dirs() const {
+  std::lock_guard<std::mutex> lk(mutex_);
+  return custom_dirs_;
+}
+
+void ExternalPluginCatalog::add_custom_vst3_dir(const fs::path& dir) {
+  const std::string s = dir.lexically_normal().string();
+  if (s.empty()) return;
+  {
+    std::lock_guard<std::mutex> lk(mutex_);
+    if (std::find(custom_dirs_.begin(), custom_dirs_.end(), s) == custom_dirs_.end()) {
+      custom_dirs_.push_back(s);
+    }
+  }
+  save_cache();
+}
+
+void ExternalPluginCatalog::remove_custom_vst3_dir(const fs::path& dir) {
+  const std::string s = dir.lexically_normal().string();
+  {
+    std::lock_guard<std::mutex> lk(mutex_);
+    custom_dirs_.erase(std::remove(custom_dirs_.begin(), custom_dirs_.end(), s), custom_dirs_.end());
+  }
+  save_cache();
+}
+
+std::vector<std::string> ExternalPluginCatalog::favorite_uids() const {
+  std::lock_guard<std::mutex> lk(mutex_);
+  return favorite_uids_;
+}
+
+void ExternalPluginCatalog::toggle_favorite_uid(const std::string& uid) {
+  if (uid.empty()) return;
+  {
+    std::lock_guard<std::mutex> lk(mutex_);
+    auto it = std::find(favorite_uids_.begin(), favorite_uids_.end(), uid);
+    if (it != favorite_uids_.end()) {
+      favorite_uids_.erase(it);
+    } else {
+      favorite_uids_.push_back(uid);
+    }
+    entries_rev_.fetch_add(1, std::memory_order_release);
+  }
+  save_cache();
+}
+
+std::vector<std::string> ExternalPluginCatalog::recent_uids() const {
+  std::lock_guard<std::mutex> lk(mutex_);
+  return recent_uids_;
+}
+
+void ExternalPluginCatalog::record_recent_uid(const std::string& uid) {
+  if (uid.empty()) return;
+  {
+    std::lock_guard<std::mutex> lk(mutex_);
+    recent_uids_.erase(std::remove(recent_uids_.begin(), recent_uids_.end(), uid),
+                       recent_uids_.end());
+    recent_uids_.insert(recent_uids_.begin(), uid);
+    if (recent_uids_.size() > 6u) recent_uids_.resize(6u);
+    entries_rev_.fetch_add(1, std::memory_order_release);
+  }
+  save_cache();
 }
 
 std::string ExternalPluginCatalog::scan_status_label() const {

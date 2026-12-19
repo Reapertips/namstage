@@ -24,19 +24,20 @@ inline constexpr FactoryAmpDesc kFactoryAmps[] = {
     {"clean_02", "[CLEAN] US Deluxe Clean", "US Deluxe Clean", AssetCategory::kClean, 14u, -9.6000, 9.1500},
     {"clean_03", "[CLEAN] Sunset Clean Ch1", "Sunset Clean Ch1", AssetCategory::kClean, 15u, -0.9600, 11.9700},
     {"clean_04", "[CLEAN] Herb 180 Clean", "Herb 180 Clean", AssetCategory::kClean, 16u, -0.9600, 13.5000},
+    {"clean_10", "[CLEAN] US Modeler Clean", "US Modeler Clean", AssetCategory::kClean, 17u, 0.0000, 0.0000},
 };
 
 inline constexpr FactoryDriveDesc kFactoryDrives[] = {
-    {"drive_klon", "Mythic Boost", "Mythic", 17u, 0.0000, 0.4000},
-    {"drive_halcyon", "Adaptive 808", "Adapt", 18u, 0.0000, -2.0000},
-    {"drive_mash", "Studio Mash", "Mash", 19u, 0.0000, -3.0000},
-    {"drive_revival", "Valve Preamp", "Valve", 20u, 0.0000, -11.6000},
+    {"drive_klon", "Mythic Boost", "Mythic", 18u, 0.0000, 0.4000},
+    {"drive_halcyon", "Adaptive 808", "Adapt", 19u, 0.0000, -2.0000},
+    {"drive_mash", "Studio Mash", "Mash", 20u, 0.0000, -3.0000},
+    {"drive_revival", "Valve Preamp", "Valve", 21u, 0.0000, -11.6000},
 };
 
 inline constexpr FactoryFuzzDesc kFactoryFuzzes[] = {
-    {"fuzz_jhs_bender", "Brit Bender", "Brit", "Vintage Brit Fuzz (MIT)", "FX-JHS-Bender-1.nam", 21u, 0.0000, 0.0000},
-    {"fuzz_fatbee", "Honey Buzz", "Buzz", "Buzzing JFET Fuzz (MIT)", "FX-Beetronics-Fatbee-1.nam", 22u, 0.0000, 0.0000},
-    {"fuzz_pettyjohn_nuke", "Atomic Fuzz", "Atomic", "Silicon Overdrive Fuzz (MIT)", "FX-PettyJohn-Nuke-1.nam", 23u, 0.0000, 0.0000},
+    {"fuzz_jhs_bender", "Brit Bender", "Brit", "Vintage Brit Fuzz (MIT)", "FX-JHS-Bender-1.nam", 22u, 0.0000, 0.0000},
+    {"fuzz_fatbee", "Honey Buzz", "Buzz", "Buzzing JFET Fuzz (MIT)", "FX-Beetronics-Fatbee-1.nam", 23u, 0.0000, 0.0000},
+    {"fuzz_pettyjohn_nuke", "Atomic Fuzz", "Atomic", "Silicon Overdrive Fuzz (MIT)", "FX-PettyJohn-Nuke-1.nam", 24u, 0.0000, 0.0000},
 };
 
 inline constexpr FactoryIrDesc kFactoryIrs[] = {

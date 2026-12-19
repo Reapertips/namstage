@@ -21,7 +21,7 @@ enum class ExternalSlotStatus : uint8_t {
   kError = 3,
 };
 
-inline constexpr size_t kMaxQuickKnobs = 4;
+inline constexpr size_t kMaxQuickKnobs = 6;
 
 struct ExternalPluginEntry {
   ExternalPluginFormat format = ExternalPluginFormat::kNone;
@@ -60,9 +60,25 @@ struct ExternalSlotMeta {
   std::string error_msg;
   uint32_t latency_samples = 0;
   bool editor_open = false;
+  uint8_t color_idx = 0;  // 0..5 anodized pedal finish (auto-cycled on add)
   std::array<QuickKnobBinding, kMaxQuickKnobs> quick_knobs{};
   uint32_t last_touched_param_id = 0xFFFFFFFFu;
   std::string last_touched_param_name;
+};
+
+struct SavedExternalPedal {
+  std::string id;
+  std::string name;
+  ExternalPluginFormat format = ExternalPluginFormat::kNone;
+  std::string uid;
+  std::string plugin_name;
+  std::string vendor;
+  std::string path;
+  std::string state_b64;
+  uint8_t color_idx = 0;
+  bool phase_invert = false;
+  std::array<double, 9> params{};  // In, Mix, Out, Quick0..5
+  std::array<QuickKnobBinding, kMaxQuickKnobs> quick_knobs{};
 };
 
 inline const char* format_to_string(ExternalPluginFormat fmt) noexcept {

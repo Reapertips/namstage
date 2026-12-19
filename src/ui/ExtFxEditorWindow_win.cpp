@@ -47,7 +47,7 @@ class WinExtFxEditorWindow final : public ExtFxEditorWindow {
   void close() override;
 
   void resize_content_to(int32_t w, int32_t h);
-  LRESULT handle_wnd_proc(UINT msg, WPARAM wp, LPARAM lp);
+  LRESULT handle_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
 
  private:
   HWND hwnd_ = nullptr;
@@ -55,6 +55,7 @@ class WinExtFxEditorWindow final : public ExtFxEditorWindow {
   Steinberg::IPtr<WinPlugFrame> plug_frame_;
   std::function<void()> on_closed_;
   bool open_ = false;
+  bool attached_ = false;
   bool syncing_resize_ = false;
   bool closing_ = false;
 };
@@ -89,7 +90,7 @@ LRESULT CALLBACK extfx_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(self));
   }
   if (self) {
-    return self->handle_wnd_proc(msg, wp, lp);
+    return self->handle_wnd_proc(hwnd, msg, wp, lp);
   }
   return DefWindowProcW(hwnd, msg, wp, lp);
 }
@@ -112,12 +113,13 @@ void ensure_win_class() {
 bool WinExtFxEditorWindow::init_vst3(const std::string& title, Steinberg::IPlugView* view,
                                      std::function<void()> on_closed) {
   if (!view) return false;
-  if (view->isPlatformTypeSupported(Steinberg::kPlatformTypeHWND) != Steinberg::kResultTrue) {
+  vst3_view_ = Steinberg::owned(view);
+  if (vst3_view_->isPlatformTypeSupported(Steinberg::kPlatformTypeHWND) != Steinberg::kResultTrue) {
+    vst3_view_ = nullptr;
     return false;
   }
   ensure_win_class();
   on_closed_ = std::move(on_closed);
-  vst3_view_ = Steinberg::owned(view);
 
   Steinberg::ViewRect vr{0, 0, 800, 520};
   vst3_view_->getSize(&vr);
@@ -145,6 +147,7 @@ bool WinExtFxEditorWindow::init_vst3(const std::string& title, Steinberg::IPlugV
     close();
     return false;
   }
+  attached_ = true;
 
   Steinberg::ViewRect post_vr{0, 0, init_w, init_h};
   if (vst3_view_->getSize(&post_vr) == Steinberg::kResultOk &&
@@ -173,8 +176,11 @@ void WinExtFxEditorWindow::resize_content_to(int32_t w, int32_t h) {
   syncing_resize_ = false;
 }
 
-LRESULT WinExtFxEditorWindow::handle_wnd_proc(UINT msg, WPARAM wp, LPARAM lp) {
+LRESULT WinExtFxEditorWindow::handle_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
   switch (msg) {
+    case WM_NCCREATE:
+      hwnd_ = hwnd;
+      break;
     case WM_SIZE:
       if (!syncing_resize_ && !closing_ && vst3_view_ && wp != SIZE_MINIMIZED) {
         const int32_t w = LOWORD(lp);
@@ -195,7 +201,7 @@ LRESULT WinExtFxEditorWindow::handle_wnd_proc(UINT msg, WPARAM wp, LPARAM lp) {
     default:
       break;
   }
-  return DefWindowProcW(hwnd_, msg, wp, lp);
+  return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
 void WinExtFxEditorWindow::close() {
@@ -204,7 +210,10 @@ void WinExtFxEditorWindow::close() {
   open_ = false;
   if (plug_frame_) plug_frame_->detach_owner();
   if (vst3_view_) {
-    vst3_view_->removed();
+    if (attached_) {
+      vst3_view_->removed();
+      attached_ = false;
+    }
     vst3_view_->setFrame(nullptr);
     vst3_view_ = nullptr;
   }

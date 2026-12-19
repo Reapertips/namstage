@@ -16,6 +16,27 @@ namespace rt_amp::dsp {
 class MultibandDrive {
  public:
   static constexpr size_t kMaxBands = 3;
+  static constexpr size_t kAnalyzerFftSize = 1024;
+
+  void set_analyzer_enabled(bool on) noexcept {
+    analyzer_enabled_.store(on, std::memory_order_relaxed);
+  }
+  bool is_analyzer_enabled() const noexcept {
+    return analyzer_enabled_.load(std::memory_order_relaxed);
+  }
+  bool copy_analyzer_samples(float* dst_1024, double& out_sr) const noexcept {
+    if (!dst_1024 || !analyzer_enabled_.load(std::memory_order_relaxed)) {
+      return false;
+    }
+    const uint32_t wp = analyzer_write_pos_.load(std::memory_order_acquire);
+    for (size_t i = 0; i < kAnalyzerFftSize; ++i) {
+      const uint32_t idx = (wp + static_cast<uint32_t>(i)) &
+                           static_cast<uint32_t>(kAnalyzerFftSize - 1u);
+      dst_1024[i] = analyzer_ring_[idx];
+    }
+    out_sr = sample_rate_;
+    return true;
+  }
 
   enum class ShaperMode : int {
     kArctan = 0,
@@ -159,6 +180,7 @@ class MultibandDrive {
           out_r[i] = sanitize_sample(in_r[i]);
         }
       }
+      push_analyzer_block(out_l, out_r, nframes);
       return;
     }
     cleared_on_bypass_ = false;
@@ -231,6 +253,7 @@ class MultibandDrive {
     lr_hp1_.flush_denormals();
     lr_mid_lp_.flush_denormals();
     lr_high_.flush_denormals();
+    push_analyzer_block(out_l, out_r, nframes);
   }
 
  private:
@@ -418,6 +441,23 @@ class MultibandDrive {
   Lr4StereoFilter lr_hp1_{};
   Lr4StereoFilter lr_mid_lp_{};
   Lr4StereoFilter lr_high_{};
+
+  void push_analyzer_block(const float* l, const float* r, uint32_t nframes) noexcept {
+    if (!analyzer_enabled_.load(std::memory_order_relaxed)) {
+      return;
+    }
+    uint32_t wp = analyzer_write_pos_.load(std::memory_order_relaxed);
+    constexpr uint32_t kMask = static_cast<uint32_t>(kAnalyzerFftSize - 1u);
+    for (uint32_t i = 0; i < nframes; ++i) {
+      analyzer_ring_[wp] = 0.5f * (l[i] + r[i]);
+      wp = (wp + 1u) & kMask;
+    }
+    analyzer_write_pos_.store(wp, std::memory_order_release);
+  }
+
+  std::atomic<bool> analyzer_enabled_{false};
+  std::atomic<uint32_t> analyzer_write_pos_{0u};
+  std::array<float, kAnalyzerFftSize> analyzer_ring_{};
 
   std::array<BandState, kMaxBands> bands_{};
 

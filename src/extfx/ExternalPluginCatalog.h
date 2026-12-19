@@ -43,13 +43,30 @@ class ExternalPluginCatalog {
                            const std::string& path,
                            ExternalPluginFormat fmt,
                            ExternalPluginEntry& out) const;
+  bool find_smart_fallback(const std::string& uid,
+                           const std::string& path,
+                           const std::string& name,
+                           const std::string& vendor,
+                           ExternalPluginFormat fmt,
+                           ExternalPluginEntry& out) const;
   std::vector<std::string> blacklisted_paths() const;
 
   bool is_scanning() const noexcept { return scanning_.load(std::memory_order_acquire); }
   float scan_progress() const noexcept { return scan_progress_.load(std::memory_order_acquire); }
   std::string scan_status_label() const;
+  size_t skipped_count() const;
+
+  std::vector<std::string> custom_vst3_dirs() const;
+  void add_custom_vst3_dir(const std::filesystem::path& dir);
+  void remove_custom_vst3_dir(const std::filesystem::path& dir);
+
+  std::vector<std::string> favorite_uids() const;
+  void toggle_favorite_uid(const std::string& uid);
+  std::vector<std::string> recent_uids() const;
+  void record_recent_uid(const std::string& uid);
 
   static std::vector<std::filesystem::path> default_vst3_search_dirs();
+  std::vector<std::filesystem::path> all_vst3_search_dirs() const;
 
  private:
   struct BlacklistRecord {
@@ -59,7 +76,7 @@ class ExternalPluginCatalog {
   };
 
   void run_scan(bool force_full);
-  static std::vector<std::filesystem::path> discover_vst3_bundles();
+  std::vector<std::filesystem::path> discover_vst3_bundles() const;
   static bool run_scanner_subprocess(const std::filesystem::path& scanner_exe,
                                      const std::filesystem::path& bundle_path,
                                      std::vector<ExternalPluginEntry>& out_entries,
@@ -70,6 +87,9 @@ class ExternalPluginCatalog {
   std::filesystem::path scanner_override_;
   std::vector<ExternalPluginEntry> entries_;
   std::vector<BlacklistRecord> blacklist_;
+  std::vector<std::string> custom_dirs_;
+  std::vector<std::string> favorite_uids_;
+  std::vector<std::string> recent_uids_;
   std::string scan_status_;
 
   std::atomic<bool> scanning_{false};

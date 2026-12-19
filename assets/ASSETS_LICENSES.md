@@ -2,13 +2,13 @@
 
 All embedded amp captures and cabinet impulse responses are 100% commercially redistributable under permissive MIT or CC0 1.0 licenses.
 
-- **Packed Binary (`assets/factory_assets.bin`):** `1,412,816` bytes (`1.35 MiB`)
-- **Pack SHA256:** `26136b6446973eff902ef201a43623b54c68e2f228ffccd9e0da00436f2447cd`
+- **Packed Binary (`assets/factory_assets.bin`):** `1,461,432` bytes (`1.39 MiB`)
+- **Pack SHA256:** `f16df95dfbc2638cc7312e5becc0555a629c4624e0d891c5d2455f05e7a5c827`
 - **Shared WaveNet Config SHA256:** `cb3203440bf215dabb78ccde38bebb7fdaf2f09c4401ba10974ad8c16f71f039`
-- **Embedded Amp & Drive NAM Models:** `24` unique WaveNet `.nam` profiles (`20` curated amp entries + `4` drive pedals + `3` fuzz pedals)
+- **Embedded Amp & Drive NAM Models:** `25` unique WaveNet `.nam` profiles (`21` curated amp entries + `4` drive pedals + `3` fuzz pedals)
 - **Embedded Cabinet IRs:** `15` mono 48 kHz Minimum-Phase (MPT) mix-ready WAV IRs
 
-## Embedded Amp, Drive & Fuzz Models (24 Unique `.nam` Files)
+## Embedded Amp, Drive & Fuzz Models (25 Unique `.nam` Files)
 
 | # | File | Source | License | SHA256 |
 |---|---|---|---|---|
@@ -29,13 +29,14 @@ All embedded amp captures and cabinet impulse responses are 100% commercially re
 | 14 | `deluxe-a2.nam` | TONE3000 built-in MIT captures (`deluxe-a2.nam`) | **MIT** | `0ed18bf86d79a132c3d8682d96261dd7f78b7d8613412d3d623e9949c98bd8da` |
 | 15 | `AMP-THC-1.nam` | guitarlum/VoLum (`AMP-THC-1.nam`) | **MIT** | `83d29486d22e714c789b749633ee8af7fd5819ac494aa70da1ab44fc158c4f16` |
 | 16 | `AMP-Herb-1.nam` | guitarlum/VoLum (`AMP-Herb-1.nam`) | **MIT** | `e7374be0d0aaf2f9047e8ea5a5f04145238803ac8d576a137188404bfda699dd` |
-| 17 | `FX-Minotaur-Klon-1.nam` | guitarlum/VoLum (`FX-Minotaur-Klon-1.nam`) | **MIT** | `6883e6fc2715b740fe8efa4a613871e2cd9801767be7b83d3e11a3cbfda314d9` |
-| 18 | `FX-OriginEffects-Halcyon-1.nam` | guitarlum/VoLum (`FX-OriginEffects-Halcyon-1.nam`) | **MIT** | `8f0e175ceb9d9ba9c5a7a5311843d302c01a3df37278dedf0db365d79012a5a2` |
-| 19 | `FX-PettyJohn-Mash-1.nam` | guitarlum/VoLum (`FX-PettyJohn-Mash-1.nam`) | **MIT** | `c775f8f8cbeb33d659a86d8e59ef002a6c7547a97999ce6ceee2756e7c7c9d54` |
-| 20 | `FX-OriginEffects-Revival-1.nam` | guitarlum/VoLum (`FX-OriginEffects-Revival-1.nam`) | **MIT** | `8323200c5a83a81b73ff71440eb7abf54215b9298efa78aefb853e4c7a48a192` |
-| 21 | `FX-JHS-Bender-1.nam` | guitarlum/VoLum (`FX-JHS-Bender-1.nam`) | **MIT** | `4bef79339c0d2d76d5ae3afc7dfe94b6c385a83ea1886a3ddbc4c57996bea01a` |
-| 22 | `FX-Beetronics-Fatbee-1.nam` | guitarlum/VoLum (`FX-Beetronics-Fatbee-1.nam`) | **MIT** | `521302f00ce16cb7eb9f57055869882780c3cbad8344e8956170869c4aeb25b4` |
-| 23 | `FX-PettyJohn-Nuke-1.nam` | guitarlum/VoLum (`FX-PettyJohn-Nuke-1.nam`) | **MIT** | `3ad532d379d1b25e4c34408803712813357e530b8ef117fb953fb3df67f89994` |
+| 17 | `RT-RyanLafford-Clean.nam` | Ryan Lafford via TONE3000 (`t3k_id: 968225`, permitted by author) | **MIT / Author OK** | `954c9679a34ce4b6adcad33c8d3fd27fa4955d96105a815dcd2ebd209e58c278` |
+| 18 | `FX-Minotaur-Klon-1.nam` | guitarlum/VoLum (`FX-Minotaur-Klon-1.nam`) | **MIT** | `6883e6fc2715b740fe8efa4a613871e2cd9801767be7b83d3e11a3cbfda314d9` |
+| 19 | `FX-OriginEffects-Halcyon-1.nam` | guitarlum/VoLum (`FX-OriginEffects-Halcyon-1.nam`) | **MIT** | `8f0e175ceb9d9ba9c5a7a5311843d302c01a3df37278dedf0db365d79012a5a2` |
+| 20 | `FX-PettyJohn-Mash-1.nam` | guitarlum/VoLum (`FX-PettyJohn-Mash-1.nam`) | **MIT** | `c775f8f8cbeb33d659a86d8e59ef002a6c7547a97999ce6ceee2756e7c7c9d54` |
+| 21 | `FX-OriginEffects-Revival-1.nam` | guitarlum/VoLum (`FX-OriginEffects-Revival-1.nam`) | **MIT** | `8323200c5a83a81b73ff71440eb7abf54215b9298efa78aefb853e4c7a48a192` |
+| 22 | `FX-JHS-Bender-1.nam` | guitarlum/VoLum (`FX-JHS-Bender-1.nam`) | **MIT** | `4bef79339c0d2d76d5ae3afc7dfe94b6c385a83ea1886a3ddbc4c57996bea01a` |
+| 23 | `FX-Beetronics-Fatbee-1.nam` | guitarlum/VoLum (`FX-Beetronics-Fatbee-1.nam`) | **MIT** | `521302f00ce16cb7eb9f57055869882780c3cbad8344e8956170869c4aeb25b4` |
+| 24 | `FX-PettyJohn-Nuke-1.nam` | guitarlum/VoLum (`FX-PettyJohn-Nuke-1.nam`) | **MIT** | `3ad532d379d1b25e4c34408803712813357e530b8ef117fb953fb3df67f89994` |
 
 ## Embedded Cabinet IRs (15 `.wav` Files)
 

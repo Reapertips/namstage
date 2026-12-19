@@ -190,6 +190,8 @@ enum class OverlayKind {
   kAssetContextMenu,
   kRailTileMenu,
   kRailReplaceSubmenu,
+  kExtFxColorSubmenu,
+  kSavedPedalContextMenu,
   kNewBlankConfirmModal,
   kRestoreFactoryConfirmModal,
   kT3kNewRigConfirmModal,
@@ -218,6 +220,8 @@ enum class OverlayKind {
   kExtFxParamPickerPopover,
   kSceneContextMenu,
   kRenameSceneModal,
+  kSaveExtFxPedalModal,
+  kRenameSavedPedalModal,
   kT3kSourceMenu,
   kT3kGearMenu,
   kT3kAccountMenu,
@@ -330,8 +334,11 @@ struct PedalCardLayout {
   UiRect extfx_choose_btn{};
   UiRect extfx_quick_add_btn{};
   UiRect extfx_quick_bind_btn{};
-  std::array<UiRect, 4> extfx_quick_assign_btns{};
-  std::array<UiRect, 4> extfx_quick_hit_rects{};
+  std::array<UiRect, 6> extfx_quick_assign_btns{};
+  std::array<UiRect, 6> extfx_quick_hit_rects{};
+  std::array<UiRect, 6> extfx_quick_toggle_rects{};
+  std::array<UiRect, 3> extfx_util_rects{};  // 0=In, 1=Mix, 2=Out quiet bar
+  UiRect extfx_phase_btn{};
 
   // Multiband Drive card hit rects
   UiRect mb_spectrum_rect{};
@@ -449,6 +456,9 @@ struct UiLayout {
   struct SidebarModHit {
     dsp::ModuleType type = dsp::ModuleType::kComp;
     UiRect rect;
+    std::string saved_pedal_id;
+    std::string label;
+    uint8_t color_idx = 0;
   };
   std::vector<SidebarModHit> sidebar_mods;
 
@@ -748,6 +758,7 @@ struct UiLayout {
   UiRect input_coach_close_btn;
   UiRect input_coach_primary_btn;
   UiRect input_coach_secondary_btn;
+  UiRect input_coach_never_btn;
   UiRect output_popover_rect;
   UiRect output_mono_btn;
   UiRect output_dim_btn;
@@ -903,6 +914,7 @@ struct UiLayout {
   };
   std::vector<AudioMidiDevHit> audio_midi_devs;
   UiRect audio_extfx_rescan_btn;
+  UiRect audio_extfx_add_folder_btn;
   UiRect audio_setup_mute_btn;
   UiRect audio_setup_continue_btn;
 
@@ -921,6 +933,8 @@ struct UiLayout {
   struct ExtFxPickerRowHit {
     int catalog_index = -1;
     UiRect rect;
+    UiRect star_rect;
+    uint8_t tag = 0;  // 0=normal, 1=favorite, 2=recent
   };
   std::vector<ExtFxPickerRowHit> extfx_picker_rows;
 
@@ -1283,7 +1297,8 @@ class UiRenderer {
   void draw_patch_cable(BLContext& ctx, float x0, float x1, float cy);
   void draw_pedal_shell(BLContext& ctx, const UiRect& r, const ModuleFamilyPalette& pal,
                         bool eff_on, bool spotlight_highlight,
-                        dsp::ModuleType type = dsp::ModuleType::kUtility);
+                        dsp::ModuleType type = dsp::ModuleType::kUtility,
+                        uint8_t color_override = 0);
   void draw_pedal_surface_mark(BLContext& ctx, const UiRect& r, float rad,
                                dsp::ModuleType type, bool eff_on);
   void draw_top_jewel_led(BLContext& ctx, float cx, float cy, const ModuleFamilyPalette& pal,
@@ -1442,7 +1457,8 @@ class UiRenderer {
   std::unordered_map<uint64_t, ShellCacheEntry> core_shell_cache_{};
   BLImage* get_cached_pedal_shell(dsp::ModuleType type, float w, float h, bool eff_on,
                                   bool spotlight_highlight, double dpr,
-                                  float& out_pad_x, float& out_pad_top, float& out_pad_bot);
+                                  float& out_pad_x, float& out_pad_top, float& out_pad_bot,
+                                  uint8_t color_override = 0);
   BLImage* get_cached_core_shell(bool is_amp, float w, float h, bool eff_on,
                                  bool spotlight_highlight, double dpr,
                                  float& out_pad_x, float& out_pad_top, float& out_pad_bot);
@@ -1653,6 +1669,9 @@ class UiRenderer {
   int context_scene_idx_ = 0;
   int save_scene_idx_ = -1;
   std::string context_section_name_{};
+  std::string context_saved_pedal_id_{};
+  std::string context_saved_pedal_name_{};
+  bool color_menu_for_saved_pedal_ = false;
   std::string pending_delete_section_{};
   int pending_delete_section_count_ = 0;
   bool apply_t3k_after_save_as_ = false;
@@ -1720,6 +1739,7 @@ class UiRenderer {
 
   int eq_selected_notch_ = 0;
   int32_t eq_analyzer_uid_ = -1;
+  int32_t mb_analyzer_uid_ = -1;
 
   bool dragging_mb_xover_ = false;
   int drag_mb_xover_idx_ = -1;
@@ -1745,10 +1765,23 @@ class UiRenderer {
   bool extfx_param_focused_ = false;
   float extfx_param_scroll_ = 0.0f;
   float extfx_param_max_scroll_ = 0.0f;
+  int dragging_extfx_scrollbar_kind_ = 0;  // 0=none, 1=plugin picker, 2=param picker
+  float extfx_scrollbar_grab_offset_y_ = 0.0f;
+  int dragging_extfx_util_idx_ = -1;  // -1=none, 0=In, 1=Mix, 2=Out
+  int32_t drag_extfx_util_slot_uid_ = 0;
+  float drag_extfx_util_start_y_ = 0.0f;
+  double drag_extfx_util_start_val_ = 0.0;
+  int drag_extfx_qk_src_ = -1;
+  int drag_extfx_qk_dst_ = -1;
+  int32_t drag_extfx_qk_slot_uid_ = 0;
+  float drag_extfx_qk_start_x_ = 0.0f;
+  float drag_extfx_qk_start_y_ = 0.0f;
+  bool drag_extfx_qk_moved_ = false;
   std::vector<extfx::ExternalParamInfo> cached_extfx_params_{};
   int32_t extfx_context_slot_uid_ = 0;
   int extfx_context_knob_idx_ = -1;
   bool eq_analyzer_active_ = false;
+  bool mb_analyzer_active_ = false;
   bool widener_scope_active_ = false;
   int32_t widener_scope_uid_ = -1;
   bool widener_scope_lissajous_ = false;
@@ -1806,6 +1839,9 @@ class UiRenderer {
 
   bool dragging_sidebar_mod_ = false;
   dsp::ModuleType drag_sidebar_mod_type_ = dsp::ModuleType::kComp;
+  std::string drag_sidebar_saved_pedal_id_;
+  std::string drag_sidebar_saved_pedal_label_;
+  uint8_t drag_sidebar_saved_pedal_color_ = 0;
 
   // v1.3 MIDI Keyboard/List Dock & Preset Drag-to-Key State
   bool midi_dock_open_ = false;

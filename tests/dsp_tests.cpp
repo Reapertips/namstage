@@ -545,7 +545,7 @@ bool test_assets_swap_sync_sleep() {
 }
 
 bool test_factory_assets_and_presets() {
-  CHECK(rt_amp::assets::factory_amp_count() == 20);
+  CHECK(rt_amp::assets::factory_amp_count() == 21);
   CHECK(rt_amp::assets::factory_ir_count() == 15);
   CHECK(rt_amp::assets::factory_fuzz_count() == 3);
   CHECK(rt_amp::assets::kMasterPresets.size() == 53);
@@ -6715,19 +6715,19 @@ bool test_v13_nam_import_and_midi_map() {
     dc.reset_input_coach();
     CHECK(dc.input_coach_state() == 0u);
 
-    // 2. Interface clipping (0.98 lin) for ~1.8s triggers InterfaceClip (state 2)
-    fill_sine(0.98f);
-    for (int b = 0; b < 360; ++b) {
+    // 2. Sustained interface clipping (0.995 lin) for ~4.3s triggers InterfaceClip (state 2)
+    fill_sine(0.995f);
+    for (int b = 0; b < 820; ++b) {
       dc.process(buf_l.data(), buf_r.data(), out_l.data(), out_r.data(), 256);
     }
     CHECK(dc.input_coach_state() == 2u);
     dc.reset_input_coach();
 
-    // 3. Clean DI (-12 dBFS = 0.25 lin) with +14 dB Input knob for ~2.7s triggers InputKnobHot (state 3)
+    // 3. Clean DI (-12 dBFS = 0.25 lin) with +14 dB Input knob for ~4.3s triggers InputKnobHot (state 3)
     dc.set_param(rt_amp::kParamInputGainDb, 14.0);
     dc.snap_targets();
     fill_sine(0.25f);
-    for (int b = 0; b < 520; ++b) {
+    for (int b = 0; b < 820; ++b) {
       dc.process(buf_l.data(), buf_r.data(), out_l.data(), out_r.data(), 256);
     }
     CHECK(dc.input_coach_state() == 3u);

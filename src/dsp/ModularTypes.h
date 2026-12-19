@@ -231,6 +231,8 @@ inline constexpr size_t kExtFxQuick0 = 3;
 inline constexpr size_t kExtFxQuick1 = 4;
 inline constexpr size_t kExtFxQuick2 = 5;
 inline constexpr size_t kExtFxQuick3 = 6;
+inline constexpr size_t kExtFxQuick4 = 7;
+inline constexpr size_t kExtFxQuick5 = 8;
 // kExternalFx toggles: [0]=Phase
 
 // kWidener
@@ -352,8 +354,8 @@ inline const ModuleTypeDesc& module_desc(ModuleType type) noexcept {
     // 2: Drive (5 distinct 8x DSP circuits + NAM mode with Input/Tight/Tone/Level)
     d[2] = {ModuleType::kDrive, "drive", "Drive", ModuleCat::kDrive, CardSize::kMedium, false, true, 5, 6,
             {ModuleKnobDesc{"drive", "Drive", "%", 0.0, 100.0, 16.0, false, false, 0},
-             ModuleKnobDesc{"tone", "Tone", "%", 0.0, 100.0, 62.0, false, false, 0},
-             ModuleKnobDesc{"level", "Level", "dB", -12.0, 18.0, 1.5, true, false, 1},
+             ModuleKnobDesc{"tone", "Tone", "%", 0.0, 100.0, 50.0, true, false, 0},
+             ModuleKnobDesc{"level", "Level", "dB", -12.0, 18.0, 0.0, true, false, 1},
              ModuleKnobDesc{"attack", "Attack", "atk", 0.0, 5.0, 4.0, false, false, 0},
              ModuleKnobDesc{"bright", "Bright", "dB", -6.0, 6.0, 0.0, true, false, 1},
              ModuleKnobDesc{"namTight", "Tight", "Hz", 0.0, 300.0, 0.0, false, false, 0}},
@@ -526,11 +528,11 @@ inline const ModuleTypeDesc& module_desc(ModuleType type) noexcept {
               ModuleKnobDesc{"level", "Level", "dB", -18.0, 18.0, 0.0, true, false, 1}},
              0, {}, 0, {}, 2, {"Norm", "Phase"}, {true, false, false}, 0};
 
-    // 17: External FX (VST3 / macOS AU wrapper + 4 Quick Knobs)
+    // 17: External FX (VST3 / macOS AU wrapper + 6 Quick Knobs)
 #ifdef __APPLE__
-    d[17] = {ModuleType::kExternalFx, "ext_fx", "VST3 / AU", ModuleCat::kUtility, CardSize::kMedium, false, false, 3, 7,
+    d[17] = {ModuleType::kExternalFx, "ext_fx", "VST3 / AU", ModuleCat::kUtility, CardSize::kMedium, false, false, 3, 9,
 #else
-    d[17] = {ModuleType::kExternalFx, "ext_fx", "VST3 Plugin", ModuleCat::kUtility, CardSize::kMedium, false, false, 3, 7,
+    d[17] = {ModuleType::kExternalFx, "ext_fx", "VST3 Plugin", ModuleCat::kUtility, CardSize::kMedium, false, false, 3, 9,
 #endif
              {ModuleKnobDesc{"input", "Input", "dB", -18.0, 18.0, 0.0, true, false, 1},
               ModuleKnobDesc{"mix", "Mix", "%", 0.0, 100.0, 100.0, false, false, 0},
@@ -538,7 +540,9 @@ inline const ModuleTypeDesc& module_desc(ModuleType type) noexcept {
               ModuleKnobDesc{"q1", "Quick 1", "%", 0.0, 100.0, 50.0, false, false, 0},
               ModuleKnobDesc{"q2", "Quick 2", "%", 0.0, 100.0, 50.0, false, false, 0},
               ModuleKnobDesc{"q3", "Quick 3", "%", 0.0, 100.0, 50.0, false, false, 0},
-              ModuleKnobDesc{"q4", "Quick 4", "%", 0.0, 100.0, 50.0, false, false, 0}},
+              ModuleKnobDesc{"q4", "Quick 4", "%", 0.0, 100.0, 50.0, false, false, 0},
+              ModuleKnobDesc{"q5", "Quick 5", "%", 0.0, 100.0, 50.0, false, false, 0},
+              ModuleKnobDesc{"q6", "Quick 6", "%", 0.0, 100.0, 50.0, false, false, 0}},
              0, {}, 0, {}, 1, {"Phase"}, {false, false, false}, 1};
 
     // 18: Widener (100% mono-compatible psychoacoustic stereo widener — Side-only injection)

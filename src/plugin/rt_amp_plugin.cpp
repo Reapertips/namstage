@@ -506,11 +506,18 @@ class RtAmpPlugin final : public ui::UiHostBridge {
       const uint64_t cat_rev = extfx_catalog_.revision();
       if (out.ext_fx_catalog_revision != cat_rev) {
         out.ext_fx_catalog = extfx_catalog_.entries();
+        out.ext_fx_favorites = extfx_catalog_.favorite_uids();
+        out.ext_fx_recents = extfx_catalog_.recent_uids();
+        out.ext_fx_custom_dirs = extfx_catalog_.custom_vst3_dirs();
+        out.ext_fx_saved_pedals = load_saved_extfx_pedals_locked();
         out.ext_fx_catalog_revision = cat_rev;
       }
+      out.ext_fx_saved_pedals = load_saved_extfx_pedals_locked();
+      out.ext_fx_custom_dirs = extfx_catalog_.custom_vst3_dirs();
       out.ext_fx_scanning = extfx_catalog_.is_scanning();
       out.ext_fx_scan_progress = extfx_catalog_.scan_progress();
       out.ext_fx_scan_status = extfx_catalog_.scan_status_label();
+      out.ext_fx_skipped_count = extfx_catalog_.skipped_count();
       out.active_preset_id = active_preset_id_;
       out.active_preset_name = active_preset_name_;
       out.active_preset_folder = active_preset_folder_;
@@ -629,6 +636,16 @@ class RtAmpPlugin final : public ui::UiHostBridge {
           compute_eq_fizz_spectrum_fft(time_buf.data(), sr, eq_spectrum_smooth_);
           out.eq_fizz_spectrum = eq_spectrum_smooth_;
           out.eq_fizz_spectrum_active = true;
+        }
+      }
+      if (mb_analyzer_inst_ >= 0) {
+        std::array<float, dsp::MultibandDrive::kAnalyzerFftSize> time_buf{};
+        double sr = 48000.0;
+        if (dsp_.modular_chain().read_mb_analyzer_samples(
+                static_cast<size_t>(mb_analyzer_inst_), time_buf.data(), sr)) {
+          compute_eq_fizz_spectrum_fft(time_buf.data(), sr, mb_spectrum_smooth_);
+          out.mb_spectrum = mb_spectrum_smooth_;
+          out.mb_spectrum_active = true;
         }
       }
       out.widener_scope_active = false;
@@ -2240,7 +2257,7 @@ class RtAmpPlugin final : public ui::UiHostBridge {
     s.params[param_idx] = clamped;
     if (!is_b && s.type == dsp::ModuleType::kExternalFx && s.inst_idx < dsp::kMaxFxSlots &&
         param_idx >= dsp::slot_param::kExtFxQuick0 &&
-        param_idx <= dsp::slot_param::kExtFxQuick3) {
+        param_idx <= dsp::slot_param::kExtFxQuick5) {
       const size_t qk = param_idx - dsp::slot_param::kExtFxQuick0;
       auto& qb = extfx_meta_[s.inst_idx].quick_knobs[qk];
       if (qb.bound) {
@@ -4999,6 +5016,9 @@ class RtAmpPlugin final : public ui::UiHostBridge {
 
   void set_input_coach_suppressed(bool suppressed) override {
     dsp_.set_input_coach_suppressed(suppressed);
+    if (input_coach_disabled_.exchange(suppressed, std::memory_order_relaxed) != suppressed) {
+      save_ui_prefs();
+    }
   }
 
   void set_eq_listening_notch(int32_t uid, int notch_idx) override {
@@ -5036,6 +5056,28 @@ class RtAmpPlugin final : public ui::UiHostBridge {
     } else {
       eq_analyzer_inst_ = -1;
       eq_spectrum_smooth_.fill(0.0f);
+    }
+  }
+
+  void set_mb_analyzer_active(int32_t uid, bool active) override {
+    std::lock_guard<std::recursive_mutex> lk(asset_mutex_);
+    for (size_t i = 0; i < dsp::kMaxFxSlots; ++i) {
+      dsp_.modular_chain().set_mb_analyzer_enabled(i, false);
+    }
+    if (!active || uid <= 0) {
+      mb_analyzer_inst_ = -1;
+      mb_spectrum_smooth_.fill(0.0f);
+      return;
+    }
+    const int idx = chain_snap_.find_index_by_uid(uid);
+    if (idx >= 0 &&
+        chain_snap_.slots[static_cast<size_t>(idx)].type == dsp::ModuleType::kMultibandDrive) {
+      const size_t inst = chain_snap_.slots[static_cast<size_t>(idx)].inst_idx;
+      dsp_.modular_chain().set_mb_analyzer_enabled(inst, true);
+      mb_analyzer_inst_ = static_cast<int>(inst);
+    } else {
+      mb_analyzer_inst_ = -1;
+      mb_spectrum_smooth_.fill(0.0f);
     }
   }
 
@@ -5120,6 +5162,29 @@ class RtAmpPlugin final : public ui::UiHostBridge {
     }
 
     auto& meta = extfx_meta_[s.inst_idx];
+    const bool was_empty = (meta.status == extfx::ExternalSlotStatus::kEmpty &&
+                            meta.format == extfx::ExternalPluginFormat::kNone);
+    if (was_empty) {
+      std::array<bool, 6> used{};
+      size_t active_ext = 0;
+      for (uint8_t ci = 0; ci < chain_snap_.count && ci < dsp::kMaxChainItems; ++ci) {
+        const auto& cs = chain_snap_.slots[ci];
+        if (cs.uid != slot_uid && cs.type == dsp::ModuleType::kExternalFx &&
+            cs.inst_idx < dsp::kMaxFxSlots &&
+            extfx_meta_[cs.inst_idx].status != extfx::ExternalSlotStatus::kEmpty) {
+          used[extfx_meta_[cs.inst_idx].color_idx % 6u] = true;
+          ++active_ext;
+        }
+      }
+      uint8_t next_col = static_cast<uint8_t>(active_ext % 6u);
+      for (uint8_t k = 0; k < 6u; ++k) {
+        if (!used[k]) {
+          next_col = k;
+          break;
+        }
+      }
+      meta.color_idx = next_col;
+    }
     meta.format = entry.format;
     meta.uid = entry.uid;
     meta.name = entry.name;
@@ -5130,6 +5195,23 @@ class RtAmpPlugin final : public ui::UiHostBridge {
     meta.last_touched_param_name.clear();
     meta.quick_knobs = {};
     meta.state_b64.clear();
+
+    if (!backend && entry.format == extfx::ExternalPluginFormat::kVst3) {
+      extfx::ExternalPluginEntry fb{};
+      if (extfx_catalog_.find_smart_fallback(entry.uid, entry.path, entry.name, entry.vendor,
+                                             entry.format, fb) &&
+          (fb.path != entry.path || fb.uid != entry.uid)) {
+        std::string fb_err;
+        backend = extfx::Vst3Backend::create(fb.path, fb.uid, fb_err);
+        if (backend) {
+          meta.uid = fb.uid;
+          meta.path = fb.path;
+          meta.name = fb.name.empty() ? meta.name : fb.name;
+          meta.vendor = fb.vendor.empty() ? meta.vendor : fb.vendor;
+          err.clear();
+        }
+      }
+    }
 
     if (!backend) {
       ef->clear_backend();
@@ -5150,17 +5232,176 @@ class RtAmpPlugin final : public ui::UiHostBridge {
     meta.latency_samples = ef->raw_plugin_latency_samples();
 
     const auto params = ef->list_parameters();
-    for (size_t qk = 0; qk < extfx::kMaxQuickKnobs && qk < params.size(); ++qk) {
-      const auto& pi = params[qk];
-      const double nv = ef->get_param_norm(pi.param_id);
-      meta.quick_knobs[qk] = {true, pi.param_id, pi.name, nv,
-                              ef->format_param_value(pi.param_id, nv)};
-      s.params[dsp::slot_param::kExtFxQuick0 + qk] = std::clamp(nv * 100.0, 0.0, 100.0);
-      ef->set_quick_knob_target(qk, true, pi.param_id, nv);
+    bool applied_saved_map = false;
+    {
+      const std::filesystem::path map_path =
+          extfx_catalog_.cache_path().parent_path() / "extfx_mappings.json";
+      std::ifstream ifs(map_path);
+      if (ifs.is_open()) {
+        const auto root = nlohmann::json::parse(ifs, nullptr, false);
+        if (root.is_object() && root.contains(meta.uid) && root[meta.uid].is_object()) {
+          const auto& rec = root[meta.uid];
+          if (rec.contains("color_idx") && rec["color_idx"].is_number_integer()) {
+            meta.color_idx = static_cast<uint8_t>(std::clamp(rec["color_idx"].get<int>(), 0, 5));
+          }
+          if (rec.contains("quick_knobs") && rec["quick_knobs"].is_array()) {
+            const auto& qa = rec["quick_knobs"];
+            for (size_t qk = 0; qk < extfx::kMaxQuickKnobs; ++qk) {
+              ef->set_quick_knob_target(qk, false, 0, 0.5);
+              s.params[dsp::slot_param::kExtFxQuick0 + qk] = 50.0;
+              if (qk < qa.size() && qa[qk].is_object() && qa[qk].value("bound", false)) {
+                const uint32_t pid = qa[qk].value("param_id", uint32_t{0});
+                std::string lbl = qa[qk].value("label", "");
+                bool exists = false;
+                for (const auto& pi : params) {
+                  if (pi.param_id == pid) {
+                    exists = true;
+                    if (lbl.empty()) lbl = pi.name;
+                    break;
+                  }
+                }
+                if (exists) {
+                  const double nv = ef->get_param_norm(pid);
+                  meta.quick_knobs[qk] = {true, pid, lbl, nv, ef->format_param_value(pid, nv)};
+                  s.params[dsp::slot_param::kExtFxQuick0 + qk] = std::clamp(nv * 100.0, 0.0, 100.0);
+                  ef->set_quick_knob_target(qk, true, pid, nv);
+                }
+              }
+            }
+            applied_saved_map = true;
+          }
+        }
+      }
     }
-    for (size_t qk = params.size(); qk < extfx::kMaxQuickKnobs; ++qk) {
-      ef->set_quick_knob_target(qk, false, 0, 0.5);
+    if (!applied_saved_map) {
+      auto to_lower_str = [](const std::string& in) {
+        std::string out = in;
+        for (char& ch : out) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+        return out;
+      };
+      auto trim_str = [](std::string s) {
+        while (!s.empty() && std::isspace(static_cast<unsigned char>(s.front()))) s.erase(s.begin());
+        while (!s.empty() && std::isspace(static_cast<unsigned char>(s.back()))) s.pop_back();
+        return s;
+      };
+      auto is_junk_param = [&](const extfx::ExternalParamInfo& pi, const std::string& fmt_lo) {
+        const std::string n = trim_str(to_lower_str(pi.name));
+        if (n.empty() || n[0] == '_') return true;
+        bool all_digits = true;
+        for (char ch : n) {
+          if (!std::isdigit(static_cast<unsigned char>(ch))) {
+            all_digits = false;
+            break;
+          }
+        }
+        if (all_digits) return true;
+        static constexpr const char* kSkipSubstr[] = {
+            "bypass", "clear", "reset", "undo", "redo", "program", "preset", "midi",
+            "reserved", "unused", "oversampl", "panic", "version", "debug", "license",
+            "bank", "internal", "learn", "mute", "solo", "polarity", "invert", "phase",
+            "lock", "scroll", "zoom", "window", "panel", "help", "about", "enable",
+            "disable", "active", "host", "autom", "sync",
+        };
+        for (const char* kw : kSkipSubstr) {
+          if (n.find(kw) != std::string::npos) return true;
+        }
+        if (fmt_lo == "on" || fmt_lo == "off" || fmt_lo == "cleared" || fmt_lo == "active" ||
+            fmt_lo == "bypassed" || fmt_lo == "true" || fmt_lo == "false" || fmt_lo == "yes" ||
+            fmt_lo == "no" || fmt_lo == "enabled" || fmt_lo == "disabled") {
+          return true;
+        }
+        return false;
+      };
+      auto score_param = [&](const extfx::ExternalParamInfo& pi) {
+        const std::string n = to_lower_str(pi.name);
+        int sc = 0;
+        auto has_any = [&](std::initializer_list<const char*> kws) {
+          for (const char* kw : kws) {
+            if (n.find(kw) != std::string::npos) return true;
+          }
+          return false;
+        };
+        if (has_any({"mix", "wet", "blend", "amount", "drive", "gain", "distortion",
+                     "saturation", "fuzz", "overdrive", "threshold", "thresh", "ratio",
+                     "comp"})) {
+          sc += 100;
+        }
+        if (has_any({"feedback", "decay", "size", "space", "time", "delay", "ms", "rate",
+                     "speed", "cutoff", "filter", "freq", "tone", "presence", "resonance",
+                     "density", "diffusion", "depth"})) {
+          sc += 80;
+        }
+        if (has_any({"width", "spread", "stereo", "warp", "mod", "pitch", "shift", "detune",
+                     "attack", "release", "sustain", "punch", "sag", "bias", "bass", "low",
+                     "mid", "treble", "high", "air", "bright", "warmth", "character", "tilt",
+                     "shape"})) {
+          sc += 60;
+        }
+        if (has_any({"level", "output", "volume", "vol", "master", "makeup", "trim"})) {
+          sc += 40;
+        }
+        if (has_any({"lowcut", "low cut", "highcut", "high cut", "hpf", "lpf", "predelay",
+                     "pre-delay", "pre delay", "duck"})) {
+          sc -= 20;
+        }
+        if (has_any({"note", "div", "mode", "type", "style", "model", "channel", "routing",
+                     "mono", "link", "input"})) {
+          sc -= 40;
+        }
+        return sc;
+      };
+
+      struct ScoredParam {
+        size_t idx;
+        int score;
+        bool junk;
+        double norm;
+        std::string fmt;
+      };
+      std::vector<ScoredParam> scored;
+      scored.reserve(params.size());
+      for (size_t i = 0; i < params.size(); ++i) {
+        const double nv = ef->get_param_norm(params[i].param_id);
+        const std::string fmt = ef->format_param_value(params[i].param_id, nv);
+        const std::string fmt_lo = trim_str(to_lower_str(fmt));
+        scored.push_back({i, score_param(params[i]), is_junk_param(params[i], fmt_lo), nv, fmt});
+      }
+      std::stable_sort(scored.begin(), scored.end(), [](const ScoredParam& a, const ScoredParam& b) {
+        if (a.junk != b.junk) return !a.junk;
+        if (a.score != b.score) return a.score > b.score;
+        return a.idx < b.idx;
+      });
+      std::vector<ScoredParam> picked;
+      for (const auto& sp : scored) {
+        if (picked.size() >= extfx::kMaxQuickKnobs) break;
+        if (sp.junk && !picked.empty()) break;
+        picked.push_back(sp);
+      }
+      if (picked.size() < extfx::kMaxQuickKnobs) {
+        for (const auto& sp : scored) {
+          if (picked.size() >= extfx::kMaxQuickKnobs) break;
+          if (!sp.junk) continue;
+          const std::string n = to_lower_str(params[sp.idx].name);
+          if (n.find("reserved") != std::string::npos || n.find("unused") != std::string::npos ||
+              n.find("clear") != std::string::npos || n.find("bypass") != std::string::npos ||
+              n.find("program") != std::string::npos || n.find("preset") != std::string::npos) {
+            continue;
+          }
+          picked.push_back(sp);
+        }
+      }
+      for (size_t qk = 0; qk < picked.size(); ++qk) {
+        const auto& sp = picked[qk];
+        const auto& pi = params[sp.idx];
+        meta.quick_knobs[qk] = {true, pi.param_id, pi.name, sp.norm, sp.fmt};
+        s.params[dsp::slot_param::kExtFxQuick0 + qk] = std::clamp(sp.norm * 100.0, 0.0, 100.0);
+        ef->set_quick_knob_target(qk, true, pi.param_id, sp.norm);
+      }
+      for (size_t qk = picked.size(); qk < extfx::kMaxQuickKnobs; ++qk) {
+        ef->set_quick_knob_target(qk, false, 0, 0.5);
+      }
     }
+    extfx_catalog_.record_recent_uid(meta.uid);
 
     s.enabled = true;
     sync_slot_at_index_into_clap_params_locked(idx, true);
@@ -5194,19 +5435,19 @@ class RtAmpPlugin final : public ui::UiHostBridge {
     maybe_notify_latency_changed();
   }
 
-  void open_external_plugin_ui(int32_t slot_uid) override {
+  bool open_external_plugin_ui(int32_t slot_uid) override {
     std::lock_guard<std::recursive_mutex> lk(asset_mutex_);
     auto it = extfx_windows_.find(slot_uid);
     if (it != extfx_windows_.end() && it->second && it->second->is_open()) {
       it->second->bring_to_front();
-      return;
+      return true;
     }
     const int idx = chain_snap_.find_index_by_uid(slot_uid);
-    if (idx < 0) return;
+    if (idx < 0) return false;
     const auto& s = chain_snap_.slots[static_cast<size_t>(idx)];
-    if (s.type != dsp::ModuleType::kExternalFx || s.inst_idx >= dsp::kMaxFxSlots) return;
+    if (s.type != dsp::ModuleType::kExternalFx || s.inst_idx >= dsp::kMaxFxSlots) return false;
     auto* ef = dsp_.modular_chain().ext_fx_slot(s.inst_idx);
-    if (!ef || !ef->has_backend()) return;
+    if (!ef || !ef->has_backend()) return false;
 
     const auto& meta = extfx_meta_[s.inst_idx];
     const std::string title =
@@ -5228,7 +5469,9 @@ class RtAmpPlugin final : public ui::UiHostBridge {
     if (win && win->is_open()) {
       extfx_meta_[s.inst_idx].editor_open = true;
       extfx_windows_[slot_uid] = std::move(win);
+      return true;
     }
+    return false;
   }
 
   void close_external_plugin_ui(int32_t slot_uid) override {
@@ -5275,6 +5518,7 @@ class RtAmpPlugin final : public ui::UiHostBridge {
         true, param_id, clean_label, nv, ef->format_param_value(param_id, nv)};
     s.params[dsp::slot_param::kExtFxQuick0 + knob_idx] = std::clamp(nv * 100.0, 0.0, 100.0);
     ef->set_quick_knob_target(knob_idx, true, param_id, nv);
+    save_extfx_plugin_mapping_locked(extfx_meta_[s.inst_idx]);
     sync_slot_at_index_into_clap_params_locked(idx, true);
     mark_rig_modified_locked();
   }
@@ -5291,7 +5535,330 @@ class RtAmpPlugin final : public ui::UiHostBridge {
     if (auto* ef = dsp_.modular_chain().ext_fx_slot(s.inst_idx)) {
       ef->set_quick_knob_target(knob_idx, false, 0, 0.5);
     }
+    save_extfx_plugin_mapping_locked(extfx_meta_[s.inst_idx]);
     mark_rig_modified_locked();
+  }
+
+  void swap_external_quick_knobs(int32_t slot_uid, size_t a, size_t b) override {
+    if (a >= extfx::kMaxQuickKnobs || b >= extfx::kMaxQuickKnobs || a == b) return;
+    std::lock_guard<std::recursive_mutex> lk(asset_mutex_);
+    const int idx = chain_snap_.find_index_by_uid(slot_uid);
+    if (idx < 0) return;
+    auto& s = chain_snap_.slots[static_cast<size_t>(idx)];
+    if (s.type != dsp::ModuleType::kExternalFx || s.inst_idx >= dsp::kMaxFxSlots) return;
+    auto& meta = extfx_meta_[s.inst_idx];
+    std::swap(meta.quick_knobs[a], meta.quick_knobs[b]);
+    std::swap(s.params[dsp::slot_param::kExtFxQuick0 + a],
+              s.params[dsp::slot_param::kExtFxQuick0 + b]);
+    if (auto* ef = dsp_.modular_chain().ext_fx_slot(s.inst_idx)) {
+      for (size_t qi : {a, b}) {
+        const auto& qb = meta.quick_knobs[qi];
+        ef->set_quick_knob_target(qi, qb.bound, qb.param_id, qb.norm_val);
+      }
+    }
+    save_extfx_plugin_mapping_locked(meta);
+    sync_slot_at_index_into_clap_params_locked(idx, true);
+    mark_rig_modified_locked();
+    if (gui_view_) gui_view_->request_redraw();
+  }
+
+  void set_external_pedal_color(int32_t slot_uid, uint8_t color_idx) override {
+    std::lock_guard<std::recursive_mutex> lk(asset_mutex_);
+    const int idx = chain_snap_.find_index_by_uid(slot_uid);
+    if (idx < 0) return;
+    const auto& s = chain_snap_.slots[static_cast<size_t>(idx)];
+    if (s.type != dsp::ModuleType::kExternalFx || s.inst_idx >= dsp::kMaxFxSlots) return;
+    extfx_meta_[s.inst_idx].color_idx = static_cast<uint8_t>(color_idx % 6u);
+    save_extfx_plugin_mapping_locked(extfx_meta_[s.inst_idx]);
+    mark_rig_modified_locked();
+    if (gui_view_) gui_view_->request_redraw();
+  }
+
+  void toggle_external_plugin_favorite(const std::string& uid) override {
+    extfx_catalog_.toggle_favorite_uid(uid);
+    if (gui_view_) gui_view_->request_redraw();
+  }
+
+  std::filesystem::path saved_extfx_pedals_path() const {
+    return extfx_catalog_.cache_path().parent_path() / "extfx_pedals.json";
+  }
+
+  std::vector<extfx::SavedExternalPedal> load_saved_extfx_pedals_locked() {
+    if (saved_extfx_pedals_loaded_) return saved_extfx_pedals_cache_;
+    saved_extfx_pedals_loaded_ = true;
+    saved_extfx_pedals_cache_.clear();
+    std::ifstream ifs(saved_extfx_pedals_path());
+    if (!ifs.is_open()) return saved_extfx_pedals_cache_;
+    const auto root = nlohmann::json::parse(ifs, nullptr, false);
+    if (!root.is_array()) return saved_extfx_pedals_cache_;
+    for (const auto& item : root) {
+      if (!item.is_object()) continue;
+      extfx::SavedExternalPedal sp;
+      sp.id = item.value("id", "");
+      sp.name = item.value("name", "");
+      sp.format = extfx::format_from_string(item.value("format", "vst3"));
+      sp.uid = item.value("uid", "");
+      sp.plugin_name = item.value("plugin_name", "");
+      sp.vendor = item.value("vendor", "");
+      sp.path = item.value("path", "");
+      sp.state_b64 = item.value("state_b64", "");
+      sp.color_idx = static_cast<uint8_t>(std::clamp(item.value("color_idx", 0), 0, 5));
+      sp.phase_invert = item.value("phase_invert", false);
+      sp.params = {0.0, 100.0, 0.0, 50.0, 50.0, 50.0, 50.0, 50.0, 50.0};
+      if (item.contains("params") && item["params"].is_array()) {
+        for (size_t i = 0; i < item["params"].size() && i < sp.params.size(); ++i) {
+          if (item["params"][i].is_number()) sp.params[i] = item["params"][i].get<double>();
+        }
+      }
+      if (item.contains("quick_knobs") && item["quick_knobs"].is_array()) {
+        for (size_t qk = 0; qk < item["quick_knobs"].size() && qk < extfx::kMaxQuickKnobs; ++qk) {
+          const auto& qi = item["quick_knobs"][qk];
+          if (!qi.is_object()) continue;
+          sp.quick_knobs[qk].bound = qi.value("bound", false);
+          sp.quick_knobs[qk].param_id = qi.value("param_id", uint32_t{0});
+          sp.quick_knobs[qk].label = qi.value("label", "");
+        }
+      }
+      if (!sp.id.empty() && !sp.name.empty()) {
+        saved_extfx_pedals_cache_.push_back(std::move(sp));
+      }
+    }
+    return saved_extfx_pedals_cache_;
+  }
+
+  void persist_saved_extfx_pedals_locked() const {
+    nlohmann::json arr = nlohmann::json::array();
+    for (const auto& sp : saved_extfx_pedals_cache_) {
+      nlohmann::json parr = nlohmann::json::array();
+      for (double v : sp.params) parr.push_back(v);
+      nlohmann::json qarr = nlohmann::json::array();
+      for (size_t qk = 0; qk < extfx::kMaxQuickKnobs; ++qk) {
+        qarr.push_back({
+            {"bound", sp.quick_knobs[qk].bound},
+            {"param_id", sp.quick_knobs[qk].param_id},
+            {"label", sp.quick_knobs[qk].label},
+        });
+      }
+      arr.push_back({
+          {"id", sp.id},
+          {"name", sp.name},
+          {"format", extfx::format_to_string(sp.format)},
+          {"uid", sp.uid},
+          {"plugin_name", sp.plugin_name},
+          {"vendor", sp.vendor},
+          {"path", sp.path},
+          {"state_b64", sp.state_b64},
+          {"color_idx", static_cast<int>(sp.color_idx % 6u)},
+          {"phase_invert", sp.phase_invert},
+          {"params", std::move(parr)},
+          {"quick_knobs", std::move(qarr)},
+      });
+    }
+    const auto p = saved_extfx_pedals_path();
+    std::error_code ec;
+    std::filesystem::create_directories(p.parent_path(), ec);
+    std::ofstream ofs(p);
+    if (ofs.is_open()) ofs << arr.dump(2);
+  }
+
+  bool save_external_as_pedal(int32_t slot_uid, const std::string& name) override {
+    std::lock_guard<std::recursive_mutex> lk(asset_mutex_);
+    load_saved_extfx_pedals_locked();
+    const int idx = chain_snap_.find_index_by_uid(slot_uid);
+    if (idx < 0) return false;
+    const auto& s = chain_snap_.slots[static_cast<size_t>(idx)];
+    if (s.type != dsp::ModuleType::kExternalFx || s.inst_idx >= dsp::kMaxFxSlots) return false;
+    const auto& meta = extfx_meta_[s.inst_idx];
+    if (meta.status != extfx::ExternalSlotStatus::kLoaded) return false;
+
+    extfx::SavedExternalPedal sp;
+    sp.name = name.empty() ? (meta.name.empty() ? "Saved VST3 Pedal" : meta.name) : name;
+    sp.id = "extp_" + std::to_string(
+                          std::chrono::duration_cast<std::chrono::milliseconds>(
+                              std::chrono::system_clock::now().time_since_epoch())
+                              .count());
+    sp.format = meta.format;
+    sp.uid = meta.uid;
+    sp.plugin_name = meta.name;
+    sp.vendor = meta.vendor;
+    sp.path = meta.path;
+    sp.color_idx = meta.color_idx % 6u;
+    sp.phase_invert = s.toggles[0];
+    if (auto* ef = dsp_.modular_chain().ext_fx_slot(s.inst_idx); ef && ef->has_backend()) {
+      sp.state_b64 = ef->save_state_base64();
+    } else {
+      sp.state_b64 = meta.state_b64;
+    }
+    for (size_t i = 0; i < sp.params.size(); ++i) sp.params[i] = s.params[i];
+    sp.quick_knobs = meta.quick_knobs;
+
+    saved_extfx_pedals_cache_.push_back(std::move(sp));
+    persist_saved_extfx_pedals_locked();
+    if (gui_view_) gui_view_->request_redraw();
+    return true;
+  }
+
+  bool load_saved_external_pedal(const std::string& pedal_id, int insert_gap_idx) override {
+    extfx::SavedExternalPedal sp;
+    {
+      std::lock_guard<std::recursive_mutex> lk(asset_mutex_);
+      load_saved_extfx_pedals_locked();
+      bool found = false;
+      for (const auto& item : saved_extfx_pedals_cache_) {
+        if (item.id == pedal_id) {
+          sp = item;
+          found = true;
+          break;
+        }
+      }
+      if (!found) return false;
+    }
+    const int32_t new_uid = add_chain_module(dsp::ModuleType::kExternalFx, insert_gap_idx);
+    if (new_uid <= 0) return false;
+
+    extfx::ExternalPluginEntry entry;
+    entry.format = sp.format;
+    entry.uid = sp.uid;
+    entry.name = sp.plugin_name.empty() ? sp.name : sp.plugin_name;
+    entry.vendor = sp.vendor;
+    entry.path = sp.path;
+    if (!load_external_plugin(new_uid, entry)) {
+      return false;
+    }
+    std::lock_guard<std::recursive_mutex> lk(asset_mutex_);
+    const int idx = chain_snap_.find_index_by_uid(new_uid);
+    if (idx < 0) return false;
+    auto& s = chain_snap_.slots[static_cast<size_t>(idx)];
+    if (s.type != dsp::ModuleType::kExternalFx || s.inst_idx >= dsp::kMaxFxSlots) return false;
+    auto& meta = extfx_meta_[s.inst_idx];
+    meta.color_idx = sp.color_idx % 6u;
+    s.toggles[0] = sp.phase_invert;
+    for (size_t i = 0; i < sp.params.size(); ++i) s.params[i] = sp.params[i];
+    if (auto* ef = dsp_.modular_chain().ext_fx_slot(s.inst_idx); ef && ef->has_backend()) {
+      if (!sp.state_b64.empty()) {
+        ef->restore_state_base64(sp.state_b64);
+      }
+      for (size_t qk = 0; qk < extfx::kMaxQuickKnobs; ++qk) {
+        if (sp.quick_knobs[qk].bound) {
+          const double nv = std::clamp(s.params[dsp::slot_param::kExtFxQuick0 + qk] / 100.0, 0.0, 1.0);
+          meta.quick_knobs[qk] = {true, sp.quick_knobs[qk].param_id, sp.quick_knobs[qk].label, nv,
+                                  ef->format_param_value(sp.quick_knobs[qk].param_id, nv)};
+          ef->set_quick_knob_target(qk, true, sp.quick_knobs[qk].param_id, nv);
+        } else {
+          meta.quick_knobs[qk] = extfx::QuickKnobBinding{};
+          ef->set_quick_knob_target(qk, false, 0, 0.5);
+        }
+      }
+    }
+    mark_rig_modified_locked();
+    dsp_.publish_chain_plan(chain_snap_);
+    if (!active_.load(std::memory_order_acquire)) dsp_.pull_published_plan_no_xfade();
+    if (gui_view_) gui_view_->request_redraw();
+    return true;
+  }
+
+  bool rename_saved_external_pedal(const std::string& pedal_id,
+                                   const std::string& new_name) override {
+    if (new_name.empty()) return false;
+    std::lock_guard<std::recursive_mutex> lk(asset_mutex_);
+    load_saved_extfx_pedals_locked();
+    for (auto& sp : saved_extfx_pedals_cache_) {
+      if (sp.id == pedal_id) {
+        sp.name = new_name;
+        persist_saved_extfx_pedals_locked();
+        if (gui_view_) gui_view_->request_redraw();
+        return true;
+      }
+    }
+    return false;
+  }
+
+  bool duplicate_saved_external_pedal(const std::string& pedal_id) override {
+    std::lock_guard<std::recursive_mutex> lk(asset_mutex_);
+    load_saved_extfx_pedals_locked();
+    for (const auto& sp : saved_extfx_pedals_cache_) {
+      if (sp.id == pedal_id) {
+        extfx::SavedExternalPedal copy = sp;
+        static std::atomic<uint32_t> s_dup_seq{0};
+        copy.id = "extp_" +
+                  std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                     std::chrono::system_clock::now().time_since_epoch())
+                                     .count()) +
+                  "_" + std::to_string(++s_dup_seq);
+        copy.name = sp.name + " Copy";
+        saved_extfx_pedals_cache_.push_back(std::move(copy));
+        persist_saved_extfx_pedals_locked();
+        if (gui_view_) gui_view_->request_redraw();
+        return true;
+      }
+    }
+    return false;
+  }
+
+  void set_saved_external_pedal_color(const std::string& pedal_id, uint8_t color_idx) override {
+    std::lock_guard<std::recursive_mutex> lk(asset_mutex_);
+    load_saved_extfx_pedals_locked();
+    for (auto& sp : saved_extfx_pedals_cache_) {
+      if (sp.id == pedal_id) {
+        sp.color_idx = color_idx % 6u;
+        persist_saved_extfx_pedals_locked();
+        if (gui_view_) gui_view_->request_redraw();
+        return;
+      }
+    }
+  }
+
+  void delete_saved_external_pedal(const std::string& pedal_id) override {
+    std::lock_guard<std::recursive_mutex> lk(asset_mutex_);
+    load_saved_extfx_pedals_locked();
+    saved_extfx_pedals_cache_.erase(
+        std::remove_if(saved_extfx_pedals_cache_.begin(), saved_extfx_pedals_cache_.end(),
+                       [&](const auto& sp) { return sp.id == pedal_id; }),
+        saved_extfx_pedals_cache_.end());
+    persist_saved_extfx_pedals_locked();
+    if (gui_view_) gui_view_->request_redraw();
+  }
+
+  bool request_add_custom_vst3_dir() override {
+    if (!gui_view_) return false;
+    std::string chosen;
+    if (!gui_view_->open_directory_dialog("Choose VST3 Plugin Folder", chosen) || chosen.empty()) {
+      return false;
+    }
+    extfx_catalog_.add_custom_vst3_dir(std::filesystem::path(chosen));
+    extfx_catalog_.start_async_rescan(true);
+    if (gui_view_) gui_view_->request_redraw();
+    return true;
+  }
+
+  void save_extfx_plugin_mapping_locked(const extfx::ExternalSlotMeta& meta) {
+    if (meta.uid.empty()) return;
+    const std::filesystem::path map_path =
+        extfx_catalog_.cache_path().parent_path() / "extfx_mappings.json";
+    nlohmann::json root = nlohmann::json::object();
+    {
+      std::ifstream ifs(map_path);
+      if (ifs.is_open()) {
+        auto parsed = nlohmann::json::parse(ifs, nullptr, false);
+        if (parsed.is_object()) root = std::move(parsed);
+      }
+    }
+    nlohmann::json qarr = nlohmann::json::array();
+    for (size_t qk = 0; qk < extfx::kMaxQuickKnobs; ++qk) {
+      qarr.push_back({
+          {"bound", meta.quick_knobs[qk].bound},
+          {"param_id", meta.quick_knobs[qk].param_id},
+          {"label", meta.quick_knobs[qk].label},
+      });
+    }
+    root[meta.uid] = {
+        {"color_idx", static_cast<int>(meta.color_idx % 6u)},
+        {"quick_knobs", std::move(qarr)},
+    };
+    std::error_code ec;
+    std::filesystem::create_directories(map_path.parent_path(), ec);
+    std::ofstream ofs(map_path);
+    if (ofs.is_open()) ofs << root.dump(2);
   }
 
   void clear_custom_file(ui::CustomSlot slot) override {
@@ -9062,6 +9629,7 @@ class RtAmpPlugin final : public ui::UiHostBridge {
               {"vendor", meta.vendor},
               {"path", meta.path},
               {"state_b64", state_b64},
+              {"color_idx", static_cast<int>(meta.color_idx % 6u)},
               {"quick_knobs", std::move(qarr)},
           };
         }
@@ -9152,6 +9720,7 @@ class RtAmpPlugin final : public ui::UiHostBridge {
       meta.vendor = ef.value("vendor", "");
       meta.path = ef.value("path", "");
       meta.state_b64 = ef.value("state_b64", "");
+      meta.color_idx = static_cast<uint8_t>(std::clamp(ef.value("color_idx", 0), 0, 5));
       if (ef.contains("quick_knobs") && ef["quick_knobs"].is_array()) {
         for (size_t qk = 0; qk < ef["quick_knobs"].size() && qk < extfx::kMaxQuickKnobs; ++qk) {
           const auto& qi = ef["quick_knobs"][qk];
@@ -9680,9 +10249,9 @@ class RtAmpPlugin final : public ui::UiHostBridge {
     sc.custom_b_cab_b_ir_path = cab_b_b_ir_path_;
     sc.custom_b_reverb_ir_path = reverb_b_ir_path_;
     sc.amp_b_is_full_rig = amp_b_is_full_rig_;
-    auto fill_slots = [](const dsp::ModularChainSnapshot& snap,
-                         const std::unordered_map<int32_t, std::string>& custom_map,
-                         std::vector<ui::SceneSlotSnapshot>& dst) {
+    auto fill_slots = [this](const dsp::ModularChainSnapshot& snap,
+                             const std::unordered_map<int32_t, std::string>& custom_map,
+                             std::vector<ui::SceneSlotSnapshot>& dst) {
       dst.clear();
       dst.reserve(snap.count);
       for (uint8_t i = 0; i < snap.count && i < dsp::kMaxChainItems; ++i) {
@@ -9698,6 +10267,13 @@ class RtAmpPlugin final : public ui::UiHostBridge {
         ss.asset_idx_b = s.asset_idx_b;
         auto cit = custom_map.find(s.uid);
         if (cit != custom_map.end()) ss.custom_path = cit->second;
+        if (s.type == dsp::ModuleType::kExternalFx && s.inst_idx < dsp::kMaxFxSlots) {
+          if (auto* ef = const_cast<dsp::DspChain&>(dsp_).modular_chain().ext_fx_slot(s.inst_idx)) {
+            if (ef->has_backend()) {
+              ss.ext_fx_state_b64 = ef->save_state_base64();
+            }
+          }
+        }
         ss.toggles = s.toggles;
         ss.params = s.params;
         dst.push_back(std::move(ss));
@@ -9822,6 +10398,11 @@ class RtAmpPlugin final : public ui::UiHostBridge {
       if (s.type == dsp::ModuleType::kExternalFx && s.inst_idx < dsp::kMaxFxSlots) {
         if (auto* ef = dsp_.modular_chain().ext_fx_slot(s.inst_idx)) {
           if (ef->has_backend()) {
+            if (!match->ext_fx_state_b64.empty() &&
+                match->ext_fx_state_b64 != extfx_meta_[s.inst_idx].state_b64) {
+              ef->restore_state_base64(match->ext_fx_state_b64);
+              extfx_meta_[s.inst_idx].state_b64 = match->ext_fx_state_b64;
+            }
             for (size_t qk = 0; qk < extfx::kMaxQuickKnobs; ++qk) {
               auto& qb = extfx_meta_[s.inst_idx].quick_knobs[qk];
               if (qb.bound) {
@@ -10627,6 +11208,7 @@ class RtAmpPlugin final : public ui::UiHostBridge {
       }
       self->set_cpu_profile_enabled(false);
       self->set_eq_analyzer_active(-1, false);
+      self->set_mb_analyzer_active(-1, false);
       self->set_widener_scope_active(-1, false);
       self->set_eq_listening_notch(-1, -1);
       {
@@ -10793,6 +11375,7 @@ class RtAmpPlugin final : public ui::UiHostBridge {
       }
       self->set_cpu_profile_enabled(false);
       self->set_eq_analyzer_active(-1, false);
+      self->set_mb_analyzer_active(-1, false);
       self->set_widener_scope_active(-1, false);
     }
     return (self && self->gui_view_) ? self->gui_view_->hide() : false;
@@ -11211,6 +11794,12 @@ class RtAmpPlugin final : public ui::UiHostBridge {
       std::lock_guard<std::mutex> lk(update_prefs_mutex_);
       dismissed_update_version_ = j["dismissed_update_version"].get<std::string>();
     }
+    if (j.is_object() && j.contains("input_coach_disabled") &&
+        j["input_coach_disabled"].is_boolean()) {
+      const bool dis = j["input_coach_disabled"].get<bool>();
+      input_coach_disabled_.store(dis, std::memory_order_relaxed);
+      dsp_.set_input_coach_suppressed(dis);
+    }
   }
 
   void save_ui_prefs() const {
@@ -11256,7 +11845,9 @@ class RtAmpPlugin final : public ui::UiHostBridge {
                          auto_check_updates_.load(std::memory_order_relaxed)},
                         {"last_update_check_unix",
                          last_update_check_unix_.load(std::memory_order_relaxed)},
-                        {"dismissed_update_version", dismissed_ver}};
+                        {"dismissed_update_version", dismissed_ver},
+                        {"input_coach_disabled",
+                         input_coach_disabled_.load(std::memory_order_relaxed)}};
     {
       std::ofstream ofs(tmp, std::ios::binary | std::ios::trunc);
       if (!ofs) return;
@@ -11344,6 +11935,23 @@ class RtAmpPlugin final : public ui::UiHostBridge {
 #endif
     }
 
+    if (!backend && meta.format == extfx::ExternalPluginFormat::kVst3) {
+      extfx::ExternalPluginEntry fb{};
+      if (extfx_catalog_.find_smart_fallback(resolved_uid, resolved_path, meta.name, meta.vendor,
+                                             meta.format, fb) &&
+          (fb.path != resolved_path || fb.uid != resolved_uid)) {
+        std::string fb_err;
+        backend = extfx::Vst3Backend::create(fb.path, fb.uid, fb_err);
+        if (backend) {
+          meta.uid = fb.uid;
+          meta.path = fb.path;
+          meta.name = fb.name.empty() ? meta.name : fb.name;
+          meta.vendor = fb.vendor.empty() ? meta.vendor : fb.vendor;
+          err.clear();
+        }
+      }
+    }
+
     if (!backend) {
       ef->clear_backend();
       meta.status = extfx::ExternalSlotStatus::kMissing;
@@ -11376,6 +11984,8 @@ class RtAmpPlugin final : public ui::UiHostBridge {
   extfx::ExternalPluginCatalog extfx_catalog_;
   std::array<extfx::ExternalSlotMeta, dsp::kMaxFxSlots> extfx_meta_{};
   std::unordered_map<int32_t, std::unique_ptr<ui::ExtFxEditorWindow>> extfx_windows_;
+  mutable std::vector<extfx::SavedExternalPedal> saved_extfx_pedals_cache_{};
+  mutable bool saved_extfx_pedals_loaded_ = false;
   std::atomic<uint32_t> last_reported_latency_{0};
   std::atomic<bool> pending_latency_restart_{false};
   bool has_reported_latency_ = false;
@@ -12176,6 +12786,7 @@ class RtAmpPlugin final : public ui::UiHostBridge {
   std::atomic<int64_t> last_audio_process_ms_{0};
   std::atomic<bool> cpu_profile_enabled_{false};
   std::atomic<bool> auto_check_updates_{true};
+  std::atomic<bool> input_coach_disabled_{false};
   std::atomic<int64_t> last_update_check_unix_{0};
   std::atomic<uint64_t> update_check_seq_{0};
   mutable std::mutex update_prefs_mutex_;
@@ -12237,6 +12848,8 @@ class RtAmpPlugin final : public ui::UiHostBridge {
   int eq_listening_notch_ = -1;
   int eq_analyzer_inst_ = -1;
   std::array<float, ui::UiSnapshot::kEqSpectrumBins> eq_spectrum_smooth_{};
+  int mb_analyzer_inst_ = -1;
+  std::array<float, ui::UiSnapshot::kEqSpectrumBins> mb_spectrum_smooth_{};
   int widener_scope_inst_ = -1;
   bool widener_scope_chain_b_ = false;
   std::atomic<bool> cal_committed_{false};

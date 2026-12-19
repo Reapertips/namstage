@@ -1862,11 +1862,15 @@ class MockUiBridge final : public rt_amp::ui::UiHostBridge {
     const uint8_t inst = snap_.chain.slots[static_cast<size_t>(idx)].inst_idx;
     if (inst < snap_.ext_fx_meta.size()) snap_.ext_fx_meta[inst] = {};
   }
-  void open_external_plugin_ui(int32_t slot_uid) override {
+  bool open_external_plugin_ui(int32_t slot_uid) override {
     const int idx = snap_.chain.find_index_by_uid(slot_uid);
-    if (idx < 0) return;
+    if (idx < 0) return false;
     const uint8_t inst = snap_.chain.slots[static_cast<size_t>(idx)].inst_idx;
-    if (inst < snap_.ext_fx_meta.size()) snap_.ext_fx_meta[inst].editor_open = true;
+    if (inst < snap_.ext_fx_meta.size()) {
+      snap_.ext_fx_meta[inst].editor_open = true;
+      return true;
+    }
+    return false;
   }
   void close_external_plugin_ui(int32_t slot_uid) override {
     const int idx = snap_.chain.find_index_by_uid(slot_uid);
