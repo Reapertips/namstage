@@ -29,7 +29,7 @@ All embedded amp captures and cabinet impulse responses are 100% commercially re
 | 14 | `deluxe-a2.nam` | TONE3000 built-in MIT captures (`deluxe-a2.nam`) | **MIT** | `0ed18bf86d79a132c3d8682d96261dd7f78b7d8613412d3d623e9949c98bd8da` |
 | 15 | `AMP-THC-1.nam` | guitarlum/VoLum (`AMP-THC-1.nam`) | **MIT** | `83d29486d22e714c789b749633ee8af7fd5819ac494aa70da1ab44fc158c4f16` |
 | 16 | `AMP-Herb-1.nam` | guitarlum/VoLum (`AMP-Herb-1.nam`) | **MIT** | `e7374be0d0aaf2f9047e8ea5a5f04145238803ac8d576a137188404bfda699dd` |
-| 17 | `RT-RyanLafford-Clean.nam` | Ryan Lafford via TONE3000 (`t3k_id: 968225`, permitted by author) | **MIT / Author OK** | `954c9679a34ce4b6adcad33c8d3fd27fa4955d96105a815dcd2ebd209e58c278` |
+| 17 | `RT-RyanLafford-Clean.nam` | US Clean Deluxe (community capture, permitted by author) | **MIT / Author OK** | `954c9679a34ce4b6adcad33c8d3fd27fa4955d96105a815dcd2ebd209e58c278` |
 | 18 | `FX-Minotaur-Klon-1.nam` | guitarlum/VoLum (`FX-Minotaur-Klon-1.nam`) | **MIT** | `6883e6fc2715b740fe8efa4a613871e2cd9801767be7b83d3e11a3cbfda314d9` |
 | 19 | `FX-OriginEffects-Halcyon-1.nam` | guitarlum/VoLum (`FX-OriginEffects-Halcyon-1.nam`) | **MIT** | `8f0e175ceb9d9ba9c5a7a5311843d302c01a3df37278dedf0db365d79012a5a2` |
 | 20 | `FX-PettyJohn-Mash-1.nam` | guitarlum/VoLum (`FX-PettyJohn-Mash-1.nam`) | **MIT** | `c775f8f8cbeb33d659a86d8e59ef002a6c7547a97999ce6ceee2756e7c7c9d54` |

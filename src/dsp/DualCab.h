@@ -183,6 +183,34 @@ class DualCab {
     return load_ir_b_samples(view.samples, view.num_frames, view.channels, view.sample_rate, true);
   }
 
+  bool load_ir_a_embedded_nam(uint32_t blob_nam_index) {
+    retired_.drain();
+    if (!nam_a_.load_from_embedded_blob(blob_nam_index, 0.0, 0.0)) {
+      return false;
+    }
+    raw_a_ = {};
+    auto slot = std::make_unique<CabSlot>();
+    slot->valid = true;
+    slot->is_mono = true;
+    slot->is_nam = true;
+    publish_slot(slot.release(), true);
+    return true;
+  }
+
+  bool load_ir_b_embedded_nam(uint32_t blob_nam_index) {
+    retired_.drain();
+    if (!nam_b_.load_from_embedded_blob(blob_nam_index, 0.0, 0.0)) {
+      return false;
+    }
+    raw_b_ = {};
+    auto slot = std::make_unique<CabSlot>();
+    slot->valid = true;
+    slot->is_mono = true;
+    slot->is_nam = true;
+    publish_slot(slot.release(), false);
+    return true;
+  }
+
   // Off-audio-thread ONLY: promotes any pending IR/NAM slots immediately without crossfade
   // and resets active convolver/NAM state cleanly for deterministic .RPP reload.
   void commit_pending_immediately() {

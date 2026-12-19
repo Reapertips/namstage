@@ -24,7 +24,7 @@ inline constexpr FactoryAmpDesc kFactoryAmps[] = {
     {"clean_02", "[CLEAN] US Deluxe Clean", "US Deluxe Clean", AssetCategory::kClean, 14u, -9.6000, 9.1500},
     {"clean_03", "[CLEAN] Sunset Clean Ch1", "Sunset Clean Ch1", AssetCategory::kClean, 15u, -0.9600, 11.9700},
     {"clean_04", "[CLEAN] Herb 180 Clean", "Herb 180 Clean", AssetCategory::kClean, 16u, -0.9600, 13.5000},
-    {"clean_10", "[CLEAN] US Modeler Clean", "US Modeler Clean", AssetCategory::kClean, 17u, 0.0000, 0.0000},
+    {"clean_10", "[CLEAN] US Clean Deluxe", "US Clean Deluxe", AssetCategory::kClean, 17u, 0.0000, 0.0000},
 };
 
 inline constexpr FactoryDriveDesc kFactoryDrives[] = {

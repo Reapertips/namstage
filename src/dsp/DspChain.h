@@ -274,6 +274,12 @@ class DspChain {
   bool load_cab_b_embedded(size_t factory_ir_idx) {
     return chain_.cab().load_ir_b_embedded(factory_ir_idx);
   }
+  bool load_cab_a_embedded_nam(uint32_t blob_nam_idx) {
+    return chain_.cab().load_ir_a_embedded_nam(blob_nam_idx);
+  }
+  bool load_cab_b_embedded_nam(uint32_t blob_nam_idx) {
+    return chain_.cab().load_ir_b_embedded_nam(blob_nam_idx);
+  }
   bool load_reverb_ir_file(const std::filesystem::path& path, size_t inst = 0) {
     chain_.ensure_slot_prepared(ModuleType::kReverb, inst);
     return chain_.reverb(inst).load_custom_ir_file(path);

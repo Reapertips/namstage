@@ -238,7 +238,7 @@ def make_ir_labels(filename: str) -> tuple[str, str, str]:
 
 def nam_provenance(filename: str) -> tuple[str, str]:
     if filename == "RT-RyanLafford-Clean.nam":
-        return ("Ryan Lafford via TONE3000 (`t3k_id: 968225`, permitted by author)", "MIT / Author OK")
+        return ("US Clean Deluxe (community capture, permitted by author)", "MIT / Author OK")
     if filename == "riffsmith-clean.nam":
         return ("Fannon/nam-grid (`riffsmith-clean.nam`)", "MIT")
     if filename.startswith("AMP-") or filename.startswith("FX-"):
@@ -574,7 +574,7 @@ def main() -> int:
 
     # Append extra repo-local factory amp captures (outside workbench_presets.json)
     extra_amp_specs = [
-        ("clean_10", "US Modeler Clean", "clean", "RT-RyanLafford-Clean.nam", 0.0, 0.0),
+        ("clean_10", "US Clean Deluxe", "clean", "RT-RyanLafford-Clean.nam", 0.0, 0.0),
     ]
     for amp_id, disp_name, cat, fn, in_trim, out_trim in extra_amp_specs:
         path = os.path.join(SOURCE_NAMS_DIR, fn)

@@ -85,7 +85,9 @@ bool equals_ascii_icase(const char* a, size_t len_a, const char* b) noexcept {
 void compute_eq_fizz_spectrum_fft(
     const float* time_1024,
     double sample_rate,
-    std::array<float, ui::UiSnapshot::kEqSpectrumBins>& smooth_bins) noexcept {
+    std::array<float, ui::UiSnapshot::kEqSpectrumBins>& smooth_bins,
+    double min_hz = 1200.0,
+    double max_hz = 10000.0) noexcept {
   constexpr size_t N = dsp::GraphicEq::kAnalyzerFftSize;
   constexpr double kTwoPi = 6.28318530717958647692;
   std::array<double, N> re{};
@@ -137,8 +139,8 @@ void compute_eq_fizz_spectrum_fft(
     const double mag = std::hypot(re[k], im[k]) * inv_scale;
     mag_db[k] = 20.0 * std::log10(std::max(1.0e-7, mag));
   }
-  constexpr double kMinHz = 1200.0;
-  constexpr double kMaxHz = 10000.0;
+  const double kMinHz = min_hz;
+  const double kMaxHz = max_hz;
   const double log_span = std::log(kMaxHz / kMinHz);
   for (size_t b = 0; b < ui::UiSnapshot::kEqSpectrumBins; ++b) {
     const double t = static_cast<double>(b) / static_cast<double>(ui::UiSnapshot::kEqSpectrumBins - 1u);
@@ -643,7 +645,7 @@ class RtAmpPlugin final : public ui::UiHostBridge {
         double sr = 48000.0;
         if (dsp_.modular_chain().read_mb_analyzer_samples(
                 static_cast<size_t>(mb_analyzer_inst_), time_buf.data(), sr)) {
-          compute_eq_fizz_spectrum_fft(time_buf.data(), sr, mb_spectrum_smooth_);
+          compute_eq_fizz_spectrum_fft(time_buf.data(), sr, mb_spectrum_smooth_, 40.0, 14000.0);
           out.mb_spectrum = mb_spectrum_smooth_;
           out.mb_spectrum_active = true;
         }
@@ -10860,7 +10862,21 @@ class RtAmpPlugin final : public ui::UiHostBridge {
         }
       }
 
-      if (!cab_b_path.empty() && std::filesystem::exists(cab_b_path, ec)) {
+      if (cab_b_path.rfind("factory://", 0) == 0) {
+        const std::string fid = cab_b_path.substr(10);
+        const int aidx = assets::find_factory_amp_by_id(fid.c_str());
+        if (aidx >= 0 &&
+            dsp_.load_cab_b_embedded_nam(assets::factory_amp(static_cast<size_t>(aidx)).blob_nam_index)) {
+          cab_b_ir_path_ = cab_b_path;
+          loaded_cab_b_idx_ = SIZE_MAX;
+          ext_mask |= kDirtyCabB;
+        } else {
+          cab_b_ir_path_.clear();
+          if (version != 2 && dsp_.load_cab_b_embedded(cab_b_idx)) {
+            loaded_cab_b_idx_ = cab_b_idx;
+          }
+        }
+      } else if (!cab_b_path.empty() && std::filesystem::exists(cab_b_path, ec)) {
         if (cab_b_path != cab_b_ir_path_ || loaded_cab_b_idx_ != SIZE_MAX) {
           if (dsp_.load_cab_b_file(cab_b_path)) {
             cab_b_ir_path_ = cab_b_path;
