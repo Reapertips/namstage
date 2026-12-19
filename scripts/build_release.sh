@@ -1,14 +1,16 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Unified 100% local release packager for NamStage (macOS Universal + Windows x64 via UTM).
+# Unified 100% local release packager for NamStage (macOS Universal + Windows x64 + Linux x86_64 via UTM).
 # Zero GitHub Actions minutes. Never launches REAPER GUI on Mac Studio.
 #
 # Usage:
-#   bash scripts/build_release.sh --fast          # Fast incremental installers (macOS + Windows, skips tests; ~2-3 min)
-#   bash scripts/build_release.sh --final         # Full public-release QA gate (headless macOS + full Windows VM tests) + all 4 installers
+#   bash scripts/build_release.sh --fast          # Fast incremental installers (macOS + Windows + Linux, skips tests)
+#   bash scripts/build_release.sh --final         # Full public-release QA gate + all 5 release artifacts
 #   bash scripts/build_release.sh --fast --macos-only
 #   bash scripts/build_release.sh --fast --windows-only
+#   bash scripts/build_release.sh --fast --linux-only
+#   bash scripts/build_release.sh --final --skip-linux
 #   bash scripts/build_release.sh --final --clean
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -21,17 +23,20 @@ TOOLS_DIR="${RT_AMP_TOOLS_DIR:-$OTIS_ROOT/tools}"
 MODE="fast"
 DO_MACOS=1
 DO_WINDOWS=1
+DO_LINUX=1
 CLEAN_FLAG=0
 
 for arg in "$@"; do
   case "$arg" in
     --fast) MODE="fast" ;;
     --final) MODE="final" ;;
-    --macos-only) DO_WINDOWS=0 ;;
-    --windows-only) DO_MACOS=0 ;;
+    --macos-only) DO_WINDOWS=0; DO_LINUX=0 ;;
+    --windows-only) DO_MACOS=0; DO_LINUX=0 ;;
+    --linux-only) DO_MACOS=0; DO_WINDOWS=0 ;;
+    --skip-linux) DO_LINUX=0 ;;
     --clean) CLEAN_FLAG=1 ;;
     -h|--help)
-      sed -n '3,12p' "$0"
+      sed -n '3,14p' "$0"
       exit 0
       ;;
     *)
@@ -98,6 +103,15 @@ if [ "$DO_WINDOWS" = "1" ]; then
   nice -n 10 env "${WIN_ENV[@]}" bash "$SCRIPT_DIR/build_windows_utm.sh"
 fi
 
+if [ "$DO_LINUX" = "1" ]; then
+  LIN_ENV=()
+  if [ "$MODE" = "fast" ]; then
+    LIN_ENV+=(QUICK=1 USE_WORKTREE=1)
+  fi
+  echo "=== [Linux ${MODE}] Building x86_64 Tarball via UTM ==="
+  nice -n 10 env "${LIN_ENV[@]}" bash "$SCRIPT_DIR/build_linux_utm.sh"
+fi
+
 echo ""
 echo "============================================================"
 echo " Final Artifacts & SHA-256 Checksums (v${VERSION})"
@@ -105,5 +119,6 @@ echo "============================================================"
 ARTIFACTS=()
 [ "$DO_MACOS" = "1" ] && ARTIFACTS+=("$OUTPUT_DIR/NamStage-${VERSION}-macOS.pkg" "$OUTPUT_DIR/NamStage-${VERSION}-macOS.dmg")
 [ "$DO_WINDOWS" = "1" ] && ARTIFACTS+=("$OUTPUT_DIR/NamStage-Setup-${VERSION}-x64.exe" "$OUTPUT_DIR/NamStage-Windows-v${VERSION}.zip")
+[ "$DO_LINUX" = "1" ] && ARTIFACTS+=("$OUTPUT_DIR/NamStage-Linux-v${VERSION}-x86_64.tar.gz")
 ls -lh "${ARTIFACTS[@]}"
 shasum -a 256 "${ARTIFACTS[@]}"
