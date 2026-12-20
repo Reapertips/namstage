@@ -273,6 +273,7 @@ void PresetManager::rescan() {
   for (const char* f : kFactoryFolderNames) {
     folders_.push_back(f);
   }
+  folders_.push_back("Test New Effects");
   folders_.push_back("User");
 
   std::vector<std::string> custom_folders;
@@ -284,7 +285,7 @@ void PresetManager::rescan() {
       }
       const std::string fname = de.path().filename().string();
       if (fname.empty() || fname[0] == '.' || is_reserved_view_folder(fname) ||
-          is_factory_folder(fname) || fname == "User") {
+          is_factory_folder(fname) || fname == "User" || fname == "Test New Effects") {
         continue;
       }
       custom_folders.push_back(fname);
@@ -309,6 +310,11 @@ void PresetManager::rescan() {
     e.id = fid;
     e.name = p.name;
     e.folder = kFactoryFolderNames[cat_idx];
+    if (std::string_view(p.load_key) == "clean_angelic_cloud" ||
+        std::string_view(p.load_key) == "clean_cathedral_crystal_shimmer" ||
+        std::string_view(p.load_key) == "clean_liquid_leslie") {
+      e.folder = "Test New Effects";
+    }
     e.tag = kFactoryFolderTags[cat_idx];
     e.subtitle = format_amp_subtitle(p);
     e.is_factory = true;

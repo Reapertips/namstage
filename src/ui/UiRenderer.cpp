@@ -16995,6 +16995,10 @@ void UiRenderer::compute_hover_tooltip(std::string& out_title, std::string& out_
       out_desc = "Invert the external plugin output polarity";
     } else if (sl->type == dsp::ModuleType::kMultibandDrive) {
       out_desc = "Engage Safe Mode soft-limiting to tame extreme waveshaper peaks";
+    } else if (sl->type == dsp::ModuleType::kRotary) {
+      out_desc = (tg.toggle_idx == 0u)
+                     ? "Switch between slow Chorale and fast Tremolo rotor speeds with physical inertia"
+                     : "Smoothly brake both horn and drum rotors to a full stop";
     } else {
       out_desc = "Lock modulation rate to your project BPM";
     }
