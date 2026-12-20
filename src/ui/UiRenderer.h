@@ -724,6 +724,7 @@ struct UiLayout {
   UiRect out_popover_btn;
   UiRect out_lock_btn;
   UiRect out_mute_btn;
+  UiRect out_panic_btn;
 
   // Tier 2 Utility Strip
   UiRect util_tuner_btn;
@@ -2057,6 +2058,7 @@ class UiRenderer {
   float drag_preset_start_x_ = -100.0f;
   float drag_preset_start_y_ = -100.0f;
 
+  double panic_flash_until_ms_ = 0.0;
   bool dragging_resize_ = false;
   float resize_anchor_dx_ = 0.0f;
   float resize_anchor_dy_ = 0.0f;

@@ -7165,6 +7165,7 @@ void UiRenderer::build_layout() {
   layout_.out_popover_btn = {928.0f, by + 9.0f, 62.0f, 19.0f};
   layout_.out_lock_btn = {996.0f, by + 9.0f, 18.0f, 18.0f};
   layout_.out_mute_btn = {996.0f, by + 29.0f, 18.0f, 18.0f};
+  layout_.out_panic_btn = {1018.0f, by + 29.0f, 18.0f, 18.0f};
 
   // Tier 2 Utility Strip (y = 598..624, height 26 px)
   const float t2y = layout_.bottom_tier2.y;
@@ -16985,6 +16986,11 @@ void UiRenderer::compute_hover_tooltip(std::string& out_title, std::string& out_
     out_desc = "Quickly silence the amp output";
     return;
   }
+  if (layout_.out_panic_btn.contains(hx, hy)) {
+    out_title = "Panic";
+    out_desc = "Immediately silence all ringing delay, reverb, and freeze tails";
+    return;
+  }
   if (layout_.out_popover_btn.contains(hx, hy)) {
     out_title = "Output Options";
     out_desc = "Mono check, -12 dB dim, and +0.0 dB reset";
@@ -18316,6 +18322,28 @@ void UiRenderer::draw_bottom_bar(BLContext& ctx, float scale) {
     }
     draw_micro_text_line(ctx, mr.x + mr.w * 0.5f, mr.y + mr.h * 0.5f + 0.25f, "M", 10.5f, 700,
                          m_on ? colors::kRedText : (m_hov ? colors::kText : colors::kMuted), 0);
+  }
+  {
+    const UiRect& pr = layout_.out_panic_btn;
+    const bool p_flash = (now_ms < panic_flash_until_ms_);
+    const bool p_hov = pr.contains(hover_x_, hover_y_);
+    if (p_flash) {
+      ctx.fill_round_rect(BLRoundRect(pr.x, pr.y, pr.w, pr.h, 4.0f), rgba(0x40F59E0Bu));
+      ctx.set_stroke_width(1.0);
+      ctx.stroke_round_rect(BLRoundRect(pr.x + 0.5f, pr.y + 0.5f, pr.w - 1.0f, pr.h - 1.0f, 4.0f),
+                            rgba(colors::kAmber));
+    } else if (p_hov) {
+      ctx.fill_round_rect(BLRoundRect(pr.x, pr.y, pr.w, pr.h, 4.0f), rgba(colors::kHoverRow));
+      ctx.set_stroke_width(1.0);
+      ctx.stroke_round_rect(BLRoundRect(pr.x + 0.5f, pr.y + 0.5f, pr.w - 1.0f, pr.h - 1.0f, 4.0f),
+                            rgba(colors::kBorderMid));
+    } else {
+      ctx.set_stroke_width(1.0);
+      ctx.stroke_round_rect(BLRoundRect(pr.x + 0.5f, pr.y + 0.5f, pr.w - 1.0f, pr.h - 1.0f, 4.0f),
+                            rgba(colors::kBorderSubtle));
+    }
+    draw_micro_text_line(ctx, pr.x + pr.w * 0.5f, pr.y + pr.h * 0.5f + 0.25f, "!", 11.0f, 800,
+                         p_flash ? colors::kAmber : (p_hov ? colors::kText : colors::kMuted), 0);
   }
   if (snap_.output_mute) {
     draw_text_line(ctx, 930.0f, t1.y + 36.0f, "Muted", 11.5f, 600, colors::kRedText, -1);
@@ -27236,7 +27264,7 @@ void UiRenderer::update_cursor_hint(float x, float y, uint32_t mods) {
       layout_.metro_pop_bpm_up_btn.contains(x, y) || layout_.metro_pop_bpm_down_btn.contains(x, y) ||
       layout_.metro_pop_tap_btn.contains(x, y) || layout_.metro_pop_play_btn.contains(x, y) ||
       layout_.out_popover_btn.contains(x, y) || layout_.out_lock_btn.contains(x, y) ||
-      layout_.out_mute_btn.contains(x, y) ||
+      layout_.out_mute_btn.contains(x, y) || layout_.out_panic_btn.contains(x, y) ||
       layout_.output_mono_btn.contains(x, y) || layout_.output_dim_btn.contains(x, y) ||
       layout_.output_mute_pop_btn.contains(x, y) ||
       layout_.output_reset_btn.contains(x, y) ||
@@ -32686,6 +32714,12 @@ bool UiRenderer::on_pointer_down(float x, float y, uint32_t button, uint32_t mod
     }
     if (layout_.out_mute_btn.contains(x, y) && bridge_) {
       bridge_->set_output_mute(!snap_.output_mute);
+      sync_from_bridge();
+      return true;
+    }
+    if (layout_.out_panic_btn.contains(x, y) && bridge_) {
+      bridge_->trigger_panic();
+      panic_flash_until_ms_ = static_cast<double>(now_steady_ms()) + 260.0;
       sync_from_bridge();
       return true;
     }

@@ -228,12 +228,35 @@ class ModularChain {
       if (nam_pedal_[i]) nam_pedal_[i]->reset();
       if (delay_[i]) delay_[i]->reset();
       if (reverb_[i]) reverb_[i]->reset();
+      if (rotary_[i]) rotary_[i]->reset();
       if (ext_fx_[i]) ext_fx_[i]->reset();
     }
     has_processed_once_ = false;
     xfade_pos_ = xfade_total_smp_;
     last_out_l_ = 0.0f;
     last_out_r_ = 0.0f;
+  }
+
+  // Panic button: immediately flush all time-based, reverb, freeze, and modulation tails
+  // without disrupting amp/cab state or causing audio dropouts.
+  void panic_clear_tails() noexcept {
+    for (size_t i = 0; i < kMaxFxSlots; ++i) {
+      if (delay_[i]) delay_[i]->reset();
+      if (reverb_[i]) {
+        reverb_[i]->set_freeze(false);
+        reverb_[i]->reset();
+      }
+      if (rotary_[i]) rotary_[i]->reset();
+      if (chorus_[i]) chorus_[i]->reset();
+      if (flanger_[i]) flanger_[i]->reset();
+      if (phaser_[i]) phaser_[i]->reset();
+      if (tape_[i]) tape_[i]->reset();
+      if (widener_[i]) widener_[i]->reset();
+      if (swell_[i]) swell_[i]->reset();
+      if (octaver_[i]) octaver_[i]->reset();
+      if (synth_[i]) synth_[i]->reset();
+      if (ext_fx_[i]) ext_fx_[i]->reset();
+    }
   }
 
   void set_host_bpm(double bpm) noexcept {

@@ -507,6 +507,7 @@ class UiHostBridge {
   virtual void set_output_mono_check(bool /*mono*/) {}
   virtual void set_output_dim_12db(bool /*dim*/) {}
   virtual void set_output_mute(bool /*muted*/) {}
+  virtual void trigger_panic() {}
   virtual uint64_t preset_revision() const { return 0; }
   virtual bool toggle_preset_favorite(const std::string& preset_id) = 0;
   virtual bool save_active_user_preset(std::string& out_error) = 0;

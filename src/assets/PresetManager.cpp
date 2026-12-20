@@ -310,9 +310,7 @@ void PresetManager::rescan() {
     e.id = fid;
     e.name = p.name;
     e.folder = kFactoryFolderNames[cat_idx];
-    if (std::string_view(p.load_key) == "clean_angelic_cloud" ||
-        std::string_view(p.load_key) == "clean_cathedral_crystal_shimmer" ||
-        std::string_view(p.load_key) == "clean_liquid_leslie") {
+    if (is_test_new_effects_preset(p.load_key)) {
       e.folder = "Test New Effects";
     }
     e.tag = kFactoryFolderTags[cat_idx];

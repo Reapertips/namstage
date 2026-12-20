@@ -548,7 +548,7 @@ bool test_factory_assets_and_presets() {
   CHECK(rt_amp::assets::factory_amp_count() == 21);
   CHECK(rt_amp::assets::factory_ir_count() == 15);
   CHECK(rt_amp::assets::factory_fuzz_count() == 3);
-  CHECK(rt_amp::assets::kMasterPresets.size() == 56);
+  CHECK(rt_amp::assets::kMasterPresets.size() == 63);
 
   const std::vector<float> di = make_guitar_di_signal(8192);
   std::vector<float> out_l(8192, 0.0f);
@@ -11292,8 +11292,16 @@ bool test_rotary_phase_c() {
       "clean_angelic_cloud",
       "clean_cathedral_crystal_shimmer",
       "clean_liquid_leslie",
+      "test_fx_midnight_dark_shimmer",
+      "test_fx_velvet_bloom_swell",
+      "test_fx_vintage_122_blues_organ",
+      "test_fx_vibratone_sparkle_clean",
+      "test_fx_crystal_harp_arpeggios",
+      "test_fx_edge_polyrhythm_dual_tap",
+      "test_fx_dreamy_reverse_shoegaze",
   };
   for (const char* key : kNewPresets) {
+    CHECK(rt_amp::assets::is_test_new_effects_preset(key));
     const int idx = rt_amp::assets::find_master_preset_by_key(key);
     CHECK(idx >= 0);
     rt_amp::dsp::ModularChainSnapshot snap{};
@@ -11316,6 +11324,59 @@ bool test_rotary_phase_c() {
       energy += static_cast<double>(out_l[i]) * out_l[i] + static_cast<double>(out_r[i]) * out_r[i];
     }
     CHECK(energy > 0.01);
+  }
+
+  // Confirm Panic button immediately silences ringing high-feedback Delay & Frozen Reverb tails
+  {
+    rt_amp::dsp::DspChain dsp;
+    dsp.prepare(kSr, kBlock);
+    auto plan = rt_amp::dsp::make_canonical_chain();
+    for (uint8_t i = 0; i < plan.count; ++i) {
+      if (plan.slots[i].type == rt_amp::dsp::ModuleType::kDelay) {
+        plan.slots[i].enabled = true;
+        plan.slots[i].params[rt_amp::dsp::slot_param::kDelayMix] = 50.0;
+        plan.slots[i].params[rt_amp::dsp::slot_param::kDelayFeedback] = 92.0;
+      } else if (plan.slots[i].type == rt_amp::dsp::ModuleType::kReverb) {
+        plan.slots[i].enabled = true;
+        plan.slots[i].mode = 4;
+        plan.slots[i].params[rt_amp::dsp::slot_param::kReverbMix] = 50.0;
+        plan.slots[i].params[rt_amp::dsp::slot_param::kReverbDecaySec] = 12.0;
+        plan.slots[i].toggles[0] = true;  // Freeze ON
+      }
+    }
+    dsp.publish_chain_plan(plan);
+    dsp.pull_published_plan_no_xfade();
+
+    const std::vector<float> burst = make_chord(4096);
+    std::vector<float> zeros(4096, 0.0f), ol(4096, 0.0f), or_(4096, 0.0f);
+    for (size_t p = 0; p < 4096; p += kBlock) {
+      dsp.process(burst.data() + p, burst.data() + p, ol.data() + p, or_.data() + p, kBlock);
+    }
+    for (size_t p = 0; p < 4096; p += kBlock) {
+      dsp.process(zeros.data() + p, zeros.data() + p, ol.data() + p, or_.data() + p, kBlock);
+    }
+    double pre_panic_rms = 0.0;
+    for (float x : ol) pre_panic_rms += static_cast<double>(x) * x;
+    pre_panic_rms = std::sqrt(pre_panic_rms / 4096.0);
+    CHECK(pre_panic_rms > 0.01);
+
+    // Trigger Panic and verify tail drops immediately to silence
+    for (uint8_t i = 0; i < plan.count; ++i) {
+      if (plan.slots[i].type == rt_amp::dsp::ModuleType::kReverb) plan.slots[i].toggles[0] = false;
+    }
+    dsp.publish_chain_plan(plan);
+    dsp.trigger_panic();
+    for (size_t p = 0; p < 4096; p += kBlock) {
+      dsp.process(zeros.data() + p, zeros.data() + p, ol.data() + p, or_.data() + p, kBlock);
+    }
+    double post_panic_rms = 0.0;
+    for (size_t i = 512; i < 4096; ++i) {
+      CHECK(std::isfinite(ol[i]) && std::isfinite(or_[i]));
+      post_panic_rms += static_cast<double>(ol[i]) * ol[i];
+    }
+    post_panic_rms = std::sqrt(post_panic_rms / (4096.0 - 512.0));
+    std::printf("    Panic tail flush: before=%.4f -> after=%.6f\n", pre_panic_rms, post_panic_rms);
+    CHECK(post_panic_rms < 5.0e-4 && post_panic_rms < pre_panic_rms * 0.02);
   }
 
   // Confirm Liquid Leslie Clean preset has Rotary in Stereo Wide mode with Fast OFF.

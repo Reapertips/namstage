@@ -105,6 +105,8 @@ class SpaceVerb {
     shim_lp_c_ = 1.0 - std::exp(-kTwoPi * std::min(8800.0, sample_rate_ * 0.42) / sample_rate_);
     shim_env_atk_c_ = 1.0 - std::exp(-1.0 / std::max(1.0, 0.045 * sample_rate_));
     shim_env_rel_c_ = 1.0 - std::exp(-1.0 / std::max(1.0, 0.320 * sample_rate_));
+    shim_in_atk_c_ = 1.0 - std::exp(-1.0 / std::max(1.0, 0.005 * sample_rate_));
+    shim_in_rel_c_ = 1.0 - std::exp(-1.0 / std::max(1.0, 0.180 * sample_rate_));
 
     // Post-FDN stereo chorus buffer for pitch-stable Cloud modulation (zero loop detune!)
     size_t cld_sz = 1024u;
@@ -500,6 +502,23 @@ class SpaceVerb {
         }
       }
 
+      // Shimmer (mode 4): fast 5 ms pre-FDN soft-knee input leveller so an accidental loud note
+      // or hard strum NEVER slams into the shimmer tank or causes a noisy volume surge.
+      if (eff_mode == 4 && frz < 0.01) {
+        const double in_pk = std::max(std::abs(s_l_feed), std::abs(s_r));
+        const double ic = (in_pk > shim_in_env_) ? shim_in_atk_c_ : shim_in_rel_c_;
+        shim_in_env_ += ic * (in_pk - shim_in_env_);
+        constexpr double kInThresh = 0.13;
+        double in_lev = 1.0;
+        if (shim_in_env_ > kInThresh) {
+          in_lev = std::pow(shim_in_env_ / kInThresh, -0.72);  // ~3.6:1 soft optical levelling
+        }
+        s_l_feed = 0.58 * std::tanh((s_l_feed * in_lev) / 0.58);
+        s_r = 0.58 * std::tanh((s_r * in_lev) / 0.58);
+      } else {
+        shim_in_env_ = 0.0;
+      }
+
       // Read 16 FDN delay lines with 8 independent quadrature LFO modulations
       std::array<double, kFdnChannels> raw_t{};
       for (size_t k = 0; k < kLfoPairs; ++k) {
@@ -613,6 +632,7 @@ class SpaceVerb {
         }
       } else {
         shim_env_ = 0.0;
+    shim_in_env_ = 0.0;
       }
 
       // Balanced stereo injection across all 16 lines with decay-compensated gain + Shimmer + Freeze
@@ -804,6 +824,7 @@ class SpaceVerb {
     er_lp_l_ = 0.0;
     er_lp_r_ = 0.0;
     shim_env_ = 0.0;
+    shim_in_env_ = 0.0;
     std::fill(cloud_buf_l_.begin(), cloud_buf_l_.end(), 0.0);
     std::fill(cloud_buf_r_.begin(), cloud_buf_r_.end(), 0.0);
     cloud_w_ = 0;
@@ -1434,7 +1455,7 @@ class SpaceVerb {
         damp_lo_hz = shimmer_dark_ ? 1900.0 : 4800.0;
         shimmer_amt_ = (ch > 0.0) ? (0.54 * std::pow(ch, 0.82)) : 0.0;  // 0% = pure cathedral; 55% = ~0.33
         er_level_ = 0.03;
-        wet_out_scale_ = 0.76;
+        wet_out_scale_ = 0.86;
         break;
       default:  // Bloom: Golden-ratio (0.618) cascaded allpass Gaussian swell (ZERO volume ducking!)
         size_scale = 1.68;
@@ -1615,6 +1636,9 @@ class SpaceVerb {
   double shim_env_atk_c_ = 0.0005;
   double shim_env_rel_c_ = 0.00007;
   double shim_env_ = 0.0;
+  double shim_in_atk_c_ = 0.004;
+  double shim_in_rel_c_ = 0.00012;
+  double shim_in_env_ = 0.0;
   std::vector<double> cloud_buf_l_;
   std::vector<double> cloud_buf_r_;
   size_t cloud_mask_ = 0;

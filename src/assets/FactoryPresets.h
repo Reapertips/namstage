@@ -215,7 +215,7 @@ inline constexpr std::array<ReverbModulePreset, 5> kReverbPresets = {{
     {"spring_plate", "Spring Plate", 22.0, 46.0, 1.6, 16.0, 48.0, 3, 160.0, 7200.0},
 }};
 
-inline constexpr std::array<MasterPreset, 56> kMasterPresets = {{
+inline constexpr std::array<MasterPreset, 63> kMasterPresets = {{
     {
         "dist_5153_natural_amp_wall",
         "5153 Natural Amp Wall",
@@ -1120,36 +1120,36 @@ inline constexpr std::array<MasterPreset, 56> kMasterPresets = {{
     {
         "clean_angelic_cloud",
         "Angelic Cloud Clean",
-        "Airy clean tone through diffused Cloud reverb and warm Tape echo.",
+        "Airy clean tone through pitch-stable Cloud reverb (Parallel) and warm Tape echo.",
         AssetCategory::kClean,
         false, -79.0, 80.0, -75.0, 0, 0.0,
         false, "open_punch", 0.0, 55.0, 4, 0.0, 0.0, 2,
-        true, "clean_01", 40.0, 4.9, 5.1, 5.3, 0.0, 5.4,
+        true, "clean_01", 44.0, 5.0, 5.1, 5.3, 0.0, 5.4,
         true, "clean_wide", "ir_39_rt_mixready_clean_open_studio", "ir_18_cab_t3k_studio_a", 32.0, 65.0, 15000.0, false,
-        true, "vintage_tape", 24.0, 380.0, 36.0, 4, true,
-        true, "lush_hall", 36.0, 80.0, 4.2, 48.0, 38.0,
-        true, 1, 38.0, 72.0, 0.5, 1,
+        true, "vintage_tape", 22.0, 380.0, 34.0, 4, true,
+        true, "lush_hall", 36.0, 78.0, 4.2, 40.0, 38.0,
+        true, 1, 40.0, 74.0, 0.5, 1,
         1, 2,
         false, false, {0.0, 0.0, 0.0, 0.0, 0.0, 0.0},
-        28.0, 180.0, 5400.0, 160.0, 10800.0,
-        16.0, 0.0, 0.0,
+        24.0, 180.0, 5200.0, 160.0, 11200.0,
+        16.0, 0.0, 2.2,
     },
     {
         "clean_cathedral_crystal_shimmer",
-        "Cathedral Crystal Shimmer",
-        "Sparkling clean arpeggios lifted by Crystal octave repeats and dual-voice Shimmer reverb.",
+        "Cathedral Shimmer Bright",
+        "Modern hi-fi clean lifted by Valhalla-style Bright Shimmer (Parallel) and ducked stereo echo.",
         AssetCategory::kClean,
         false, -79.0, 80.0, -75.0, 0, 0.0,
         false, "open_punch", 0.0, 55.0, 4, 0.0, 0.0, 2,
-        true, "clean_04", 42.0, 4.8, 5.1, 5.5, 0.0, 5.6,
+        true, "clean_04", 44.0, 4.9, 5.1, 5.5, 0.0, 5.5,
         true, "clean_wide", "ir_39_rt_mixready_clean_open_studio", "ir_15_cab_volum_g12_studio", 28.0, 70.0, 16000.0, false,
-        true, "ambient_dotted", 28.0, 420.0, 38.0, 4, true,
-        true, "shimmer_space", 36.0, 82.0, 4.8, 52.0, 32.0,
-        true, 1, 42.0, 68.0, 0.5, 1,
-        5, 4,
+        true, "ambient_dotted", 22.0, 400.0, 36.0, 4, true,
+        true, "shimmer_space", 36.0, 82.0, 5.2, 46.0, 30.0,
+        true, 1, 44.0, 72.0, 0.5, 1,
+        0, 4,
         false, false, {0.0, 0.0, 0.0, 0.0, 0.0, 0.0},
-        55.0, 200.0, 11500.0, 180.0, 12000.0,
-        18.0, 0.0, 0.0,
+        18.0, 180.0, 8200.0, 180.0, 12500.0,
+        16.0, 0.0, -0.2,
     },
     {
         "clean_liquid_leslie",
@@ -1161,16 +1161,135 @@ inline constexpr std::array<MasterPreset, 56> kMasterPresets = {{
         true, "clean_02", 46.0, 5.0, 5.2, 5.2, 0.0, 5.3,
         true, "open_back_2x12", "ir_39_rt_mixready_clean_open_studio", "ir_26_cab_emerald_greenback_sm57_a", 30.0, 70.0, 13800.0, false,
         false, "vintage_tape", 18.0, 360.0, 26.0, 4, true,
-        true, "lush_hall", 32.0, 76.0, 3.6, 42.0, 42.0,
-        true, 1, 36.0, 74.0, 0.5, 1,
+        true, "lush_hall", 30.0, 76.0, 3.4, 34.0, 40.0,
+        true, 1, 38.0, 74.0, 0.5, 1,
         1, 5,
         false, false, {0.0, 0.0, 0.0, 0.0, 0.0, 0.0},
-        20.0, 180.0, 6200.0, 160.0, 9800.0,
-        16.0, 0.0, 0.0,
+        20.0, 180.0, 6200.0, 160.0, 10200.0,
+        16.0, 0.0, -0.6,
+    },
+    {
+        "test_fx_midnight_dark_shimmer",
+        "Midnight Dark Shimmer",
+        "Warm Eno/Lanois Valhalla Dark Shimmer pad over creamy Soldano clean and analog echo.",
+        AssetCategory::kClean,
+        false, -79.0, 80.0, -75.0, 0, 0.0,
+        false, "open_punch", 0.0, 55.0, 4, 0.0, 0.0, 2,
+        true, "clean_03", 46.0, 5.1, 5.2, 5.1, 0.0, 5.2,
+        true, "clean_wide", "ir_39_rt_mixready_clean_open_studio", "ir_36_rt_mixready_crunch_warm_studio", 36.0, 65.0, 14000.0, false,
+        true, "vintage_tape", 20.0, 410.0, 34.0, 4, true,
+        true, "shimmer_space", 40.0, 85.0, 5.8, 48.0, 42.0,
+        true, 1, 42.0, 76.0, 0.5, 1,
+        2, 4,
+        false, false, {0.0, 0.0, 0.0, 0.0, 0.0, 0.0},
+        26.0, 180.0, 3600.0, 170.0, 8500.0,
+        16.0, 0.0, 0.4,
+    },
+    {
+        "test_fx_velvet_bloom_swell",
+        "Velvet Bloom Swell",
+        "Golden-ratio acoustical Bloom reverb that swells behind every chord with zero ducking.",
+        AssetCategory::kClean,
+        false, -79.0, 80.0, -75.0, 0, 0.0,
+        false, "warm_crunch", 0.0, 55.0, 4, 0.0, 0.0, 0,
+        true, "clean_02", 44.0, 5.0, 5.1, 5.3, 0.0, 5.3,
+        true, "open_back_2x12", "ir_39_rt_mixready_clean_open_studio", "ir_26_cab_emerald_greenback_sm57_a", 28.0, 70.0, 14500.0, false,
+        true, "vintage_tape", 24.0, 390.0, 36.0, 4, true,
+        true, "lush_hall", 38.0, 80.0, 4.4, 24.0, 38.0,
+        true, 1, 42.0, 76.0, 0.5, 1,
+        1, 5,
+        false, false, {0.0, 0.0, 0.0, 0.0, 0.0, 0.0},
+        26.0, 180.0, 5200.0, 160.0, 10800.0,
+        16.0, 0.0, -0.6,
+    },
+    {
+        "test_fx_vintage_122_blues_organ",
+        "Vintage 122 Blues Organ",
+        "Warm Classic 122 wooden Leslie cabinet pushed by gentle blues overdrive and studio Room.",
+        AssetCategory::kClean,
+        false, -79.0, 80.0, -75.0, 0, 0.0,
+        true, "warm_crunch", 22.0, 54.0, 3, 1.0, 0.0, 0,
+        true, "clean_01", 48.0, 5.1, 5.4, 4.9, 0.0, 5.0,
+        true, "open_back_2x12", "ir_39_rt_mixready_clean_open_studio", "ir_36_rt_mixready_crunch_warm_studio", 42.0, 70.0, 12500.0, false,
+        false, "vintage_tape", 16.0, 340.0, 22.0, 4, false,
+        true, "studio_room", 20.0, 44.0, 1.3, 18.0, 46.0,
+        true, 1, 34.0, 70.0, 0.5, 1,
+        1, 0,
+        false, false, {0.0, 0.0, 0.0, 0.0, 0.0, 0.0},
+        18.0, 180.0, 5200.0, 160.0, 7800.0,
+        14.0, 0.0, 1.6,
+    },
+    {
+        "test_fx_vibratone_sparkle_clean",
+        "Vibratone Sparkle Clean",
+        "Crisp Fender-style Bright Horn rotary sparkle paired with silky studio Plate reverb.",
+        AssetCategory::kClean,
+        false, -79.0, 80.0, -75.0, 0, 0.0,
+        false, "open_punch", 0.0, 55.0, 4, 0.0, 0.0, 2,
+        true, "clean_02", 46.0, 4.9, 5.1, 5.4, 0.0, 5.5,
+        true, "clean_wide", "ir_39_rt_mixready_clean_open_studio", "ir_15_cab_volum_g12_studio", 28.0, 75.0, 15500.0, false,
+        false, "slap_tight", 18.0, 320.0, 22.0, 4, true,
+        true, "spring_plate", 26.0, 56.0, 2.2, 24.0, 36.0,
+        true, 1, 44.0, 74.0, 0.5, 1,
+        0, 1,
+        false, false, {0.0, 0.0, 0.0, 0.0, 0.0, 0.0},
+        16.0, 180.0, 6800.0, 160.0, 11500.0,
+        14.0, 0.0, -0.7,
+    },
+    {
+        "test_fx_crystal_harp_arpeggios",
+        "Crystal Harp Arpeggios",
+        "On-beat +1 octave Crystal chime repeats floating cleanly over a pitch-stable Cloud halo.",
+        AssetCategory::kClean,
+        false, -79.0, 80.0, -75.0, 0, 0.0,
+        false, "open_punch", 0.0, 55.0, 4, 0.0, 0.0, 2,
+        true, "clean_04", 43.0, 4.9, 5.1, 5.5, 0.0, 5.5,
+        true, "clean_wide", "ir_39_rt_mixready_clean_open_studio", "ir_18_cab_t3k_studio_a", 28.0, 70.0, 16000.0, false,
+        true, "ambient_dotted", 30.0, 380.0, 36.0, 4, true,
+        true, "lush_hall", 28.0, 70.0, 3.2, 34.0, 36.0,
+        true, 1, 44.0, 76.0, 0.5, 1,
+        5, 2,
+        false, false, {0.0, 0.0, 0.0, 0.0, 0.0, 0.0},
+        65.0, 200.0, 7200.0, 180.0, 11500.0,
+        16.0, 0.0, -0.2,
+    },
+    {
+        "test_fx_edge_polyrhythm_dual_tap",
+        "Edge Polyrhythm Dual Tap",
+        "Hypnotic galloping Dual Tap (0.75x Dotted-8th vs 1.0x Quarter) with bright Plate reverb.",
+        AssetCategory::kClean,
+        false, -79.0, 80.0, -75.0, 0, 0.0,
+        false, "open_punch", 0.0, 55.0, 4, 0.0, 0.0, 2,
+        true, "clean_02", 48.0, 4.9, 5.2, 5.4, 0.0, 5.5,
+        true, "open_back_2x12", "ir_39_rt_mixready_clean_open_studio", "ir_26_cab_emerald_greenback_sm57_a", 30.0, 75.0, 15500.0, false,
+        true, "ambient_dotted", 34.0, 460.0, 42.0, 5, true,
+        true, "spring_plate", 24.0, 52.0, 2.0, 22.0, 38.0,
+        true, 1, 42.0, 74.0, 0.5, 1,
+        3, 1,
+        false, false, {0.0, 0.0, 0.0, 0.0, 0.0, 0.0},
+        14.0, 180.0, 7500.0, 160.0, 10800.0,
+        14.0, 0.0, -0.6,
+    },
+    {
+        "test_fx_dreamy_reverse_shoegaze",
+        "Dreamy Reverse Shoegaze",
+        "Lush stereo Reverse echoes, subtle analog Chorus, and wide Cloud reverb for ambient chords.",
+        AssetCategory::kClean,
+        false, -79.0, 80.0, -75.0, 0, 0.0,
+        false, "open_punch", 0.0, 55.0, 4, 0.0, 0.0, 2,
+        true, "clean_03", 46.0, 5.0, 5.1, 5.3, 0.0, 5.3,
+        true, "clean_wide", "ir_39_rt_mixready_clean_open_studio", "ir_18_cab_t3k_studio_a", 32.0, 68.0, 15000.0, false,
+        true, "ambient_dotted", 34.0, 440.0, 36.0, 5, true,
+        true, "lush_hall", 38.0, 82.0, 4.8, 36.0, 36.0,
+        true, 1, 44.0, 78.0, 0.5, 1,
+        4, 2,
+        false, false, {0.0, 0.0, 0.0, 0.0, 0.0, 0.0},
+        22.0, 180.0, 6800.0, 160.0, 11200.0,
+        16.0, 0.0, 0.4,
     },
 }};
 
-inline constexpr std::array<const char*, 56> kMasterPresetEmbeddedJson = {{
+inline constexpr std::array<const char*, 63> kMasterPresetEmbeddedJson = {{
     R"RTAMP({"ab_active":0,"active_preset_folder":"Distortion","active_preset_id":"factory:dist_5153_natural_amp_wall","active_preset_name":"5153 Natural Amp Wall","active_preset_tag":"high","amp_model_id":"dist_02","cab_a_ir_id":"ir_34_rt_mixready_metal_massive_wall","cab_a_ir_path":"","cab_b_ir_id":"ir_31_rt_mixready_metal_modern_mesa_57","cab_b_ir_path":"","cab_preset_id":"djent_dual","chain":[{"enabled":true,"mode":2,"params":{"attack":2.0,"bright":0.0,"drive":0.0,"level":0.0,"namTight":0.0,"tone":76.0},"seg":0,"type":"drive"},{"amp":{"asset_idx":1,"enabled":true,"mode":0,"params":{"bass":4.9,"gain":52.0,"master":-0.18,"mid":5.4,"presence":5.0,"tight":26.0,"treble":4.9},"seg":0,"type":"amp"},"cab":{"asset_idx":9,"asset_idx_b":6,"enabled":true,"mode":0,"params":{"blend":40.0,"hiCut":11500.0,"lowCut":85.0,"room":14.0},"seg":0,"toggles":[true,false,true],"type":"cab"},"type":"core"},{"enabled":false,"mode":1,"params":{"feedback":24.0,"hiCut":4800.0,"lowCut":200.0,"mix":20.0,"mod":18.0,"syncDiv":5.0,"time":350.0},"seg":0,"toggles":[true,true,false],"type":"delay"},{"enabled":false,"mode":0,"params":{"damp":50.0,"decay":1.4,"hiCut":6600.0,"lowCut":180.0,"mix":15.0,"predelay":18.0,"size":44.0},"seg":0,"toggles":[false,false],"type":"reverb"}],"comp_nam_path":"","delay_preset_id":"vintage_tape","drive_nam_path":"","drive_preset_id":"open_punch","lock_gate":false,"lock_input":false,"lock_output":false,"nam_model_path":"","params":{"amp_bass":4.9,"amp_enable":1.0,"amp_gain":52.0,"amp_master_db":-0.18,"amp_mid":5.4,"amp_model":1.0,"amp_presence":5.0,"amp_tight":26.0,"amp_treble":4.9,"bypass":0.0,"cab_a_ir":9.0,"cab_align":1.0,"cab_b_ir":6.0,"cab_blend":40.0,"cab_enable":1.0,"cab_hi_cut_hz":11500.0,"cab_low_cut_hz":85.0,"cab_phase_b":0.0,"cab_room":14.0,"ch_depth":52.0,"ch_enable":1.0,"ch_mix":45.0,"ch_mode":0.0,"ch_rate_hz":0.8,"ch_tone":64.0,"ch_width":85.0,"comp_amount":35.0,"comp_attack":1.0,"comp_enable":0.0,"comp_level_db":0.0,"comp_mix":60.0,"comp_model":1.0,"delay_enable":0.0,"delay_feedback":24.0,"delay_hi_cut_hz":4800.0,"delay_low_cut_hz":200.0,"delay_mix":20.0,"delay_mod":18.0,"delay_mode":1.0,"delay_ping_pong":1.0,"delay_sync":5.0,"delay_time_ms":350.0,"drive_amount":0.0,"drive_attack":2.0,"drive_bright_db":0.0,"drive_enable":1.0,"drive_level_db":0.0,"drive_mode":2.0,"drive_tone":76.0,"eq_band_0":0.0,"eq_band_1":0.0,"eq_band_2":0.0,"eq_band_3":0.0,"eq_band_4":0.0,"eq_band_5":0.0,"eq_chug_mode":0.0,"eq_enable":0.0,"eq_level_db":0.0,"eq_post_fx":0.0,"fl_depth":62.0,"fl_enable":1.0,"fl_fb":45.0,"fl_manual_ms":1.4,"fl_mix":85.0,"fl_mode":0.0,"fl_rate_hz":0.35,"fuzz_bias":48.0,"fuzz_enable":1.0,"fuzz_level_db":0.0,"fuzz_mode":0.0,"fuzz_sustain":74.0,"fuzz_tone":56.0,"fx2_enable":1.0,"fx2_p0":50.0,"fx2_p1":50.0,"fx2_p2":50.0,"fx2_p3":50.0,"fx2_p4":50.0,"fx2_p5":50.0,"gate_enable":1.0,"gate_range_db":-85.0,"gate_release_ms":36.0,"gate_response":1.0,"gate_threshold_db":-79.0,"input_gain_db":0.0,"np_bass_db":0.0,"np_enable":1.0,"np_input_db":0.0,"np_level_db":0.0,"np_mix":100.0,"np_treble_db":0.0,"oct_enable":1.0,"oct_mode":0.0,"oct_p0":100.0,"oct_p1":65.0,"oct_p2":40.0,"oct_p3":62.0,"out_gain_db":0.0,"ph_center_hz":720.0,"ph_depth":65.0,"ph_enable":1.0,"ph_fb":40.0,"ph_mix":85.0,"ph_mode":0.0,"ph_rate_hz":0.45,"reverb_damp":50.0,"reverb_decay_s":1.4,"reverb_enable":0.0,"reverb_freeze":0.0,"reverb_hi_cut_hz":6600.0,"reverb_low_cut_hz":180.0,"reverb_mix":15.0,"reverb_mode":0.0,"reverb_pre_delay_ms":18.0,"reverb_size":44.0,"sw_enable":1.0,"sw_level_db":0.0,"sw_mode":0.0,"sw_rel_ms":320.0,"sw_rise_ms":420.0,"sw_sens":58.0,"tr_depth":65.0,"tr_enable":1.0,"tr_level_db":0.0,"tr_mode":0.0,"tr_rate_hz":3.6,"tr_shape":35.0,"ut_enable":1.0,"ut_gain_db":0.0,"ut_width_pct":100.0,"wah_enable":1.0,"wah_freq_hz":480.0,"wah_mix":85.0,"wah_mode":0.0,"wah_peak":55.0,"wah_sens":62.0},"preset_dirty":false,"preset_meta":{"name":"5153 Natural Amp Wall","folder":"Distortion","tag":"high"},"reverb_ir_path":"","reverb_preset_id":"studio_room","schema_version":2,"version":4})RTAMP",
     R"RTAMP({"ab_active":0,"active_preset_folder":"Distortion","active_preset_id":"factory:dist_90s_grunge_rat_muff_wall","active_preset_name":"90s Grunge RAT & Muff Wall","active_preset_tag":"high","active_scene":0,"amp_b_model_id":"crunch_07","amp_model_id":"crunch_02","cab_a_ir_id":"ir_35_rt_mixready_crunch_brit_g65_greenback","cab_a_ir_path":"","cab_b_a_ir_id":"ir_34_rt_mixready_metal_massive_wall","cab_b_a_ir_path":"","cab_b_b_ir_id":"ir_12_cab_marshall_4x12_royer","cab_b_b_ir_path":"","cab_b_ir_id":"ir_32_rt_mixready_metal_dark_royer_v30","cab_b_ir_path":"","cab_preset_id":"","chain":[{"enabled":true,"mode":2,"params":{"attack":3.0,"bright":0.0,"drive":44.0,"level":0.5,"namTight":0.0,"tone":52.0},"seg":0,"type":"drive"},{"amp":{"asset_idx":6,"enabled":true,"mode":0,"params":{"bass":4.9,"gain":46.0,"master":0.0,"mid":5.6,"presence":4.9,"tight":14.0,"treble":4.8},"seg":0,"type":"amp"},"cab":{"asset_idx":10,"asset_idx_b":7,"enabled":true,"mode":0,"params":{"blend":38.0,"hiCut":9500.0,"lowCut":85.0,"room":12.0},"seg":0,"toggles":[true,false,true],"type":"cab"},"type":"core"},{"enabled":true,"mode":0,"params":{"b0":-0.5,"b1":-1.2,"b2":0.5,"b3":0.6,"b4":-0.6,"b5":-1.8,"chug":0.0,"level":0.0,"m0":0.0,"m1":0.0,"m2":0.0,"m3":0.0,"m4":0.0,"m5":0.0,"n1Cut":0.0,"n1Freq":2800.0,"n1Q":10.0,"n2Cut":0.0,"n2Freq":3950.0,"n2Q":10.0,"n3Cut":0.0,"n3Freq":5800.0,"n3Q":10.0,"s0":0.0,"s1":0.0,"s2":0.0,"s3":0.0,"s4":0.0,"s5":0.0},"seg":0,"shared_bus":2,"toggles":[true,true,true],"type":"eq"},{"enabled":true,"mode":0,"params":{"damp":54.0,"decay":1.1,"hiCut":6200.0,"lowCut":200.0,"mix":12.0,"predelay":14.0,"size":40.0},"seg":0,"shared_bus":2,"toggles":[false,false],"type":"reverb"}],"chain_b":[{"enabled":true,"mode":0,"params":{"bias":50.0,"level":-1.5,"sustain":66.0,"tone":50.0},"seg":0,"toggles":[false],"type":"fuzz"},{"amp":{"asset_idx":8,"enabled":true,"mode":0,"params":{"bass":4.8,"gain":44.0,"master":0.0,"mid":5.4,"presence":4.8,"tight":14.0,"treble":4.9},"seg":0,"type":"amp"},"cab":{"asset_idx":9,"asset_idx_b":1,"enabled":true,"mode":0,"params":{"blend":35.0,"hiCut":9200.0,"lowCut":85.0,"room":12.0},"seg":0,"toggles":[true,false,true],"type":"cab"},"type":"core"}],"chain_b_initialized":true,"comp_b_nam_path":"","comp_nam_path":"","delay_preset_id":"","drive_b_nam_path":"","drive_nam_path":"","drive_preset_id":"","dual_enabled":true,"dual_split_mode":0,"lock_doubler":false,"lock_gate":false,"lock_input":false,"lock_output":false,"lock_transpose":false,"nam_b_model_path":"","nam_model_path":"","params":{"active_scene":0.0,"amp_bass":4.9,"amp_enable":1.0,"amp_gain":46.0,"amp_master_db":0.0,"amp_mid":5.6,"amp_model":6.0,"amp_presence":4.9,"amp_tight":14.0,"amp_treble":4.8,"bypass":0.0,"cab_a_ir":10.0,"cab_align":1.0,"cab_b_ir":7.0,"cab_blend":38.0,"cab_enable":1.0,"cab_hi_cut_hz":9500.0,"cab_low_cut_hz":85.0,"cab_phase_b":0.0,"cab_room":12.0,"ch_depth":52.0,"ch_enable":1.0,"ch_mix":45.0,"ch_mode":0.0,"ch_rate_hz":0.8,"ch_tone":64.0,"ch_width":85.0,"comp_amount":42.0,"comp_attack":1.0,"comp_enable":0.0,"comp_level_db":1.5,"comp_mix":65.0,"comp_model":1.0,"delay_enable":0.0,"delay_feedback":18.0,"delay_hi_cut_hz":7500.0,"delay_low_cut_hz":160.0,"delay_mix":19.0,"delay_mod":12.0,"delay_mode":0.0,"delay_ping_pong":0.0,"delay_sync":2.0,"delay_time_ms":310.0,"doubler_on":0.0,"doubler_spread_ms":6.5,"drive_amount":44.0,"drive_attack":3.0,"drive_bright_db":0.0,"drive_enable":1.0,"drive_level_db":0.5,"drive_mode":2.0,"drive_tone":52.0,"dual_enable":1.0,"dual_split_mode":0.0,"eq_band_0":-0.5,"eq_band_1":-1.2,"eq_band_2":0.5,"eq_band_3":0.6,"eq_band_4":-0.6,"eq_band_5":-1.8,"eq_chug_mode":0.0,"eq_enable":1.0,"eq_level_db":0.0,"eq_post_fx":1.0,"extfx_enable":1.0,"extfx_input_db":0.0,"extfx_mix_pct":100.0,"extfx_output_db":0.0,"extfx_q1":50.0,"extfx_q2":50.0,"extfx_q3":50.0,"extfx_q4":50.0,"fl_depth":62.0,"fl_enable":1.0,"fl_fb":45.0,"fl_manual_ms":1.4,"fl_mix":85.0,"fl_mode":0.0,"fl_rate_hz":0.35,"fuzz_bias":48.0,"fuzz_enable":1.0,"fuzz_level_db":0.0,"fuzz_mode":0.0,"fuzz_sustain":74.0,"fuzz_tone":56.0,"fx2_enable":1.0,"fx2_p0":50.0,"fx2_p1":50.0,"fx2_p2":50.0,"fx2_p3":50.0,"fx2_p4":50.0,"fx2_p5":50.0,"gate_enable":1.0,"gate_range_db":-84.0,"gate_release_ms":42.0,"gate_response":0.0,"gate_threshold_db":-78.0,"input_gain_db":0.0,"input_mode":1.0,"mix_a_delay_ms":0.0,"mix_a_level_db":-5.724275409050707,"mix_a_mute":0.0,"mix_a_pan":-82.0,"mix_a_phase":0.0,"mix_a_solo":0.0,"mix_b_delay_ms":7.0,"mix_b_level_db":-1.8057999520931602,"mix_b_mute":0.0,"mix_b_pan":82.0,"mix_b_phase":0.0,"mix_b_solo":0.0,"mix_blend":50.0,"mix_fader_link":1.0,"mix_mono_check":0.0,"np_bass_db":0.0,"np_enable":1.0,"np_input_db":0.0,"np_level_db":0.0,"np_mix":100.0,"np_treble_db":0.0,"oct_enable":1.0,"oct_mode":0.0,"oct_p0":100.0,"oct_p1":65.0,"oct_p2":40.0,"oct_p3":62.0,"out_gain_db":2.955102539062514,"ph_center_hz":720.0,"ph_depth":65.0,"ph_enable":1.0,"ph_fb":40.0,"ph_mix":85.0,"ph_mode":0.0,"ph_rate_hz":0.45,"reverb_damp":54.0,"reverb_decay_s":1.1,"reverb_enable":1.0,"reverb_freeze":0.0,"reverb_hi_cut_hz":6200.0,"reverb_low_cut_hz":200.0,"reverb_mix":12.0,"reverb_mode":0.0,"reverb_pre_delay_ms":14.0,"reverb_size":40.0,"sw_enable":1.0,"sw_level_db":0.0,"sw_mode":0.0,"sw_rel_ms":320.0,"sw_rise_ms":420.0,"sw_sens":58.0,"tr_depth":65.0,"tr_enable":1.0,"tr_level_db":0.0,"tr_mode":0.0,"tr_rate_hz":3.6,"tr_shape":35.0,"transpose_st":0.0,"ut_enable":1.0,"ut_gain_db":0.0,"ut_width_pct":100.0,"wah_enable":1.0,"wah_freq_hz":480.0,"wah_mix":85.0,"wah_mode":0.0,"wah_peak":55.0,"wah_sens":62.0},"preset_dirty":false,"preset_meta":{"name":"90s Grunge RAT & Muff Wall","folder":"Distortion","tag":"high"},"reverb_b_ir_path":"","reverb_ir_path":"","reverb_preset_id":"","scenes":[{"dual_enabled":true,"gate_enable":true,"gate_response":0.0,"gate_threshold_db":-78.0,"has_rig_assets":true,"input_gain_db":0.0,"mix_a_delay_ms":0.0,"mix_a_level_db":-5.724275409050707,"mix_a_mute":false,"mix_a_pan":-82.0,"mix_a_phase":false,"mix_a_solo":false,"mix_b_delay_ms":7.0,"mix_b_level_db":-1.8057999520931602,"mix_b_mute":false,"mix_b_pan":82.0,"mix_b_phase":false,"mix_b_solo":false,"mix_blend":50.0,"mix_fader_link":true,"mix_mono_check":false,"name":"Scene 1","out_gain_db":2.955102539062514,"populated":true,"slots":[{"asset_idx":-1,"asset_idx_b":-1,"enabled":true,"mode":2,"params":[44.0,52.0,0.5,3.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0],"seg":0,"toggles":[false,false,false],"type":"drive","uid":1},{"asset_idx":6,"asset_idx_b":-1,"enabled":true,"mode":0,"params":[46.0,4.9,5.6,4.8,14.0,4.9,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0],"seg":0,"toggles":[false,false,false],"type":"amp","uid":2},{"asset_idx":10,"asset_idx_b":7,"enabled":true,"mode":0,"params":[38.0,85.0,9500.0,12.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0],"seg":0,"toggles":[true,false,true],"type":"cab","uid":3},{"asset_idx":-1,"asset_idx_b":-1,"enabled":true,"mode":0,"params":[-0.5,-1.2,0.5,0.6,-0.6,-1.8,0.0,2800.0,0.0,3950.0,0.0,5800.0,0.0,0.0,10.0,10.0,10.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0],"seg":0,"shared_bus":2,"toggles":[true,true,true],"type":"eq","uid":4},{"asset_idx":-1,"asset_idx_b":-1,"enabled":true,"mode":0,"params":[12.0,1.1,40.0,14.0,200.0,6200.0,54.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0],"seg":0,"shared_bus":2,"toggles":[false,false,false],"type":"reverb","uid":5}],"slots_b":[{"asset_idx":-1,"asset_idx_b":-1,"enabled":true,"mode":0,"params":[66.0,50.0,50.0,-1.5,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0],"seg":0,"toggles":[false,false,false],"type":"fuzz","uid":10001},{"asset_idx":8,"asset_idx_b":-1,"enabled":true,"mode":0,"params":[44.0,4.8,5.4,4.9,14.0,4.8,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0],"seg":0,"toggles":[false,false,false],"type":"amp","uid":10002},{"asset_idx":9,"asset_idx_b":1,"enabled":true,"mode":0,"params":[35.0,85.0,9200.0,12.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0],"seg":0,"toggles":[true,false,true],"type":"cab","uid":10003}],"split_mode":0,"transpose_st":0.0},{"dual_enabled":false,"gate_enable":true,"gate_response":1.0,"gate_threshold_db":-56.0,"input_gain_db":0.0,"mix_a_delay_ms":0.0,"mix_a_level_db":0.0,"mix_a_mute":false,"mix_a_pan":-100.0,"mix_a_phase":false,"mix_a_solo":false,"mix_b_delay_ms":0.0,"mix_b_level_db":0.0,"mix_b_mute":false,"mix_b_pan":100.0,"mix_b_phase":false,"mix_b_solo":false,"mix_blend":50.0,"mix_fader_link":false,"mix_mono_check":false,"name":"Scene 2","out_gain_db":0.0,"populated":false,"slots":[],"split_mode":0,"transpose_st":0.0},{"dual_enabled":false,"gate_enable":true,"gate_response":1.0,"gate_threshold_db":-56.0,"input_gain_db":0.0,"mix_a_delay_ms":0.0,"mix_a_level_db":0.0,"mix_a_mute":false,"mix_a_pan":-100.0,"mix_a_phase":false,"mix_a_solo":false,"mix_b_delay_ms":0.0,"mix_b_level_db":0.0,"mix_b_mute":false,"mix_b_pan":100.0,"mix_b_phase":false,"mix_b_solo":false,"mix_blend":50.0,"mix_fader_link":false,"mix_mono_check":false,"name":"Scene 3","out_gain_db":0.0,"populated":false,"slots":[],"split_mode":0,"transpose_st":0.0},{"dual_enabled":false,"gate_enable":true,"gate_response":1.0,"gate_threshold_db":-56.0,"input_gain_db":0.0,"mix_a_delay_ms":0.0,"mix_a_level_db":0.0,"mix_a_mute":false,"mix_a_pan":-100.0,"mix_a_phase":false,"mix_a_solo":false,"mix_b_delay_ms":0.0,"mix_b_level_db":0.0,"mix_b_mute":false,"mix_b_pan":100.0,"mix_b_phase":false,"mix_b_solo":false,"mix_blend":50.0,"mix_fader_link":false,"mix_mono_check":false,"name":"Scene 4","out_gain_db":0.0,"populated":false,"slots":[],"split_mode":0,"transpose_st":0.0},{"dual_enabled":false,"gate_enable":true,"gate_response":1.0,"gate_threshold_db":-56.0,"input_gain_db":0.0,"mix_a_delay_ms":0.0,"mix_a_level_db":0.0,"mix_a_mute":false,"mix_a_pan":-100.0,"mix_a_phase":false,"mix_a_solo":false,"mix_b_delay_ms":0.0,"mix_b_level_db":0.0,"mix_b_mute":false,"mix_b_pan":100.0,"mix_b_phase":false,"mix_b_solo":false,"mix_blend":50.0,"mix_fader_link":false,"mix_mono_check":false,"name":"Scene 5","out_gain_db":0.0,"populated":false,"slots":[],"split_mode":0,"transpose_st":0.0},{"dual_enabled":false,"gate_enable":true,"gate_response":1.0,"gate_threshold_db":-56.0,"input_gain_db":0.0,"mix_a_delay_ms":0.0,"mix_a_level_db":0.0,"mix_a_mute":false,"mix_a_pan":-100.0,"mix_a_phase":false,"mix_a_solo":false,"mix_b_delay_ms":0.0,"mix_b_level_db":0.0,"mix_b_mute":false,"mix_b_pan":100.0,"mix_b_phase":false,"mix_b_solo":false,"mix_blend":50.0,"mix_fader_link":false,"mix_mono_check":false,"name":"Scene 6","out_gain_db":0.0,"populated":false,"slots":[],"split_mode":0,"transpose_st":0.0},{"dual_enabled":false,"gate_enable":true,"gate_response":1.0,"gate_threshold_db":-56.0,"input_gain_db":0.0,"mix_a_delay_ms":0.0,"mix_a_level_db":0.0,"mix_a_mute":false,"mix_a_pan":-100.0,"mix_a_phase":false,"mix_a_solo":false,"mix_b_delay_ms":0.0,"mix_b_level_db":0.0,"mix_b_mute":false,"mix_b_pan":100.0,"mix_b_phase":false,"mix_b_solo":false,"mix_blend":50.0,"mix_fader_link":false,"mix_mono_check":false,"name":"Scene 7","out_gain_db":0.0,"populated":false,"slots":[],"split_mode":0,"transpose_st":0.0},{"dual_enabled":false,"gate_enable":true,"gate_response":1.0,"gate_threshold_db":-56.0,"input_gain_db":0.0,"mix_a_delay_ms":0.0,"mix_a_level_db":0.0,"mix_a_mute":false,"mix_a_pan":-100.0,"mix_a_phase":false,"mix_a_solo":false,"mix_b_delay_ms":0.0,"mix_b_level_db":0.0,"mix_b_mute":false,"mix_b_pan":100.0,"mix_b_phase":false,"mix_b_solo":false,"mix_blend":50.0,"mix_fader_link":false,"mix_mono_check":false,"name":"Scene 8","out_gain_db":0.0,"populated":false,"slots":[],"split_mode":0,"transpose_st":0.0}],"schema_version":2,"version":4})RTAMP",
     R"RTAMP({"ab_active":0,"active_preset_folder":"Distortion","active_preset_id":"factory:dist_orange_od120_heavy_fuzz_rock","active_preset_name":"Citrus 120 Heavy Fuzz-Rock","active_preset_tag":"high","amp_model_id":"crunch_07","cab_a_ir_id":"ir_34_rt_mixready_metal_massive_wall","cab_a_ir_path":"","cab_b_ir_id":"ir_32_rt_mixready_metal_dark_royer_v30","cab_b_ir_path":"","cab_preset_id":"djent_dual","chain":[{"enabled":true,"mode":2,"params":{"bias":48.0,"level":0.0,"sustain":80.27099609375003,"tone":55.74462890625001},"seg":0,"type":"fuzz"},{"amp":{"asset_idx":8,"enabled":true,"mode":0,"params":{"bass":4.9,"gain":58.0,"master":0.14,"mid":5.5,"presence":5.0,"tight":16.0,"treble":4.9},"seg":0,"type":"amp"},"cab":{"asset_idx":9,"asset_idx_b":7,"enabled":true,"mode":0,"params":{"blend":23.520507812500018,"hiCut":11000.0,"lowCut":80.0,"room":14.0},"seg":0,"toggles":[true,false,true],"type":"cab"},"type":"core"},{"enabled":false,"mode":1,"params":{"feedback":24.0,"hiCut":4800.0,"lowCut":200.0,"mix":20.0,"mod":18.0,"syncDiv":5.0,"time":350.0},"seg":0,"toggles":[true,true,false],"type":"delay"},{"enabled":false,"mode":0,"params":{"damp":50.0,"decay":1.4,"hiCut":6600.0,"lowCut":180.0,"mix":15.0,"predelay":18.0,"size":44.0},"seg":0,"toggles":[false,false],"type":"reverb"}],"comp_nam_path":"","delay_preset_id":"vintage_tape","drive_nam_path":"","drive_preset_id":"open_punch","lock_gate":false,"lock_input":false,"lock_output":false,"nam_model_path":"","params":{"amp_bass":4.9,"amp_enable":1.0,"amp_gain":58.0,"amp_master_db":0.14,"amp_mid":5.5,"amp_model":8.0,"amp_presence":5.0,"amp_tight":16.0,"amp_treble":4.9,"bypass":0.0,"cab_a_ir":9.0,"cab_align":1.0,"cab_b_ir":7.0,"cab_blend":23.520507812500018,"cab_enable":1.0,"cab_hi_cut_hz":11000.0,"cab_low_cut_hz":80.0,"cab_phase_b":0.0,"cab_room":14.0,"ch_depth":52.0,"ch_enable":1.0,"ch_mix":45.0,"ch_mode":0.0,"ch_rate_hz":0.8,"ch_tone":64.0,"ch_width":85.0,"comp_amount":35.0,"comp_attack":1.0,"comp_enable":0.0,"comp_level_db":0.0,"comp_mix":60.0,"comp_model":1.0,"delay_enable":0.0,"delay_feedback":24.0,"delay_hi_cut_hz":4800.0,"delay_low_cut_hz":200.0,"delay_mix":20.0,"delay_mod":18.0,"delay_mode":1.0,"delay_ping_pong":1.0,"delay_sync":5.0,"delay_time_ms":350.0,"drive_amount":0.0,"drive_attack":3.0,"drive_bright_db":0.0,"drive_enable":1.0,"drive_level_db":0.0,"drive_mode":2.0,"drive_tone":74.0,"eq_band_0":0.0,"eq_band_1":0.0,"eq_band_2":0.0,"eq_band_3":0.0,"eq_band_4":0.0,"eq_band_5":0.0,"eq_chug_mode":0.0,"eq_enable":0.0,"eq_level_db":0.0,"eq_post_fx":0.0,"fl_depth":62.0,"fl_enable":1.0,"fl_fb":45.0,"fl_manual_ms":1.4,"fl_mix":85.0,"fl_mode":0.0,"fl_rate_hz":0.35,"fuzz_bias":48.0,"fuzz_enable":1.0,"fuzz_level_db":0.0,"fuzz_mode":2.0,"fuzz_sustain":80.27099609375003,"fuzz_tone":55.74462890625001,"fx2_enable":1.0,"fx2_p0":50.0,"fx2_p1":50.0,"fx2_p2":50.0,"fx2_p3":50.0,"fx2_p4":50.0,"fx2_p5":50.0,"gate_enable":1.0,"gate_range_db":-84.0,"gate_release_ms":38.0,"gate_response":0.0,"gate_threshold_db":-79.0,"input_gain_db":0.0,"np_bass_db":0.0,"np_enable":1.0,"np_input_db":0.0,"np_level_db":0.0,"np_mix":100.0,"np_treble_db":0.0,"oct_enable":1.0,"oct_mode":0.0,"oct_p0":100.0,"oct_p1":65.0,"oct_p2":40.0,"oct_p3":62.0,"out_gain_db":0.0,"ph_center_hz":720.0,"ph_depth":65.0,"ph_enable":1.0,"ph_fb":40.0,"ph_mix":85.0,"ph_mode":0.0,"ph_rate_hz":0.45,"reverb_damp":50.0,"reverb_decay_s":1.4,"reverb_enable":0.0,"reverb_freeze":0.0,"reverb_hi_cut_hz":6600.0,"reverb_low_cut_hz":180.0,"reverb_mix":15.0,"reverb_mode":0.0,"reverb_pre_delay_ms":18.0,"reverb_size":44.0,"sw_enable":1.0,"sw_level_db":0.0,"sw_mode":0.0,"sw_rel_ms":320.0,"sw_rise_ms":420.0,"sw_sens":58.0,"tr_depth":65.0,"tr_enable":1.0,"tr_level_db":0.0,"tr_mode":0.0,"tr_rate_hz":3.6,"tr_shape":35.0,"ut_enable":1.0,"ut_gain_db":0.0,"ut_width_pct":100.0,"wah_enable":1.0,"wah_freq_hz":480.0,"wah_mix":85.0,"wah_mode":0.0,"wah_peak":55.0,"wah_sens":62.0},"preset_dirty":false,"preset_meta":{"name":"Citrus 120 Heavy Fuzz-Rock","folder":"Distortion","tag":"high"},"reverb_ir_path":"","reverb_preset_id":"studio_room","schema_version":2,"version":4})RTAMP",
@@ -1232,7 +1351,21 @@ inline constexpr std::array<const char*, 56> kMasterPresetEmbeddedJson = {{
     nullptr,
     nullptr,
     nullptr,
+    nullptr,
+    nullptr,
+    nullptr,
+    nullptr,
+    nullptr,
+    nullptr,
+    nullptr,
 }};
+
+inline bool is_test_new_effects_preset(std::string_view key) noexcept {
+  return key == "clean_angelic_cloud" ||
+         key == "clean_cathedral_crystal_shimmer" ||
+         key == "clean_liquid_leslie" ||
+         key.starts_with("test_fx_");
+}
 
 namespace detail {
 inline bool icase_eq(const char* a, const char* b) noexcept {
@@ -1615,15 +1748,21 @@ inline bool build_special_preset_chain(size_t preset_idx, dsp::ModularChainSnaps
     make_dly();
     make_rvb();
     if (n > 0 && out.slots[n - 1].type == dsp::ModuleType::kReverb) {
-      out.slots[n - 1].params[dsp::slot_param::kReverbCharacter] = 68.0;
+      out.slots[n - 1].params[dsp::slot_param::kReverbCharacter] = 42.0;  // Pitch-stable lush Cloud Mod
+      out.slots[n - 1].toggles[1] = true;  // Parallel so Tape echo stays crisp
     }
   } else if (detail::icase_eq(p.load_key, "clean_cathedral_crystal_shimmer")) {
     make_comp();
     make_amp_cab();
     make_dly();
+    if (n > 0 && out.slots[n - 1].type == dsp::ModuleType::kDelay) {
+      out.slots[n - 1].toggles[2] = true;  // Subtle Duck keeps arpeggios articulate
+    }
     make_rvb();
     if (n > 0 && out.slots[n - 1].type == dsp::ModuleType::kReverb) {
-      out.slots[n - 1].params[dsp::slot_param::kReverbCharacter] = 66.0;
+      out.slots[n - 1].params[dsp::slot_param::kReverbCharacter] = 62.0;  // Valhalla Bright Shimmer
+      out.slots[n - 1].toggles[1] = true;   // Parallel
+      out.slots[n - 1].toggles[2] = false;  // Bright
     }
   } else if (detail::icase_eq(p.load_key, "clean_liquid_leslie")) {
     make_comp();
@@ -1641,7 +1780,96 @@ inline bool build_special_preset_chain(size_t preset_idx, dsp::ModularChainSnaps
 
     make_rvb();
     if (n > 0 && out.slots[n - 1].type == dsp::ModuleType::kReverb) {
-      out.slots[n - 1].params[dsp::slot_param::kReverbCharacter] = 62.0;
+      out.slots[n - 1].params[dsp::slot_param::kReverbCharacter] = 62.0;  // Acoustical Bloom
+    }
+  } else if (detail::icase_eq(p.load_key, "test_fx_midnight_dark_shimmer")) {
+    make_comp();
+    make_amp_cab();
+    make_dly();
+    make_rvb();
+    if (n > 0 && out.slots[n - 1].type == dsp::ModuleType::kReverb) {
+      out.slots[n - 1].params[dsp::slot_param::kReverbCharacter] = 68.0;  // Rich Shimmer
+      out.slots[n - 1].toggles[1] = true;  // Parallel
+      out.slots[n - 1].toggles[2] = true;  // Valhalla Dark Color Mode ON!
+    }
+  } else if (detail::icase_eq(p.load_key, "test_fx_velvet_bloom_swell")) {
+    make_comp();
+    make_amp_cab();
+    make_dly();
+    if (n > 0 && out.slots[n - 1].type == dsp::ModuleType::kDelay) {
+      out.slots[n - 1].toggles[2] = true;  // Duck ON so chords stay upfront while Bloom swells
+    }
+    make_rvb();
+    if (n > 0 && out.slots[n - 1].type == dsp::ModuleType::kReverb) {
+      out.slots[n - 1].params[dsp::slot_param::kReverbCharacter] = 82.0;  // Deep Golden-Ratio Bloom
+      out.slots[n - 1].toggles[1] = true;  // Parallel
+    }
+  } else if (detail::icase_eq(p.load_key, "test_fx_vintage_122_blues_organ")) {
+    make_comp();
+    make_drive();
+    make_amp_cab();
+
+    auto rt = dsp::make_default_slot(dsp::ModuleType::kRotary, uid++, 0, true);
+    rt.mode = 0;  // Classic 122 wooden cabinet
+    rt.params[dsp::slot_param::kRotarySpeedHz] = 6.2;
+    rt.params[dsp::slot_param::kRotaryDrive] = 38.0;
+    rt.params[dsp::slot_param::kRotaryHorn] = 58.0;
+    rt.params[dsp::slot_param::kRotaryMix] = 90.0;
+    rt.toggles[0] = true;   // Fast ON (classic singing Leslie tremolo)
+    rt.toggles[1] = false;
+    out.slots[n++] = rt;
+
+    make_rvb();
+  } else if (detail::icase_eq(p.load_key, "test_fx_vibratone_sparkle_clean")) {
+    make_comp();
+    make_amp_cab();
+
+    auto rt = dsp::make_default_slot(dsp::ModuleType::kRotary, uid++, 0, true);
+    rt.mode = 1;  // Bright Horn (Fender Vibratone sparkle)
+    rt.params[dsp::slot_param::kRotarySpeedHz] = 5.6;
+    rt.params[dsp::slot_param::kRotaryDrive] = 14.0;
+    rt.params[dsp::slot_param::kRotaryHorn] = 68.0;
+    rt.params[dsp::slot_param::kRotaryMix] = 80.0;
+    rt.toggles[0] = false;  // Slow glossy shimmer (kick Fast on for solos)
+    rt.toggles[1] = false;
+    out.slots[n++] = rt;
+
+    make_rvb();
+  } else if (detail::icase_eq(p.load_key, "test_fx_crystal_harp_arpeggios")) {
+    make_comp();
+    make_amp_cab();
+    make_dly();
+    make_rvb();
+    if (n > 0 && out.slots[n - 1].type == dsp::ModuleType::kReverb) {
+      out.slots[n - 1].params[dsp::slot_param::kReverbCharacter] = 25.0;  // Subtle pitch-stable Cloud
+      out.slots[n - 1].toggles[1] = true;  // Parallel so Crystal chimes stay crisp
+    }
+  } else if (detail::icase_eq(p.load_key, "test_fx_edge_polyrhythm_dual_tap")) {
+    make_comp();
+    make_amp_cab();
+    make_dly();
+    make_rvb();
+    if (n > 0 && out.slots[n - 1].type == dsp::ModuleType::kReverb) {
+      out.slots[n - 1].toggles[1] = true;  // Parallel so Dual Tap polyrhythm stays punchy
+    }
+  } else if (detail::icase_eq(p.load_key, "test_fx_dreamy_reverse_shoegaze")) {
+    make_comp();
+    make_amp_cab();
+
+    auto ch = dsp::make_default_slot(dsp::ModuleType::kChorus, uid++, 0, true);
+    ch.mode = 0;  // Analog CE-2 warmth
+    ch.params[dsp::slot_param::kChorusRateHz] = 0.55;
+    ch.params[dsp::slot_param::kChorusDepth] = 48.0;
+    ch.params[dsp::slot_param::kChorusMix] = 32.0;
+    ch.params[dsp::slot_param::kChorusTone] = 62.0;
+    ch.params[dsp::slot_param::kChorusWidth] = 85.0;
+    out.slots[n++] = ch;
+
+    make_dly();
+    make_rvb();
+    if (n > 0 && out.slots[n - 1].type == dsp::ModuleType::kReverb) {
+      out.slots[n - 1].params[dsp::slot_param::kReverbCharacter] = 52.0;  // Lush Cloud
+      out.slots[n - 1].toggles[1] = true;  // Parallel
     }
   } else {
     return false;

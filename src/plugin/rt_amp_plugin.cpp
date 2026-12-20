@@ -1687,6 +1687,32 @@ class RtAmpPlugin final : public ui::UiHostBridge {
 
   void set_output_dim_12db(bool dim) override { dsp_.set_output_dim_12db(dim); }
   void set_output_mute(bool muted) override { dsp_.set_output_mute(muted); }
+  void trigger_panic() override {
+    {
+      std::lock_guard<std::recursive_mutex> lk(asset_mutex_);
+      bool changed_a = false;
+      for (uint8_t i = 0; i < chain_snap_.count; ++i) {
+        if (chain_snap_.slots[i].type == dsp::ModuleType::kReverb && chain_snap_.slots[i].toggles[0]) {
+          chain_snap_.slots[i].toggles[0] = false;
+          changed_a = true;
+        }
+      }
+      bool changed_b = false;
+      for (uint8_t i = 0; i < chain_b_snap_.count; ++i) {
+        if (chain_b_snap_.slots[i].type == dsp::ModuleType::kReverb && chain_b_snap_.slots[i].toggles[0]) {
+          chain_b_snap_.slots[i].toggles[0] = false;
+          changed_b = true;
+        }
+      }
+      if (changed_a) {
+        dsp_.publish_chain_plan(chain_snap_);
+      }
+      if (changed_b) {
+        publish_chain_b_locked();
+      }
+    }
+    dsp_.trigger_panic();
+  }
 
   uint64_t preset_revision() const override {
     return preset_rev_.load(std::memory_order_relaxed);
@@ -9682,9 +9708,7 @@ class RtAmpPlugin final : public ui::UiHostBridge {
           active_preset_tag_ = "emerald";
           break;
       }
-      if (std::string_view(p.load_key) == "clean_angelic_cloud" ||
-          std::string_view(p.load_key) == "clean_cathedral_crystal_shimmer" ||
-          std::string_view(p.load_key) == "clean_liquid_leslie") {
+      if (assets::is_test_new_effects_preset(p.load_key)) {
         active_preset_folder_ = "Test New Effects";
       }
       all_fx_temp_bypass_ = false;
@@ -11860,9 +11884,7 @@ class RtAmpPlugin final : public ui::UiHostBridge {
     else if (p.category == assets::AssetCategory::kLead) { ffolder = "Lead"; ftag = "lead"; }
     else if (p.category == assets::AssetCategory::kClean) { ffolder = "Clean"; ftag = "emerald"; }
     else if (p.category == assets::AssetCategory::kSpecial) { ffolder = "Special"; ftag = "special"; }
-    if (std::string_view(p.load_key) == "clean_angelic_cloud" ||
-        std::string_view(p.load_key) == "clean_cathedral_crystal_shimmer" ||
-        std::string_view(p.load_key) == "clean_liquid_leslie") {
+    if (assets::is_test_new_effects_preset(p.load_key)) {
       ffolder = "Test New Effects";
     }
 

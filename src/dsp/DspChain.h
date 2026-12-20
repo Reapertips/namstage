@@ -113,6 +113,9 @@ class DspChain {
     }
   }
   bool output_mute() const noexcept { return output_mute_.load(std::memory_order_acquire); }
+  void trigger_panic() noexcept {
+    pending_panic_flush_.store(true, std::memory_order_release);
+  }
   bool feedback_muted() const noexcept { return feedback_muted_.load(std::memory_order_acquire); }
   void set_feedback_risk(bool risk) noexcept {
     feedback_risk_.store(risk, std::memory_order_relaxed);
@@ -583,6 +586,14 @@ class DspChain {
       cal_arm_remaining_.store(arm_rem, std::memory_order_relaxed);
     }
 
+    if (pending_panic_flush_.exchange(false, std::memory_order_acq_rel)) {
+      chain_.panic_clear_tails();
+      chain_b_.panic_clear_tails();
+      doubler_.reset();
+      panic_fade_total_ = static_cast<uint32_t>(std::max(64.0, 0.008 * sample_rate_));
+      panic_fade_rem_ = panic_fade_total_;
+    }
+
     const double target_byp = bypassed_ ? 1.0 : 0.0;
     const double target_in_gain = db_to_linear(in_gain_db_);
     const double target_out_gain = db_to_linear(out_gain_db_);
@@ -784,8 +795,15 @@ class DspChain {
           yl = mm;
           yr = mm;
         }
-        float fl = static_cast<float>(yl * om * od);
-        float fr = static_cast<float>(yr * om * od);
+        double pfade = 1.0;
+        if (panic_fade_rem_ > 0u) {
+          const double u = 1.0 - static_cast<double>(panic_fade_rem_) /
+                                     static_cast<double>(std::max<uint32_t>(1u, panic_fade_total_));
+          pfade = 0.5 - 0.5 * std::cos(kPi * u);
+          --panic_fade_rem_;
+        }
+        float fl = static_cast<float>(yl * om * od * pfade);
+        float fr = static_cast<float>(yr * om * od * pfade);
         if (!std::isfinite(fl) || std::abs(fl) < 1.0e-30f) fl = 0.0f;
         if (!std::isfinite(fr) || std::abs(fr) < 1.0e-30f) fr = 0.0f;
         dst_l[i] = fl;
@@ -956,6 +974,9 @@ class DspChain {
   bool output_mono_check_ = false;
   bool output_dim_12db_ = false;
   std::atomic<bool> output_mute_{false};
+  std::atomic<bool> pending_panic_flush_{false};
+  uint32_t panic_fade_rem_ = 0u;
+  uint32_t panic_fade_total_ = 384u;
   std::atomic<bool> feedback_muted_{false};
   std::atomic<uint32_t> feedback_cooldown_samples_{0u};
   uint32_t feedback_hot_samples_ = 0u;
