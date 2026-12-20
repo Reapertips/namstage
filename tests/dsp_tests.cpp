@@ -11296,6 +11296,27 @@ bool test_rotary_phase_c() {
 int main() {
   std::setvbuf(stdout, nullptr, _IONBF, 0);
   std::setvbuf(stderr, nullptr, _IONBF, 0);
+
+  // Isolate PresetManager from the developer's real user presets folder during test runs.
+  struct PresetSandboxGuard {
+    std::filesystem::path dir;
+    PresetSandboxGuard() {
+      std::error_code ec;
+      dir = std::filesystem::temp_directory_path(ec) / "rt_amp_dsp_tests_presets_sandbox";
+      std::filesystem::remove_all(dir, ec);
+      std::filesystem::create_directories(dir, ec);
+#ifdef _WIN32
+      _putenv_s("RT_AMP_PRESETS_DIR", dir.string().c_str());
+#else
+      setenv("RT_AMP_PRESETS_DIR", dir.string().c_str(), 1);
+#endif
+    }
+    ~PresetSandboxGuard() {
+      std::error_code ec;
+      std::filesystem::remove_all(dir, ec);
+    }
+  } preset_sandbox_guard;
+
   std::printf("Running RT Amp v2 DSP, Asset & GUI Contract Tests...\n");
   if (!test_reverb_overhaul_phase_a()) return 1;
   if (!test_delay_overhaul_phase_b()) return 1;

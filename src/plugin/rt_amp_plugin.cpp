@@ -9682,6 +9682,11 @@ class RtAmpPlugin final : public ui::UiHostBridge {
           active_preset_tag_ = "emerald";
           break;
       }
+      if (std::string_view(p.load_key) == "clean_angelic_cloud" ||
+          std::string_view(p.load_key) == "clean_cathedral_crystal_shimmer" ||
+          std::string_view(p.load_key) == "clean_liquid_leslie") {
+        active_preset_folder_ = "Test New Effects";
+      }
       all_fx_temp_bypass_ = false;
       drive_preset_id_ = p.drive_preset_id;
       cab_preset_id_ = p.cab_preset_id;
@@ -11855,6 +11860,11 @@ class RtAmpPlugin final : public ui::UiHostBridge {
     else if (p.category == assets::AssetCategory::kLead) { ffolder = "Lead"; ftag = "lead"; }
     else if (p.category == assets::AssetCategory::kClean) { ffolder = "Clean"; ftag = "emerald"; }
     else if (p.category == assets::AssetCategory::kSpecial) { ffolder = "Special"; ftag = "special"; }
+    if (std::string_view(p.load_key) == "clean_angelic_cloud" ||
+        std::string_view(p.load_key) == "clean_cathedral_crystal_shimmer" ||
+        std::string_view(p.load_key) == "clean_liquid_leslie") {
+      ffolder = "Test New Effects";
+    }
 
     nlohmann::json out_j = {
         {"version", 4},

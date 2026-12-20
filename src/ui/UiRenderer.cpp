@@ -8793,7 +8793,7 @@ bool is_factory_section_name(const std::string& name) noexcept {
 }
 
 std::string preset_section_name(const assets::PresetEntry& e) {
-  if (!e.is_factory && !e.folder.empty() && !is_factory_section_name(e.folder) &&
+  if (!e.folder.empty() && !is_factory_section_name(e.folder) &&
       e.folder != "All" && e.folder != "Favorites") {
     return e.folder;
   }
