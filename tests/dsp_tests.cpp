@@ -10857,11 +10857,51 @@ bool test_reverb_overhaul_phase_a() {
               spr_trans_db, cld_trans_db);
   CHECK(std::abs(spr_trans_db - cld_trans_db) > 1.5);
 
-  // Bloom swells upward after attack
+  // Bloom swells upward after attack (acoustical Golden-Ratio allpass bloom, zero ducking)
   const double bloom_early = rms_db(l_bufs[5], 480, 2400);    // 10..50 ms
   const double bloom_mid = rms_db(l_bufs[5], 9600, 24000);   // 200..500 ms
   std::printf("    Reverb Bloom swell: early=%.1f dB -> mid=%.1f dB\n", bloom_early, bloom_mid);
   CHECK(bloom_mid > bloom_early + 2.0);
+
+  // Shimmer Valhalla Dark mode rolls off shimmer highs vs Bright mode & stays bounded under hot input
+  {
+    auto render_shim = [&](bool dark, float amp, std::vector<float>& ol, std::vector<float>& or_) {
+      dsp::SpaceVerb rv;
+      rv.prepare(kSr);
+      rv.set_enabled(true);
+      rv.set_use_custom_ir(false);
+      rv.set_mode(4);
+      rv.set_shimmer_dark(dark);
+      rv.set_mix_pct(100.0);
+      rv.set_decay_sec(4.5);
+      rv.set_size_pct(75.0);
+      rv.set_character_pct(85.0);
+      rv.set_hi_cut_hz(14000.0);
+      rv.snap_targets();
+      std::vector<float> in(kTotal, 0.0f);
+      for (size_t i = 0; i < 6000; ++i) {
+        in[i] = static_cast<float>(amp * (0.6 * std::sin(2.0 * dsp::kPi * 1500.0 * static_cast<double>(i) / kSr) +
+                                          0.4 * std::sin(2.0 * dsp::kPi * 2600.0 * static_cast<double>(i) / kSr)));
+      }
+      ol.assign(kTotal, 0.0f);
+      or_.assign(kTotal, 0.0f);
+      rv.process(in.data(), in.data(), ol.data(), or_.data(), kTotal);
+    };
+    std::vector<float> bl, br, dl, dr;
+    render_shim(false, 0.9f, bl, br);
+    render_shim(true, 0.9f, dl, dr);
+    const double bright_hf = goertzel_db(bl, 12000, 24000, 5200.0);
+    const double dark_hf = goertzel_db(dl, 12000, 24000, 5200.0);
+    float pk_hot = 0.0f;
+    for (float x : bl) {
+      CHECK(std::isfinite(x));
+      pk_hot = std::max(pk_hot, std::abs(x));
+    }
+    std::printf("    Reverb Shimmer Bright vs Dark @5.2kHz: Bright=%.1f dB, Dark=%.1f dB | hot peak=%.3f\n",
+                bright_hf, dark_hf, pk_hot);
+    CHECK(bright_hf > dark_hf + 3.0);
+    CHECK(pk_hot < 1.8f);
+  }
 
   // b) Legacy migration: mode 7 -> seg=1, mode=0; mode 6 -> mode=5
   {

@@ -1522,6 +1522,7 @@ class ModularChain {
         rv.set_damp_pct(s.params[slot_param::kReverbDamp]);
         rv.set_character_pct(s.params[slot_param::kReverbCharacter]);
         rv.set_freeze(s.toggles[0]);
+        rv.set_shimmer_dark(s.toggles[2]);
         rv.set_trails(true);
         break;
       }

@@ -6975,7 +6975,8 @@ void UiRenderer::build_layout() {
       // Flush digital bottom buttons (y = cy + 219, h = 22)
       const bool is_phaser = (slot.type == dsp::ModuleType::kPhaser);
       const bool is_reverb_ir = (slot.type == dsp::ModuleType::kReverb && slot.seg == 1);
-      const uint8_t foot_toggles = desc.toggle_count;
+      const bool is_reverb_shimmer = (slot.type == dsp::ModuleType::kReverb && slot.seg == 0 && slot.mode == 4);
+      const uint8_t foot_toggles = is_reverb_shimmer ? 3u : desc.toggle_count;
       if (is_phaser || foot_toggles > 0u) {
         const float fy = cy + 219.0f;
         std::array<float, 4> btn_ws{};
@@ -6984,12 +6985,17 @@ void UiRenderer::build_layout() {
           const char* st_lbl = desc.seg_options[static_cast<size_t>(std::clamp(slot.seg, 0, 3))];
           btn_ws[n_btns++] = std::max(54.0f, measure_micro_text(st_lbl, 11.0f, 600) + 22.0f);
         }
+        auto toggle_lbl_for = [&](uint8_t ti) -> const char* {
+          if (is_reverb_shimmer && ti == 2u) return "Dark";
+          return desc.toggle_labels[ti];
+        };
         for (uint8_t ti = 0; ti < foot_toggles; ++ti) {
           if (is_reverb_ir && ti == 0u) continue;  // Hide Freeze in IR mode (DSP-only)
-          const float min_w = (slot.type == dsp::ModuleType::kDelay) ? 48.0f : 54.0f;
-          const float pad = (slot.type == dsp::ModuleType::kDelay) ? 18.0f : 22.0f;
+          const bool compact_row = (slot.type == dsp::ModuleType::kDelay || is_reverb_shimmer);
+          const float min_w = compact_row ? 48.0f : 54.0f;
+          const float pad = compact_row ? 18.0f : 22.0f;
           btn_ws[n_btns++] =
-              std::max(min_w, measure_micro_text(desc.toggle_labels[ti], 11.0f, 600) + pad);
+              std::max(min_w, measure_micro_text(toggle_lbl_for(ti), 11.0f, 600) + pad);
         }
         const float gap = (n_btns >= 3) ? 4.0f : 6.0f;
         float tot_bw = 0.0f;
@@ -7006,7 +7012,7 @@ void UiRenderer::build_layout() {
           if (is_reverb_ir && ti == 0u) continue;
           const float bw = btn_ws[static_cast<size_t>(b_cursor++)];
           layout_.toggles.push_back({UINT32_MAX, slot.uid, static_cast<size_t>(ti), false, false,
-                                     slot.toggles[ti], desc.toggle_labels[ti],
+                                     slot.toggles[ti], toggle_lbl_for(ti),
                                      {fx, fy, bw, 22.0f}});
           fx += bw + gap;
         }
@@ -16598,12 +16604,199 @@ void UiRenderer::compute_hover_tooltip(std::string& out_title, std::string& out_
   out_title.clear();
   out_desc.clear();
   if (active_overlay_ != OverlayKind::kNone || spotlight_target_ != SpotlightTarget::kNone ||
-      dragging_rail_tile_ || dragging_sidebar_mod_) {
+      dragging_rail_tile_ || dragging_sidebar_mod_ || dragging_eq_fader_ || dragging_eq_chug_ ||
+      dragging_eq_notch_node_ || dragging_mb_xover_ || dragging_mb_bias_ || dragging_mix_fader_ ||
+      dragging_bpm_) {
     return;
   }
   const float hx = hover_x_;
   const float hy = hover_y_;
-  if (hx < 0.0f || hy < 0.0f || hx > layout_.width || hy > layout_.height) {
+  if (!dragging_knob_ && (hx < 0.0f || hy < 0.0f || hx > layout_.width || hy > layout_.height)) {
+    return;
+  }
+
+  // Helper to describe any knob cleanly (shared between hover and active knob-drag lock)
+  auto describe_knob = [&](const UiKnobHit& kh) {
+    const std::string_view lbl = kh.spec.label ? kh.spec.label : "";
+    out_title = std::string(lbl);
+    if (kh.spec.param_id == kParamInputGainDb) {
+      out_desc = "Set level hitting the amp; double-click resets to 0 dB";
+    } else if (kh.spec.param_id == kParamGateThresholdDb) {
+      out_desc = "Signal level where the gate closes";
+    } else if (kh.spec.param_id == kParamTransposeSt) {
+      out_desc = "Pitch shift -12 to +12 semitones (double-click resets to 0 st)";
+    } else if (kh.spec.param_id == kParamDoublerSpreadMs) {
+      out_desc = "Stereo doubler width in ms (0.0 ms bypasses cleanly)";
+    } else if (kh.spec.param_id == kParamOutGainDb) {
+      out_desc = "Master plugin output level";
+    } else if (kh.spec.slot_uid > 0) {
+      const auto* sl = find_slot_by_uid(kh.spec.slot_uid);
+      const auto mt = sl ? sl->type : dsp::ModuleType::kAmp;
+      if (mt == dsp::ModuleType::kComp) {
+        if (lbl == "Comp") out_desc = "How hard the compressor squeezes your dynamics";
+        else if (lbl == "Mix") out_desc = "Blend dry pick attack with compressed sustain (parallel comp)";
+        else out_desc = "Output makeup level after compression";
+      } else if (mt == dsp::ModuleType::kDrive) {
+        if (lbl == "Drive" || lbl == "Input") out_desc = "Overdrive saturation amount";
+        else if (lbl == "Tone") out_desc = "Shape high-mid bite vs warmth";
+        else if (lbl == "Filter") out_desc = "Low-pass tone filter (left darker, right more highs)";
+        else if (lbl == "Cut") out_desc = "Upper-mid/high presence filter (left darker, right brighter)";
+        else if (lbl == "Tight") out_desc = "Cut low end before clipping to keep palm mutes tight";
+        else if (lbl == "Bright") out_desc = "Trim or boost upper-mid presence";
+        else out_desc = "Boost level pushing into the amp";
+      } else if (mt == dsp::ModuleType::kAmp) {
+        if (lbl == "Gain") out_desc = "Preamp input drive around the capture sweet spot";
+        else if (lbl == "Tight") out_desc = "High-pass filter before the amp to clean up low-end flub";
+        else if (lbl == "Master") out_desc = "Clean amp block output level";
+        else out_desc = "Post-amp tone stack EQ";
+      } else if (mt == dsp::ModuleType::kCab) {
+        if (lbl == "Mix A/B") out_desc = "Blend between Cab A and Cab B";
+        else if (lbl == "Low Cut") out_desc = "Roll off sub rumble below the cab";
+        else if (lbl == "Hi Cut") out_desc = "Smooth harsh top-end fizz";
+        else out_desc = "Add subtle studio room air around the cab";
+      } else if (mt == dsp::ModuleType::kDelay) {
+        if (lbl == "Mix") out_desc = "Delay wet level (keeps full dry punch up to 50%)";
+        else if (lbl == "Time") out_desc = (sl && sl->toggles[0]) ? "Note subdivision locked to host tempo" : "Echo repeat time in milliseconds";
+        else if (lbl == "Feedback") out_desc = "Number of repeats before echoes fade out";
+        else if (lbl == "Wow") out_desc = "Tape wow, flutter, and motor pitch drift";
+        else if (lbl == "Chorus") out_desc = "Analog BBD chorus and vibrato modulation on repeats";
+        else if (lbl == "Crystal") out_desc = "Silky diffused +1 octave crystal chime halo on delay repeats";
+        else if (lbl == "Mod") out_desc = "Subtle stereo pitch modulation on repeats";
+        else if (lbl == "Low Cut") out_desc = "Thin out muddy bass on echoes";
+        else out_desc = "Darken bright repeats so they sit behind your playing";
+      } else if (mt == dsp::ModuleType::kReverb) {
+        if (lbl == "Mix") out_desc = "Reverb wet level in the mix";
+        else if (lbl == "Decay") out_desc = "How long the reverb tail rings out";
+        else if (lbl == "Size") out_desc = "Virtual space size from tight room to vast cathedral";
+        else if (lbl == "Pre-Delay") out_desc = "Gap before the reverb enters so dry pick attack stays clear";
+        else if (lbl == "Damp") out_desc = "Soften high frequencies inside the reverb tail";
+        else if (lbl == "Drip") out_desc = "Spring tank chirp and dispersion intensity (classic surf drip)";
+        else if (lbl == "Mod") out_desc = "Smooth stereo chorus depth on the cloud tail (0% stays dead in tune)";
+        else if (lbl == "Shimmer") out_desc = "Octave shimmer density inside the diffused feedback loop (0% = pure reverb)";
+        else if (lbl == "Bloom") out_desc = "Diffused allpass swell build-up time (0% = immediate, 100% = slow Gaussian swell)";
+        else if (lbl == "Low Cut") out_desc = "Remove low-end mud from the reverb tail";
+        else out_desc = "Roll off bright top-end sizzle in the reverb tail";
+      } else if (mt == dsp::ModuleType::kEq) {
+        if (lbl == "Freq") out_desc = "Center frequency of this fizz notch";
+        else if (lbl == "Cut") out_desc = "How deep to cut the harsh resonance";
+        else if (lbl == "Focus") out_desc = "Notch width (higher Q targets a narrower whistle)";
+        else out_desc = "Adjust EQ parameter";
+      } else if (mt == dsp::ModuleType::kFuzz) {
+        if (lbl == "Sustain" || lbl == "Input") out_desc = "Fuzz saturation and sustain";
+        else if (lbl == "Bias") out_desc = "Shifts clipping symmetry from smooth to gritty";
+        else if (lbl == "Sag") out_desc = "Vintage power-supply sag and touch-sensitive breakup";
+        else if (lbl == "Octave") out_desc = "Blends in the upper-octave ring-mod harmonic";
+        else if (lbl == "Gate") out_desc = "Starves transistor voltage for velcro rip and gated decay (0% = open)";
+        else if (lbl == "Tone") out_desc = "Scooped warmth to biting fuzz edge";
+        else out_desc = "Pedal output volume";
+      } else if (mt == dsp::ModuleType::kPhaser) {
+        if (lbl == "Rate") out_desc = (sl && sl->toggles[0]) ? "Phaser sweep division locked to host tempo" : "Phaser sweep speed in Hz";
+        else if (lbl == "Depth") out_desc = "How wide the phaser sweeps";
+        else if (lbl == "Feedback") out_desc = "Pushes the sweep from subtle swirl to chewy vocal resonance";
+        else if (lbl == "Center") out_desc = "Center frequency the phaser sweeps around";
+        else out_desc = "Dry/wet blend (50% gives maximum sweep, 100% is pure vibrato)";
+      } else if (mt == dsp::ModuleType::kChorus) {
+        if (lbl == "Rate") out_desc = (sl && sl->toggles[0]) ? "Chorus speed locked to host tempo" : "Modulation speed of the chorus voices";
+        else if (lbl == "Depth") out_desc = "Pitch sweep width from gentle shimmer to lush analog warble";
+        else if (lbl == "Mix") out_desc = "Blend of chorused voices with your dry guitar";
+        else if (lbl == "Tone") out_desc = "Roll off highs on the wet voices for a warmer analog feel";
+        else out_desc = "Stereo spread from focused thickening to wide left/right shimmer";
+      } else if (mt == dsp::ModuleType::kFlanger) {
+        if (lbl == "Rate") out_desc = (sl && sl->toggles[0]) ? "Flanger sweep division locked to host tempo" : "Flanger sweep speed in Hz";
+        else if (lbl == "Depth") out_desc = "How far the flanger sweeps across the spectrum";
+        else if (lbl == "Feedback") out_desc = "Cranks the sweep from subtle shimmer to jet-plane whoosh";
+        else if (lbl == "Manual") out_desc = "Shifts the flange pitch from metallic ring to deep sweep";
+        else out_desc = "Dry/wet blend with the flanger sweep";
+      } else if (mt == dsp::ModuleType::kTremolo) {
+        if (lbl == "Rate") out_desc = (sl && sl->toggles[0]) ? "Tremolo pulse locked to host tempo" : "Tremolo pulse speed in Hz";
+        else if (lbl == "Depth") out_desc = "How deeply the volume dips on each pulse";
+        else if (lbl == "Duty") out_desc = "Gate length in Chopper mode (lower values give tighter staccato stutter)";
+        else if (lbl == "Shape") out_desc = "Stepped waveform shape: Sine (smooth), Triangle (even), or Square (choppy)";
+        else out_desc = "Makeup output level to balance loudness on deep tremolo";
+      } else if (mt == dsp::ModuleType::kRotary) {
+        if (lbl == "Speed") out_desc = (sl && sl->toggles[0]) ? "Fast horn rotation speed in Hz (drum tracks slightly slower)" : "Base Fast speed in Hz (Slow/Chorale runs at 15% of this speed)";
+        else if (lbl == "Drive") out_desc = "Warm Leslie 122 tube preamp saturation before the crossover";
+        else if (lbl == "Horn") out_desc = "Balance between the spinning low drum and the upper rotary horn";
+        else out_desc = "Wet/dry blend of the rotary speaker cabinet";
+      } else if (mt == dsp::ModuleType::kOctaver) {
+        if (lbl == "Dry") out_desc = "Clean guitar blend";
+        else if (lbl == "Sub -1") out_desc = "Blend one octave down";
+        else if (lbl == "Oct +1") out_desc = "Blend one octave up";
+        else if (lbl == "Cents") out_desc = "Detune amount in cents (8 to 15 ct thickens without sounding out of tune)";
+        else if (lbl == "Spread") out_desc = "Stereo width separating the detuned voices left and right";
+        else if (lbl == "Mix") out_desc = "Blend of detuned voices with your dry guitar";
+        else out_desc = "Roll off top-end brightness on the pitched voices";
+      } else if (mt == dsp::ModuleType::kAutoWah) {
+        if (lbl == "Sens") out_desc = (sl && sl->mode == 3) ? "LFO auto-sweep speed" : "How strongly your pick attack sweeps the filter";
+        else if (lbl == "Freq") out_desc = "Base filter frequency (sets the parked tone in Cocked Wah)";
+        else if (lbl == "Peak (Q)") out_desc = "Filter resonance from smooth vocal sweep to sharp funky quack";
+        else out_desc = "Wet/dry filter blend";
+      } else if (mt == dsp::ModuleType::kSwell) {
+        if (lbl == "Attack") out_desc = "How slowly each note blooms in after you pick";
+        else if (lbl == "Sens") out_desc = "Trigger sensitivity (lower if soft notes aren't re-triggering the swell)";
+        else if (lbl == "Release") out_desc = "How smoothly the swell fades out when you stop playing";
+        else out_desc = "Output level after the swell";
+      } else if (mt == dsp::ModuleType::kUtility) {
+        if (lbl == "Gain") out_desc = "Clean boost or trim anywhere in your signal chain";
+        else if (lbl == "Width") out_desc = "Stereo image width from mono (0%) to extra-wide (200%)";
+        else if (lbl == "Low Cut") out_desc = "High-pass filter to clear sub rumble";
+        else out_desc = "Low-pass filter to smooth harsh top end";
+      } else if (mt == dsp::ModuleType::kWidener) {
+        if (lbl == "Width") out_desc = "Spread your guitar wider in stereo without losing punch in mono";
+        else out_desc = "Shape the stereo sides from warm and smooth to bright and airy";
+      } else if (mt == dsp::ModuleType::kTape) {
+        if (lbl == "Drive") out_desc = "Push into warm tape saturation and natural soft compression";
+        else if (lbl == "Warble") out_desc = "Organic wow, flutter, and random tape pitch drift";
+        else if (lbl == "Tone") out_desc = "Open up or roll off the tape bandwidth to fit the mix";
+        else if (lbl == "Wear") out_desc = "Add tape age: hiss in Cassette, dropouts in VHS, or AM static and speaker breakup in Radio";
+        else out_desc = "Blend dry guitar with the tape machine (50% gives a lush tape chorus feel)";
+      } else if (mt == dsp::ModuleType::kSynth) {
+        if (lbl == "Cutoff") out_desc = "Set how bright or dark the 24 dB analog ladder filter opens";
+        else if (lbl == "Reso") out_desc = "Add filter bite and classic vocal squelch right around the cutoff";
+        else if (lbl == "Env") out_desc = "Let your pick attack sweep the filter open dynamically";
+        else if (lbl == "Glide") out_desc = "Smooth portamento slide between single notes";
+        else if (lbl == "Sub") out_desc = "Mix in a deep square sub oscillator one octave below your guitar";
+        else out_desc = "Blend your dry guitar with the analog monosynth";
+      } else if (mt == dsp::ModuleType::kBassDriver) {
+        if (lbl == "Drive") out_desc = "Push the SansAmp-style tube preamp saturation and harmonic grit";
+        else if (lbl == "Bass") out_desc = "Cut or boost deep 80 Hz low-end weight (50% is flat)";
+        else if (lbl == "Treble") out_desc = "Cut or boost 3.2 kHz clank and pick definition (50% is flat)";
+        else if (lbl == "Presence") out_desc = "Add upper-harmonic attack and string snap";
+        else if (lbl == "Blend") out_desc = "Mix the dry DI bass signal with the driven tube circuit";
+        else out_desc = "Set the overall Bass Driver DI output level";
+      } else if (mt == dsp::ModuleType::kMultibandDrive) {
+        if (lbl == "Drive") out_desc = "Saturate the selected frequency band with its chosen waveshaper";
+        else if (lbl == "Out") out_desc = "Trim or boost the selected band's output level";
+        else if (lbl == "Mix") out_desc = "Blend dry and driven signal for the selected band";
+        else if (lbl == "M.Out") out_desc = "Master output trim for the Multiband Drive pedal";
+        else out_desc = "Master wet/dry mix across all bands";
+      } else if (mt == dsp::ModuleType::kNamPedal) {
+        if (lbl == "Input") out_desc = "Input gain pushing into the loaded NAM pedal capture";
+        else if (lbl == "Bass") out_desc = "Low-end tone shaping";
+        else if (lbl == "Treble") out_desc = "High-end brightness shaping";
+        else if (lbl == "Mix") out_desc = "Parallel blend with dry signal";
+        else out_desc = "Pedal output level";
+      } else {
+        out_desc = "Drag up/down or scroll to adjust; double-click resets";
+      }
+    } else {
+      out_desc = "Drag vertically to adjust; double-click to reset";
+    }
+  };
+
+  // While dragging a knob, lock the tooltip strictly to that knob so moving the mouse vertically
+  // over neighboring controls never flashes an unrelated tooltip.
+  if (dragging_knob_) {
+    for (const auto& kh : layout_.knobs) {
+      const bool match = (drag_knob_slot_uid_ > 0)
+                             ? (kh.spec.slot_uid == drag_knob_slot_uid_ &&
+                                kh.spec.slot_param_idx == drag_knob_slot_param_)
+                             : (kh.spec.slot_uid == 0 && kh.spec.param_id == drag_param_id_);
+      if (match) {
+        describe_knob(kh);
+        return;
+      }
+    }
     return;
   }
 
@@ -16806,159 +16999,7 @@ void UiRenderer::compute_hover_tooltip(std::string& out_title, std::string& out_
     const bool is_board_k =
         (kh.spec.slot_uid > 0 || kh.group_id == 5 || kh.cell_rect.y < layout_.tooltip_rect.y);
     if (!kh.cell_rect.contains(is_board_k ? bx : hx, is_board_k ? by : hy)) continue;
-    const std::string_view lbl = kh.spec.label ? kh.spec.label : "";
-    out_title = std::string(lbl);
-    if (kh.spec.param_id == kParamInputGainDb) {
-      out_desc = "Set level hitting the amp; double-click resets to 0 dB";
-    } else if (kh.spec.param_id == kParamGateThresholdDb) {
-      out_desc = "Signal level where the gate closes";
-    } else if (kh.spec.param_id == kParamTransposeSt) {
-      out_desc = "Pitch shift -12 to +12 semitones (double-click resets to 0 st)";
-    } else if (kh.spec.param_id == kParamDoublerSpreadMs) {
-      out_desc = "Stereo doubler width in ms (0.0 ms bypasses cleanly)";
-    } else if (kh.spec.param_id == kParamOutGainDb) {
-      out_desc = "Master plugin output level";
-    } else if (kh.spec.slot_uid > 0) {
-      const auto* sl = find_slot_by_uid(kh.spec.slot_uid);
-      const auto mt = sl ? sl->type : dsp::ModuleType::kAmp;
-      if (mt == dsp::ModuleType::kComp) {
-        if (lbl == "Comp") out_desc = "How hard the compressor squeezes your dynamics";
-        else if (lbl == "Mix") out_desc = "Blend dry pick attack with compressed sustain (parallel comp)";
-        else out_desc = "Output makeup level after compression";
-      } else if (mt == dsp::ModuleType::kDrive) {
-        if (lbl == "Drive" || lbl == "Input") out_desc = "Overdrive saturation amount";
-        else if (lbl == "Tone") out_desc = "Shape high-mid bite vs warmth";
-        else if (lbl == "Filter") out_desc = "Low-pass tone filter (left darker, right more highs)";
-        else if (lbl == "Cut") out_desc = "Upper-mid/high presence filter (left darker, right brighter)";
-        else if (lbl == "Tight") out_desc = "Cut low end before clipping to keep palm mutes tight";
-        else if (lbl == "Bright") out_desc = "Trim or boost upper-mid presence";
-        else out_desc = "Boost level pushing into the amp";
-      } else if (mt == dsp::ModuleType::kAmp) {
-        if (lbl == "Gain") out_desc = "Preamp input drive around the capture sweet spot";
-        else if (lbl == "Tight") out_desc = "High-pass filter before the amp to clean up low-end flub";
-        else if (lbl == "Master") out_desc = "Clean amp block output level";
-        else out_desc = "Post-amp tone stack EQ";
-      } else if (mt == dsp::ModuleType::kCab) {
-        if (lbl == "Mix A/B") out_desc = "Blend between Cab A and Cab B";
-        else if (lbl == "Low Cut") out_desc = "Roll off sub rumble below the cab";
-        else if (lbl == "Hi Cut") out_desc = "Smooth harsh top-end fizz";
-        else out_desc = "Add subtle studio room air around the cab";
-      } else if (mt == dsp::ModuleType::kDelay) {
-        if (lbl == "Mix") out_desc = "Delay wet level (keeps full dry punch up to 50%)";
-        else if (lbl == "Time") out_desc = (sl && sl->toggles[0]) ? "Note subdivision locked to host tempo" : "Echo repeat time in milliseconds";
-        else if (lbl == "Feedback") out_desc = "Number of repeats before echoes fade out";
-        else if (lbl == "Wow") out_desc = "Tape wow, flutter, and motor pitch drift";
-        else if (lbl == "Chorus") out_desc = "Analog BBD chorus and vibrato modulation on repeats";
-        else if (lbl == "Crystal") out_desc = "Amount of +1 octave pitch-shifted shimmer inside the feedback loop";
-        else if (lbl == "Mod") out_desc = "Subtle stereo pitch modulation on repeats";
-        else if (lbl == "Low Cut") out_desc = "Thin out muddy bass on echoes";
-        else out_desc = "Darken bright repeats so they sit behind your playing";
-      } else if (mt == dsp::ModuleType::kReverb) {
-        if (lbl == "Mix") out_desc = "Reverb wet level in the mix";
-        else if (lbl == "Decay") out_desc = "How long the reverb tail rings out";
-        else if (lbl == "Size") out_desc = "Virtual room size from tight booth to huge hall";
-        else if (lbl == "Pre-Delay") out_desc = "Gap before reverb starts so dry pick attack stays clear";
-        else if (lbl == "Damp") out_desc = "Soften high frequencies inside the reverb tail";
-        else if (lbl == "Low Cut") out_desc = "Remove low-end mud from the reverb tail";
-        else out_desc = "Tame bright sizzle in the reverb tail";
-      } else if (mt == dsp::ModuleType::kEq) {
-        if (lbl == "Freq") out_desc = "Center frequency of this fizz notch";
-        else if (lbl == "Cut") out_desc = "How deep to cut the harsh resonance";
-        else if (lbl == "Focus") out_desc = "Notch width (higher Q targets a narrower whistle)";
-        else out_desc = "Adjust EQ parameter";
-      } else if (mt == dsp::ModuleType::kFuzz) {
-        if (lbl == "Sustain" || lbl == "Input") out_desc = "Fuzz saturation and sustain";
-        else if (lbl == "Bias") out_desc = "Shifts clipping symmetry from smooth to gritty";
-        else if (lbl == "Sag") out_desc = "Vintage power-supply sag and touch-sensitive breakup";
-        else if (lbl == "Octave") out_desc = "Blends in the upper-octave ring-mod harmonic";
-        else if (lbl == "Gate") out_desc = "Starves transistor voltage for velcro rip and gated decay (0% = open)";
-        else if (lbl == "Tone") out_desc = "Scooped warmth to biting fuzz edge";
-        else out_desc = "Pedal output volume";
-      } else if (mt == dsp::ModuleType::kPhaser) {
-        if (lbl == "Rate") out_desc = (sl && sl->toggles[0]) ? "Phaser sweep division locked to host tempo" : "Phaser sweep speed in Hz";
-        else if (lbl == "Depth") out_desc = "How wide the phaser sweeps";
-        else if (lbl == "Feedback") out_desc = "Pushes the sweep from subtle swirl to chewy vocal resonance";
-        else if (lbl == "Center") out_desc = "Center frequency the phaser sweeps around";
-        else out_desc = "Dry/wet blend (50% gives maximum sweep, 100% is pure vibrato)";
-      } else if (mt == dsp::ModuleType::kChorus) {
-        if (lbl == "Rate") out_desc = (sl && sl->toggles[0]) ? "Chorus speed locked to host tempo" : "Modulation speed of the chorus voices";
-        else if (lbl == "Depth") out_desc = "Pitch sweep width from gentle shimmer to lush analog warble";
-        else if (lbl == "Mix") out_desc = "Blend of chorused voices with your dry guitar";
-        else if (lbl == "Tone") out_desc = "Roll off highs on the wet voices for a warmer analog feel";
-        else out_desc = "Stereo spread from focused thickening to wide left/right shimmer";
-      } else if (mt == dsp::ModuleType::kFlanger) {
-        if (lbl == "Rate") out_desc = (sl && sl->toggles[0]) ? "Flanger sweep division locked to host tempo" : "Flanger sweep speed in Hz";
-        else if (lbl == "Depth") out_desc = "How far the flanger sweeps across the spectrum";
-        else if (lbl == "Feedback") out_desc = "Cranks the sweep from subtle shimmer to jet-plane whoosh";
-        else if (lbl == "Manual") out_desc = "Shifts the flange pitch from metallic ring to deep sweep";
-        else out_desc = "Dry/wet blend with the flanger sweep";
-      } else if (mt == dsp::ModuleType::kTremolo) {
-        if (lbl == "Rate") out_desc = (sl && sl->toggles[0]) ? "Tremolo pulse locked to host tempo" : "Tremolo pulse speed in Hz";
-        else if (lbl == "Depth") out_desc = "How deeply the volume dips on each pulse";
-        else if (lbl == "Duty") out_desc = "Gate length in Chopper mode (lower values give tighter staccato stutter)";
-        else if (lbl == "Shape") out_desc = "Stepped waveform shape: Sine (smooth), Triangle (even), or Square (choppy)";
-        else out_desc = "Makeup output level to balance loudness on deep tremolo";
-      } else if (mt == dsp::ModuleType::kRotary) {
-        if (lbl == "Speed") out_desc = (sl && sl->toggles[0]) ? "Fast horn rotation speed in Hz (drum tracks slightly slower)" : "Base Fast speed in Hz (Slow/Chorale runs at 15% of this speed)";
-        else if (lbl == "Drive") out_desc = "Warm Leslie 122 tube preamp saturation before the crossover";
-        else if (lbl == "Horn") out_desc = "Balance between the spinning low drum and the upper rotary horn";
-        else out_desc = "Wet/dry blend of the rotary speaker cabinet";
-      } else if (mt == dsp::ModuleType::kOctaver) {
-        if (lbl == "Dry") out_desc = "Clean guitar blend";
-        else if (lbl == "Sub -1") out_desc = "Blend one octave down";
-        else if (lbl == "Oct +1") out_desc = "Blend one octave up";
-        else if (lbl == "Cents") out_desc = "Detune amount in cents (8 to 15 ct thickens without sounding out of tune)";
-        else if (lbl == "Spread") out_desc = "Stereo width separating the detuned voices left and right";
-        else if (lbl == "Mix") out_desc = "Blend of detuned voices with your dry guitar";
-        else out_desc = "Roll off top-end brightness on the pitched voices";
-      } else if (mt == dsp::ModuleType::kAutoWah) {
-        if (lbl == "Sens") out_desc = (sl && sl->mode == 3) ? "LFO auto-sweep speed" : "How strongly your pick attack sweeps the filter";
-        else if (lbl == "Freq") out_desc = "Base filter frequency (sets the parked tone in Cocked Wah)";
-        else if (lbl == "Peak (Q)") out_desc = "Filter resonance from smooth vocal sweep to sharp funky quack";
-        else out_desc = "Wet/dry filter blend";
-      } else if (mt == dsp::ModuleType::kSwell) {
-        if (lbl == "Attack") out_desc = "How slowly each note blooms in after you pick";
-        else if (lbl == "Sens") out_desc = "Trigger sensitivity (lower if soft notes aren't re-triggering the swell)";
-        else if (lbl == "Release") out_desc = "How smoothly the swell fades out when you stop playing";
-        else out_desc = "Output level after the swell";
-      } else if (mt == dsp::ModuleType::kUtility) {
-        if (lbl == "Gain") out_desc = "Clean boost or trim anywhere in your signal chain";
-        else if (lbl == "Width") out_desc = "Stereo image width from mono (0%) to extra-wide (200%)";
-        else if (lbl == "Low Cut") out_desc = "High-pass filter to clear sub rumble";
-        else out_desc = "Low-pass filter to smooth harsh top end";
-      } else if (mt == dsp::ModuleType::kWidener) {
-        if (lbl == "Width") out_desc = "Spread your guitar wider in stereo without losing punch in mono";
-        else out_desc = "Shape the stereo sides from warm and smooth to bright and airy";
-      } else if (mt == dsp::ModuleType::kTape) {
-        if (lbl == "Drive") out_desc = "Push into warm tape saturation and natural soft compression";
-        else if (lbl == "Warble") out_desc = "Organic wow, flutter, and random tape pitch drift";
-        else if (lbl == "Tone") out_desc = "Open up or roll off the tape bandwidth to fit the mix";
-        else if (lbl == "Wear") out_desc = "Add tape age: hiss in Cassette, dropouts in VHS, or AM static and speaker breakup in Radio";
-        else out_desc = "Blend dry guitar with the tape machine (50% gives a lush tape chorus feel)";
-      } else if (mt == dsp::ModuleType::kSynth) {
-        if (lbl == "Cutoff") out_desc = "Set how bright or dark the 24 dB analog ladder filter opens";
-        else if (lbl == "Reso") out_desc = "Add filter bite and classic vocal squelch right around the cutoff";
-        else if (lbl == "Env") out_desc = "Let your pick attack sweep the filter open dynamically";
-        else if (lbl == "Glide") out_desc = "Smooth portamento slide between single notes";
-        else if (lbl == "Sub") out_desc = "Mix in a deep square sub oscillator one octave below your guitar";
-        else out_desc = "Blend your dry guitar with the analog monosynth";
-      } else if (mt == dsp::ModuleType::kBassDriver) {
-        if (lbl == "Drive") out_desc = "Push the SansAmp-style tube preamp saturation and harmonic grit";
-        else if (lbl == "Bass") out_desc = "Cut or boost deep 80 Hz low-end weight (50% is flat)";
-        else if (lbl == "Treble") out_desc = "Cut or boost 3.2 kHz clank and pick definition (50% is flat)";
-        else if (lbl == "Presence") out_desc = "Add upper-harmonic attack and string snap";
-        else if (lbl == "Blend") out_desc = "Mix the dry DI bass signal with the driven tube circuit";
-        else out_desc = "Set the overall Bass Driver DI output level";
-      } else if (mt == dsp::ModuleType::kMultibandDrive) {
-        if (lbl == "Drive") out_desc = "Saturate the selected frequency band with its chosen waveshaper";
-        else if (lbl == "Out") out_desc = "Trim or boost the selected band's output level";
-        else if (lbl == "Mix") out_desc = "Blend dry and driven signal for the selected band";
-        else if (lbl == "M.Out") out_desc = "Master output trim for the Multiband Drive pedal";
-        else out_desc = "Master wet/dry mix across all bands";
-      } else {
-        out_desc = "Drag up/down or scroll to adjust; double-click resets";
-      }
-    }
+    describe_knob(kh);
     return;
   }
 
@@ -16974,7 +17015,8 @@ void UiRenderer::compute_hover_tooltip(std::string& out_title, std::string& out_
       else out_desc = "Duck repeats under your playing so notes stay clear";
     } else if (sl->type == dsp::ModuleType::kReverb) {
       if (tg.toggle_idx == 0u) out_desc = "Hold the current reverb tail like an infinite pad";
-      else out_desc = "Run Reverb alongside Delay so your echoes stay clean and dry";
+      else if (tg.toggle_idx == 1u) out_desc = "Run Reverb alongside Delay so your echoes stay clean and dry";
+      else out_desc = "Valhalla-style Dark color mode: warm vintage shimmer highs (OFF = Bright glass)";
     } else if (sl->type == dsp::ModuleType::kCab) {
       if (tg.toggle_idx == 0u) out_desc = "Time-align Cab A and Cab B so they sum in phase";
       else if (tg.toggle_idx == 1u) out_desc = "Flip Cab B polarity to check phase";

@@ -43,20 +43,29 @@ class StereoDelay {
     duck_atk_c_ = 1.0 - std::exp(-1.0 / std::max(1.0, 0.005 * sample_rate_));
     duck_rel_c_ = 1.0 - std::exp(-1.0 / std::max(1.0, 0.160 * sample_rate_));
 
-    // Crystal +1 octave 4-grain reverse-window Hann pitch shifter buffer (~300 ms at 48 kHz)
+    // Crystal: warm diffused forward-grain +1 octave chime shifter (Strymon Ice / Valhalla style)
     size_t cry_cap = 4096u;
-    const size_t cry_min = static_cast<size_t>(std::ceil(0.32 * sample_rate_)) + 128u;
+    const size_t cry_min = static_cast<size_t>(std::ceil(0.18 * sample_rate_)) + 128u;
     while (cry_cap < cry_min) {
       cry_cap <<= 1u;
     }
     cry_buf_l_.assign(cry_cap, 0.0);
     cry_buf_r_.assign(cry_cap, 0.0);
     cry_mask_ = cry_cap - 1u;
-    cry_grain_len_l_ = std::clamp(0.082 * sample_rate_, 512.0, static_cast<double>(cry_cap / 3u - 32u));
-    cry_grain_len_r_ = std::clamp(0.093 * sample_rate_, 512.0, static_cast<double>(cry_cap / 3u - 32u));
-    cry_hp_l_.set_cutoff(sample_rate_, 210.0);
-    cry_hp_r_.set_cutoff(sample_rate_, 210.0);
-    cry_lp_c_ = 1.0 - std::exp(-kTwoPi * std::min(11500.0, sample_rate_ * 0.42) / sample_rate_);
+    cry_grain_len_l_ = std::clamp(0.068 * sample_rate_, 512.0, static_cast<double>(cry_cap - 64u));
+    cry_grain_len_r_ = std::clamp(0.077 * sample_rate_, 512.0, static_cast<double>(cry_cap - 64u));
+    cry_hp_l_.set_cutoff(sample_rate_, 280.0);
+    cry_hp_r_.set_cutoff(sample_rate_, 280.0);
+    cry_lp2_c_ = BiquadCoeffs::make_lp2(sample_rate_, 4400.0, 0.68);
+    const double sr_s = sample_rate_ / 48000.0;
+    cry_ap_d_[0][0] = std::clamp<size_t>(static_cast<size_t>(std::llround(397.0 * sr_s)), 17u, kCryApBuf - 8u);
+    cry_ap_d_[0][1] = std::clamp<size_t>(static_cast<size_t>(std::llround(709.0 * sr_s)), 17u, kCryApBuf - 8u);
+    cry_ap_d_[0][2] = std::clamp<size_t>(static_cast<size_t>(std::llround(541.0 * sr_s)), 17u, kCryApBuf - 8u);
+    cry_ap_d_[0][3] = std::clamp<size_t>(static_cast<size_t>(std::llround(947.0 * sr_s)), 17u, kCryApBuf - 8u);
+    cry_ap_d_[1][0] = std::clamp<size_t>(static_cast<size_t>(std::llround(433.0 * sr_s)), 17u, kCryApBuf - 8u);
+    cry_ap_d_[1][1] = std::clamp<size_t>(static_cast<size_t>(std::llround(773.0 * sr_s)), 17u, kCryApBuf - 8u);
+    cry_ap_d_[1][2] = std::clamp<size_t>(static_cast<size_t>(std::llround(587.0 * sr_s)), 17u, kCryApBuf - 8u);
+    cry_ap_d_[1][3] = std::clamp<size_t>(static_cast<size_t>(std::llround(1013.0 * sr_s)), 17u, kCryApBuf - 8u);
 
     update_mode_filters();
     sleep_hold_ = static_cast<uint32_t>(std::max(64.0, std::floor(3.0 * sample_rate_)));
@@ -327,59 +336,72 @@ class StereoDelay {
         voiced_l = filt_l * 1.08;
         voiced_r = filt_r * 1.08;
       } else if (mode_ == 5) {
-        // Crystal: 4-grain reverse-window +1 octave shifter (Eventide Crystals style) fed pre-LPF
-        // so default 4.2 kHz Delay Hi Cut never starves the upper octave harmonics.
+        // Crystal: velvety diffused forward-grain +1 octave chime delay (zero harshness / zero horror splices).
+        // Pre-diffusion softens pick transients -> forward 2-grain +1 oct shifter -> post-diffusion -> warm 4.4 kHz 2-pole LPF.
         lp_l_ += cur_lp_c * (vh_l - lp_l_);
         lp_r_ += cur_lp_c * (vh_r - lp_r_);
 
-        cry_buf_l_[cry_w_pos_] = vh_l + kAntiDenorm;
-        cry_buf_r_[cry_w_pos_] = vh_r + kAntiDenorm;
-
-        // Stereo micro-detune + staggered window lengths for wide glassy stereo halo
-        static constexpr double kCryRatioL = 2.0030;
-        static constexpr double kCryRatioR = 1.9970;
-        cry_ph_l_ += 1.0 / cry_grain_len_l_;
-        if (cry_ph_l_ >= 1.0) cry_ph_l_ -= 1.0;
-        cry_ph_r_ += 1.0 / cry_grain_len_r_;
-        if (cry_ph_r_ >= 1.0) cry_ph_r_ -= 1.0;
-
-        auto read_rev_grains = [&](const std::vector<double>& cb, double ph, double glen,
-                                   double ratio, double base_off) noexcept -> double {
-          double sum = 0.0;
-          for (int k = 0; k < 4; ++k) {
-            double pk = ph + 0.25 * static_cast<double>(k);
-            if (pk >= 1.0) pk -= 1.0;
-            const double w = 0.5 - 0.5 * std::cos(kTwoPi * pk);
-            const double d = base_off + (1.0 + ratio) * pk * glen;
-            sum += w * read_cry_frac(cb, d);
-          }
-          // 1 / sqrt(1.5): exact constant-RMS unity for 4 Hann windows
-          return sum * 0.81649658;
+        auto run_cry_ap = [&](size_t ch_i, size_t st_i, double g, double x) noexcept -> double {
+          auto& buf = cry_ap_buf_[ch_i][st_i];
+          const double d = buf[(cry_ap_w_ - cry_ap_d_[ch_i][st_i]) & kCryApMask];
+          const double y = -g * x + d;
+          buf[cry_ap_w_] = x + g * y + kAntiDenorm;
+          return y;
         };
 
-        const double oct_raw_l = read_rev_grains(cry_buf_l_, cry_ph_l_, cry_grain_len_l_, kCryRatioL, 12.0);
-        const double oct_raw_r = read_rev_grains(cry_buf_r_, cry_ph_r_, cry_grain_len_r_, kCryRatioR, 23.0);
+        // Pre-shifter diffusion turns sharp guitar pick attacks into silky bell sustain
+        double pre_l = run_cry_ap(0, 0, 0.56, vh_l);
+        pre_l = run_cry_ap(0, 1, 0.54, pre_l);
+        double pre_r = run_cry_ap(1, 0, 0.56, vh_r);
+        pre_r = run_cry_ap(1, 1, 0.54, pre_r);
+
+        cry_buf_l_[cry_w_pos_] = pre_l + kAntiDenorm;
+        cry_buf_r_[cry_w_pos_] = pre_r + kAntiDenorm;
+
+        // Smooth forward 2-grain Hann shifter (+1 oct with subtle stereo micro-detune)
+        cry_ph_l_ += (2.0025 - 1.0) / cry_grain_len_l_;
+        if (cry_ph_l_ >= 1.0) cry_ph_l_ -= 1.0;
+        cry_ph_r_ += (1.9975 - 1.0) / cry_grain_len_r_;
+        if (cry_ph_r_ >= 1.0) cry_ph_r_ -= 1.0;
+
+        auto read_fwd_grain = [&](const std::vector<double>& cb, double ph, double glen) noexcept -> double {
+          double p1 = ph + 0.5;
+          if (p1 >= 1.0) p1 -= 1.0;
+          const double w0 = 0.5 - 0.5 * std::cos(kTwoPi * ph);
+          const double w1 = 0.5 - 0.5 * std::cos(kTwoPi * p1);
+          const double d0 = 10.0 + (1.0 - ph) * glen;
+          const double d1 = 10.0 + (1.0 - p1) * glen;
+          // 1.1547x (2/sqrt(3)) restores exact constant-RMS unity for 2 overlapping Hann windows
+          return 1.15470054 * (w0 * read_cry_frac(cb, d0) + w1 * read_cry_frac(cb, d1));
+        };
+
+        double oct_l = read_fwd_grain(cry_buf_l_, cry_ph_l_, cry_grain_len_l_);
+        double oct_r = read_fwd_grain(cry_buf_r_, cry_ph_r_, cry_grain_len_r_);
         cry_w_pos_ = (cry_w_pos_ + 1u) & cry_mask_;
 
-        // Clean HPF ~210 Hz + airy LPF ~11.5 kHz so octave repeats stay sparkling and non-harsh
-        const double oct_hp_l = cry_hp_l_.process(oct_raw_l);
-        const double oct_hp_r = cry_hp_r_.process(oct_raw_r);
-        cry_lp_l_ += cry_lp_c_ * (oct_hp_l - cry_lp_l_);
-        cry_lp_r_ += cry_lp_c_ * (oct_hp_r - cry_lp_r_);
+        // Post-shifter diffusion + silky 280 Hz..4.4 kHz celesta voice shaping (kills icepick harmonics!)
+        oct_l = run_cry_ap(0, 2, 0.55, oct_l);
+        oct_l = run_cry_ap(0, 3, 0.52, oct_l);
+        oct_r = run_cry_ap(1, 2, 0.55, oct_r);
+        oct_r = run_cry_ap(1, 3, 0.52, oct_r);
+        cry_ap_w_ = (cry_ap_w_ + 1u) & kCryApMask;
 
-        // Musical concave taper so Crystal is unmistakable even at default Mod=18% (~0.46),
-        // rich at 55% (~0.76), full at 100% (1.0), and cleanly 0 at 0%.
+        const double silky_l = cry_lp2_l_.process(cry_hp_l_.process(oct_l), cry_lp2_c_);
+        const double silky_r = cry_lp2_r_.process(cry_hp_r_.process(oct_r), cry_lp2_c_);
+
         const double cry_raw = std::clamp(mod_pct_ * 0.01, 0.0, 1.0);
-        const double cry_amt = (cry_raw > 0.0) ? std::pow(cry_raw, 0.45) : 0.0;
+        const double cry_amt = (cry_raw > 0.0) ? std::pow(cry_raw, 0.65) : 0.0;
+        // Blend warm rhythmic delay repeat with silky diffused +1 octave halo
         const double blend_l =
-            (lp_l_ * (1.0 - 0.58 * cry_amt) + cry_lp_l_ * (1.22 * cry_amt)) * 1.14;
+            (lp_l_ * (1.0 - 0.55 * cry_amt) + silky_l * (1.12 * cry_amt)) * 1.10;
         const double blend_r =
-            (lp_r_ * (1.0 - 0.58 * cry_amt) + cry_lp_r_ * (1.22 * cry_amt)) * 1.14;
+            (lp_r_ * (1.0 - 0.55 * cry_amt) + silky_r * (1.12 * cry_amt)) * 1.10;
         voiced_l = soft_limit(blend_l);
         voiced_r = soft_limit(blend_r);
-        // Feedback loop stays unity-safe (<= 1.0) so high Feedback cascades upward without runaway
-        filt_l = soft_limit(lp_l_ * (1.0 - 0.48 * cry_amt) + cry_lp_l_ * (0.62 * cry_amt));
-        filt_r = soft_limit(lp_r_ * (1.0 - 0.48 * cry_amt) + cry_lp_r_ * (0.62 * cry_amt));
+        // Keep feedback predominantly on the warm delay body + gentle 26% octave cascade so
+        // repeats never spiral into piercing +2/+3 octave whistles.
+        filt_l = soft_limit(lp_l_ * (1.0 - 0.24 * cry_amt) + silky_l * (0.28 * cry_amt));
+        filt_r = soft_limit(lp_r_ * (1.0 - 0.24 * cry_amt) + silky_r * (0.28 * cry_amt));
       } else {
         // Digital / Dual Tap / Reverse: transparent 1-pole Hi Cut
         lp_l_ += cur_lp_c * (vh_l - lp_l_);
@@ -498,8 +520,12 @@ class StereoDelay {
     dc_out_r_.reset();
     cry_hp_l_.reset();
     cry_hp_r_.reset();
-    cry_lp_l_ = 0.0;
-    cry_lp_r_ = 0.0;
+    cry_lp2_l_.reset();
+    cry_lp2_r_.reset();
+    for (auto& ch_ap : cry_ap_buf_) {
+      for (auto& st : ch_ap) st.fill(0.0);
+    }
+    cry_ap_w_ = 0;
     cry_ph_l_ = 0.0;
     cry_ph_r_ = 0.37;
     duck_env_ = 0.0;
@@ -704,19 +730,24 @@ class StereoDelay {
   double duck_env_ = 0.0;
   double rev_ph_ = 0.0;
 
+  static constexpr size_t kCryApBuf = 2048;
+  static constexpr size_t kCryApMask = kCryApBuf - 1u;
   std::vector<double> cry_buf_l_;
   std::vector<double> cry_buf_r_;
   size_t cry_mask_ = 0;
   size_t cry_w_pos_ = 0;
-  double cry_grain_len_l_ = 3936.0;
-  double cry_grain_len_r_ = 4464.0;
+  double cry_grain_len_l_ = 3264.0;
+  double cry_grain_len_r_ = 3696.0;
   double cry_ph_l_ = 0.0;
   double cry_ph_r_ = 0.37;
   TptHpf1 cry_hp_l_{};
   TptHpf1 cry_hp_r_{};
-  double cry_lp_c_ = 0.5;
-  double cry_lp_l_ = 0.0;
-  double cry_lp_r_ = 0.0;
+  BiquadCoeffs cry_lp2_c_{};
+  BiquadState cry_lp2_l_{};
+  BiquadState cry_lp2_r_{};
+  std::array<std::array<std::array<double, kCryApBuf>, 4>, 2> cry_ap_buf_{};
+  std::array<std::array<size_t, 4>, 2> cry_ap_d_{{{397, 709, 541, 947}, {433, 773, 587, 1013}}};
+  size_t cry_ap_w_ = 0;
 
   double lfo_ph_ = 0.0;
   double flt_ph_ = 0.0;
