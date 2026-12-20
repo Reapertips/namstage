@@ -2670,6 +2670,161 @@ int main(int argc, char** argv) {
   if (argc >= 3 && std::string_view(argv[1]) == "--export-website-pedals") {
     return export_website_pedals(fs::path(argv[2])) ? 0 : 1;
   }
+  if (argc >= 3 && std::string_view(argv[1]) == "--export-reverb-overhaul") {
+    std::error_code ec;
+    const fs::path out_dir(argv[2]);
+    fs::create_directories(out_dir, ec);
+    const fs::path temp_presets = fs::temp_directory_path() / "rt_amp_reverb_snap_presets";
+    fs::remove_all(temp_presets, ec);
+    MockUiBridge bridge(temp_presets);
+    rt_amp::ui::UiRenderer ui(&bridge);
+    bridge.load_master(0);
+    int32_t rev_uid = 0;
+    for (uint8_t i = 0; i < bridge.snap_.chain.count; ++i) {
+      if (bridge.snap_.chain.slots[i].type == rt_amp::dsp::ModuleType::kReverb) {
+        rev_uid = bridge.snap_.chain.slots[i].uid;
+        break;
+      }
+    }
+    if (rev_uid == 0) {
+      rev_uid = bridge.add_chain_module(rt_amp::dsp::ModuleType::kReverb, -1);
+    }
+    bridge.set_slot_enabled(rev_uid, true);
+    bridge.set_slot_seg(rev_uid, 0);
+    bridge.set_slot_mode(rev_uid, 4);  // Shimmer
+    bridge.set_slot_param(rev_uid, rt_amp::dsp::slot_param::kReverbCharacter, 68.0);
+    bridge.set_slot_param(rev_uid, rt_amp::dsp::slot_param::kReverbHiCutHz, 9500.0);
+    ui.sync_from_bridge();
+    ui.select_slot_uid(rev_uid);
+    ui.set_active_zone(rt_amp::ui::StageZone::kPostFx);
+    ui.set_sidebar_open_for_test(false);
+    ui.compute_layout_only();
+    bool ok = render_png(ui, out_dir / "reverb_dsp_shimmer_2x.png");
+
+    // Spring (Drip knob)
+    bridge.set_slot_mode(rev_uid, 3);
+    bridge.set_slot_param(rev_uid, rt_amp::dsp::slot_param::kReverbCharacter, 75.0);
+    ui.sync_from_bridge();
+    ui.compute_layout_only();
+    ok = ok && render_png(ui, out_dir / "reverb_dsp_spring_2x.png");
+
+    // IR mode (4 knobs, IR pill, Freeze hidden)
+    bridge.set_slot_seg(rev_uid, 1);
+    bridge.snap_.custom_reverb_ir_name = "Large_Hall_Stereo.wav";
+    ui.sync_from_bridge();
+    ui.compute_layout_only();
+    ok = ok && render_png(ui, out_dir / "reverb_ir_mode_2x.png");
+
+    fs::remove_all(temp_presets, ec);
+    return ok ? 0 : 1;
+  }
+  if (argc >= 3 && std::string_view(argv[1]) == "--export-delay-overhaul") {
+    std::error_code ec;
+    const fs::path out_dir(argv[2]);
+    fs::create_directories(out_dir, ec);
+    const fs::path temp_presets = fs::temp_directory_path() / "rt_amp_delay_snap_presets";
+    fs::remove_all(temp_presets, ec);
+    MockUiBridge bridge(temp_presets);
+    rt_amp::ui::UiRenderer ui(&bridge);
+    bridge.load_master(0);
+    int32_t dly_uid = 0;
+    int32_t rev_uid = 0;
+    for (uint8_t i = 0; i < bridge.snap_.chain.count; ++i) {
+      if (bridge.snap_.chain.slots[i].type == rt_amp::dsp::ModuleType::kDelay) {
+        dly_uid = bridge.snap_.chain.slots[i].uid;
+      } else if (bridge.snap_.chain.slots[i].type == rt_amp::dsp::ModuleType::kReverb) {
+        rev_uid = bridge.snap_.chain.slots[i].uid;
+      }
+    }
+    if (dly_uid == 0) dly_uid = bridge.add_chain_module(rt_amp::dsp::ModuleType::kDelay, -1);
+    if (rev_uid == 0) rev_uid = bridge.add_chain_module(rt_amp::dsp::ModuleType::kReverb, -1);
+    bridge.set_slot_enabled(dly_uid, true);
+    bridge.set_slot_mode(dly_uid, 1);  // Tape (Wow knob)
+    bridge.set_slot_param(dly_uid, rt_amp::dsp::slot_param::kDelayMod, 42.0);
+    bridge.set_slot_toggle(dly_uid, 0, true);   // Sync
+    bridge.set_slot_toggle(dly_uid, 1, true);   // Ping-Pong
+    bridge.set_slot_toggle(dly_uid, 2, false);  // Duck OFF
+    bridge.set_slot_enabled(rev_uid, true);
+    ui.sync_from_bridge();
+    ui.select_slot_uid(dly_uid);
+    ui.set_active_zone(rt_amp::ui::StageZone::kPostFx);
+    ui.set_sidebar_open_for_test(false);
+    ui.compute_layout_only();
+    bool ok = render_png(ui, out_dir / "delay_tape_2x.png");
+
+    // Crystal mode (Crystal knob) + Duck toggle ON + Reverb IR card next to it
+    bridge.set_slot_mode(dly_uid, 5);  // Crystal
+    bridge.set_slot_param(dly_uid, rt_amp::dsp::slot_param::kDelayMod, 75.0);
+    bridge.set_slot_toggle(dly_uid, 2, true);  // Duck ON
+    bridge.set_slot_seg(rev_uid, 1);           // Reverb IR mode
+    bridge.snap_.custom_reverb_ir_name = "Large_Hall_Stereo.wav";
+    ui.sync_from_bridge();
+    ui.compute_layout_only();
+    ok = ok && render_png(ui, out_dir / "delay_crystal_duck_2x.png");
+
+    fs::remove_all(temp_presets, ec);
+    return ok ? 0 : 1;
+  }
+  if (argc >= 3 && std::string_view(argv[1]) == "--export-rotary-overhaul") {
+    std::error_code ec;
+    const fs::path out_dir(argv[2]);
+    fs::create_directories(out_dir, ec);
+    const fs::path temp_presets = fs::temp_directory_path() / "rt_amp_rotary_snap_presets";
+    fs::remove_all(temp_presets, ec);
+    MockUiBridge bridge(temp_presets);
+    rt_amp::ui::UiRenderer ui(&bridge);
+    bridge.load_master(0);
+
+    // Build a clean Post-FX chain showcasing Rotary + Delay (Dual Tap) + Reverb (Cloud).
+    int32_t rot_uid = bridge.add_chain_module(rt_amp::dsp::ModuleType::kRotary, -1);
+    int32_t dly_uid = 0;
+    int32_t rev_uid = 0;
+    for (uint8_t i = 0; i < bridge.snap_.chain.count; ++i) {
+      if (bridge.snap_.chain.slots[i].type == rt_amp::dsp::ModuleType::kDelay) {
+        dly_uid = bridge.snap_.chain.slots[i].uid;
+      } else if (bridge.snap_.chain.slots[i].type == rt_amp::dsp::ModuleType::kReverb) {
+        rev_uid = bridge.snap_.chain.slots[i].uid;
+      }
+    }
+    if (dly_uid == 0) dly_uid = bridge.add_chain_module(rt_amp::dsp::ModuleType::kDelay, -1);
+    if (rev_uid == 0) rev_uid = bridge.add_chain_module(rt_amp::dsp::ModuleType::kReverb, -1);
+
+    bridge.set_slot_enabled(rot_uid, true);
+    bridge.set_slot_mode(rot_uid, 2);  // Stereo Wide
+    bridge.set_slot_param(rot_uid, rt_amp::dsp::slot_param::kRotarySpeedHz, 6.0);
+    bridge.set_slot_param(rot_uid, rt_amp::dsp::slot_param::kRotaryDrive, 24.0);
+    bridge.set_slot_param(rot_uid, rt_amp::dsp::slot_param::kRotaryHorn, 58.0);
+    bridge.set_slot_param(rot_uid, rt_amp::dsp::slot_param::kRotaryMix, 88.0);
+    bridge.set_slot_toggle(rot_uid, 0, true);   // Fast ON for dramatic active look
+    bridge.set_slot_toggle(rot_uid, 1, false);  // Brake OFF
+
+    bridge.set_slot_enabled(dly_uid, true);
+    bridge.set_slot_mode(dly_uid, 3);  // Dual Tap
+    bridge.set_slot_param(dly_uid, rt_amp::dsp::slot_param::kDelayMix, 32.0);
+
+    bridge.set_slot_enabled(rev_uid, true);
+    bridge.set_slot_seg(rev_uid, 0);
+    bridge.set_slot_mode(rev_uid, 2);  // Cloud
+    bridge.set_slot_param(rev_uid, rt_amp::dsp::slot_param::kReverbMix, 42.0);
+    bridge.set_slot_param(rev_uid, rt_amp::dsp::slot_param::kReverbCharacter, 68.0);
+
+    ui.sync_from_bridge();
+    ui.select_slot_uid(rot_uid);
+    ui.set_active_zone(rt_amp::ui::StageZone::kPostFx);
+    ui.set_sidebar_open_for_test(false);
+    ui.compute_layout_only();
+    bool ok = render_png(ui, out_dir / "rotary_stage_2x.png");
+
+    // Sidebar open on Modules tab showing Rotary under Modulation.
+    ui.set_sidebar_open_for_test(true);
+    ui.set_sidebar_tab(rt_amp::ui::SidebarTab::kModules);
+    ui.sync_from_bridge();
+    ui.compute_layout_only();
+    ok = ok && render_png(ui, out_dir / "rotary_modules_sidebar_2x.png");
+
+    fs::remove_all(temp_presets, ec);
+    return ok ? 0 : 1;
+  }
   if (argc >= 3 && std::string_view(argv[1]) == "--export-bass-pedals") {
     std::error_code ec;
     const fs::path out_png(argv[2]);

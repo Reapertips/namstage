@@ -9,9 +9,9 @@
 
 namespace rt_amp::dsp {
 
-// Zero-allocation stereo / ping-pong delay with 12 host BPM tempo sync divisions
-// (Free, 1/16T, 1/16, 1/8T, 1/16D, 1/8, 1/4T, 1/8D, 1/4, 1/2T, 1/4D, 1/2, 1/2D) and voiced
-// character modes (Digital, Tape with wow+flutter+head bump+saturation, Analog BBD, Stereo Lead, Reverse, Ducking).
+// Zero-allocation stereo / ping-pong delay with 14 host BPM tempo sync divisions
+// and 6 distinct physical delay modes: Digital, Tape (wow+flutter+head bump+saturation),
+// Analog BBD, Dual Tap (1.0x L / 0.75x R), Reverse (-1.0x), and Crystal (+1 oct feedback shifter).
 class StereoDelay {
  public:
   void prepare(double sample_rate) {
@@ -40,10 +40,22 @@ class StereoDelay {
     fb_hp_1mc_ = 1.0 - fb_hp_c_;
     dc_out_l_.set_cutoff(sample_rate_, 15.0);
     dc_out_r_.set_cutoff(sample_rate_, 15.0);
-    duck_atk_c_ = 1.0 - std::exp(-1.0 / std::max(1.0, 0.008 * sample_rate_));
-    duck_rel_c_ = 1.0 - std::exp(-1.0 / std::max(1.0, 0.110 * sample_rate_));
-    duck_atk5_c_ = 1.0 - std::exp(-1.0 / std::max(1.0, 0.005 * sample_rate_));
-    duck_rel5_c_ = 1.0 - std::exp(-1.0 / std::max(1.0, 0.160 * sample_rate_));
+    duck_atk_c_ = 1.0 - std::exp(-1.0 / std::max(1.0, 0.005 * sample_rate_));
+    duck_rel_c_ = 1.0 - std::exp(-1.0 / std::max(1.0, 0.160 * sample_rate_));
+
+    // Crystal +1 octave 2-grain Hann pitch shifter buffer (~170 ms at 48 kHz)
+    size_t cry_cap = 2048u;
+    const size_t cry_min = static_cast<size_t>(std::ceil(0.16 * sample_rate_)) + 64u;
+    while (cry_cap < cry_min) {
+      cry_cap <<= 1u;
+    }
+    cry_buf_l_.assign(cry_cap, 0.0);
+    cry_buf_r_.assign(cry_cap, 0.0);
+    cry_mask_ = cry_cap - 1u;
+    cry_grain_len_ = std::clamp(0.080 * sample_rate_, 256.0, static_cast<double>(cry_cap - 64u));
+    cry_hp_l_.set_cutoff(sample_rate_, 240.0);
+    cry_hp_r_.set_cutoff(sample_rate_, 240.0);
+    cry_lp_c_ = 1.0 - std::exp(-kTwoPi * std::min(7500.0, sample_rate_ * 0.42) / sample_rate_);
 
     update_mode_filters();
     sleep_hold_ = static_cast<uint32_t>(std::max(64.0, std::floor(3.0 * sample_rate_)));
@@ -59,6 +71,7 @@ class StereoDelay {
   void set_feedback_pct(double pct) noexcept { feedback_pct_ = std::clamp(pct, 0.0, 95.0); }
   void set_sync(int sync_mode) noexcept { sync_mode_ = std::clamp(sync_mode, 0, 14); }
   void set_ping_pong(bool pp) noexcept { ping_pong_ = pp; }
+  void set_duck(bool duck) noexcept { duck_ = duck; }
   void set_mod_pct(double pct) noexcept {
     const double c = std::clamp(pct, 0.0, 100.0);
     if (c != mod_pct_) {
@@ -230,8 +243,8 @@ class StereoDelay {
       const double d_l = std::clamp(d_smp + m_sin_, 8.0, max_delay_samples_);
       double r_base = d_smp;
       if (mode_ == 3) {
-        // Stereo Lead preserves wide L/R offset both in stereo and Ping-Pong
-        r_base = (pp < 0.5) ? (d_smp * 1.038) : (d_smp * 0.968);
+        // Dual Tap: L at 1.0x quarter, R at 0.75x dotted-eighth (works with Ping-Pong OFF and ON)
+        r_base = d_smp * 0.75;
       } else if ((mode_ == 1 || mode_ == 2) && pp < 0.5) {
         // Subtle stereo micro-spread on Tape/Analog when Ping-Pong is off so echoes open around a mono guitar
         r_base = d_smp + std::min(0.012 * sample_rate_, d_smp * 0.018);
@@ -306,8 +319,50 @@ class StereoDelay {
         filt_r = bbd_de_r_.process(shape_bbd(bbd_r), bbd_de_c_);
         voiced_l = filt_l;
         voiced_r = filt_r;
+      } else if (mode_ == 5) {
+        // Crystal: +1 octave 2-grain Hann pitch shifter inside feedback loop with stereo micro-detune
+        lp_l_ += cur_lp_c * (vh_l - lp_l_);
+        lp_r_ += cur_lp_c * (vh_r - lp_r_);
+
+        cry_buf_l_[cry_w_pos_] = lp_l_ + kAntiDenorm;
+        cry_buf_r_[cry_w_pos_] = lp_r_ + kAntiDenorm;
+
+        // Stereo micro-detune: L = +1 oct +4.3 cents (2.0025x), R = +1 oct -4.3 cents (1.9975x)
+        const double inv_g = 1.0 / cry_grain_len_;
+        cry_ph_l_ += (2.0025 - 1.0) * inv_g;
+        if (cry_ph_l_ >= 1.0) cry_ph_l_ -= 1.0;
+        cry_ph_r_ += (1.9975 - 1.0) * inv_g;
+        if (cry_ph_r_ >= 1.0) cry_ph_r_ -= 1.0;
+
+        auto read_grain = [&](const std::vector<double>& cb, double ph) noexcept -> double {
+          double p1 = ph + 0.5;
+          if (p1 >= 1.0) p1 -= 1.0;
+          const double w0 = 0.5 - 0.5 * std::cos(kTwoPi * ph);
+          const double w1 = 0.5 - 0.5 * std::cos(kTwoPi * p1);
+          const double d0 = 8.0 + (1.0 - ph) * cry_grain_len_;
+          const double d1 = 8.0 + (1.0 - p1) * cry_grain_len_;
+          return w0 * read_cry_frac(cb, d0) + w1 * read_cry_frac(cb, d1);
+        };
+
+        const double oct_raw_l = read_grain(cry_buf_l_, cry_ph_l_);
+        const double oct_raw_r = read_grain(cry_buf_r_, cry_ph_r_);
+        cry_w_pos_ = (cry_w_pos_ + 1u) & cry_mask_;
+
+        // Gentle HPF ~240 Hz and soft LPF ~7.5 kHz to keep repeats angelic and non-metallic
+        const double oct_hp_l = cry_hp_l_.process(oct_raw_l);
+        const double oct_hp_r = cry_hp_r_.process(oct_raw_r);
+        cry_lp_l_ += cry_lp_c_ * (oct_hp_l - cry_lp_l_);
+        cry_lp_r_ += cry_lp_c_ * (oct_hp_r - cry_lp_r_);
+
+        const double cry_amt = std::clamp(mod_pct_ * 0.01, 0.0, 1.0);
+        const double blend_l = lp_l_ * (1.0 - 0.65 * cry_amt) + cry_lp_l_ * (0.85 * cry_amt);
+        const double blend_r = lp_r_ * (1.0 - 0.65 * cry_amt) + cry_lp_r_ * (0.85 * cry_amt);
+        voiced_l = soft_limit(blend_l);
+        voiced_r = soft_limit(blend_r);
+        filt_l = soft_limit(lp_l_ * (1.0 - 0.55 * cry_amt) + cry_lp_l_ * (0.68 * cry_amt));
+        filt_r = soft_limit(lp_r_ * (1.0 - 0.55 * cry_amt) + cry_lp_r_ * (0.68 * cry_amt));
       } else {
-        // Digital / Stereo Lead: transparent 1-pole Hi Cut
+        // Digital / Dual Tap / Reverse: transparent 1-pole Hi Cut
         lp_l_ += cur_lp_c * (vh_l - lp_l_);
         lp_r_ += cur_lp_c * (vh_r - lp_r_);
         voiced_l = lp_l_;
@@ -330,27 +385,14 @@ class StereoDelay {
       buf_r_[w_pos_] = in_feed_r + fb_to_r * pp_fb + kAntiDenorm;
       w_pos_ = (w_pos_ + 1u) & mask_;
 
-      // Dynamic ducking: subtle pick-attack clarity on Tape/Analog (parallel mix), medium on Stereo Lead, deep on Ducking
+      // Explicit global Duck toggle: soft-knee dB-domain sidechain ducking (threshold -36 dB, max -16 dB)
       double wet_duck = 1.0;
-      if (mode_ == 3) {
+      if (duck_) {
         const double dry_pk = std::max(std::abs(raw_l), std::abs(raw_r));
         const double dc = (dry_pk > duck_env_) ? duck_atk_c_ : duck_rel_c_;
-        duck_env_ += dc * (dry_pk - duck_env_);
-        const double excess = std::max(0.0, duck_env_ - 0.032);
-        wet_duck = 1.0 - 0.37 * std::min(1.0, excess / 0.22);
-      } else if ((mode_ == 1 || mode_ == 2) && mix < 0.95) {
-        const double dry_pk = std::max(std::abs(raw_l), std::abs(raw_r));
-        const double dc = (dry_pk > duck_env_) ? duck_atk_c_ : duck_rel_c_;
-        duck_env_ += dc * (dry_pk - duck_env_);
-        const double excess = std::max(0.0, duck_env_ - 0.040);
-        wet_duck = 1.0 - 0.24 * std::min(1.0, excess / 0.24);
-      } else if (mode_ == 5) {
-        // Soft-knee dB-domain sidechain ducking (threshold -38 dB, 10 dB knee, max -18 dB)
-        const double dry_pk = std::max(std::abs(raw_l), std::abs(raw_r));
-        const double dc = (dry_pk > duck_env_) ? duck_atk5_c_ : duck_rel5_c_;
         duck_env_ += dc * (dry_pk - duck_env_);
         const double env_db = 20.0 * std::log10(duck_env_ + 1.0e-7);
-        const double over_db = env_db - (-38.0);
+        const double over_db = env_db - (-36.0);
         constexpr double kHalfKnee = 5.0;
         double duck_db = 0.0;
         if (over_db > -kHalfKnee) {
@@ -361,7 +403,7 @@ class StereoDelay {
             duck_db = 0.72 * (u * u) / (4.0 * kHalfKnee);
           }
         }
-        wet_duck = db_to_linear(-std::min(18.0, duck_db));
+        wet_duck = db_to_linear(-std::min(16.0, duck_db));
       } else {
         duck_env_ = 0.0;
       }
@@ -378,7 +420,7 @@ class StereoDelay {
 
       double wet_out_l = voiced_l * wet_duck;
       double wet_out_r = voiced_r * wet_duck;
-      if (mix < 0.95 && (pp > 0.5 || mode_ == 1 || mode_ == 2 || mode_ == 3)) {
+      if (mix < 0.95 && (pp > 0.5 || mode_ == 1 || mode_ == 2 || mode_ == 3 || mode_ == 5)) {
         // Gentle Mid/Side center pocket so echoes frame the dry guitar instead of crowding the center
         const double w_mid = 0.5 * (wet_out_l + wet_out_r) * 0.90;
         const double w_side = 0.5 * (wet_out_l - wet_out_r) * 1.12;
@@ -428,6 +470,12 @@ class StereoDelay {
     tape_bump_r_.reset();
     dc_out_l_.reset();
     dc_out_r_.reset();
+    cry_hp_l_.reset();
+    cry_hp_r_.reset();
+    cry_lp_l_ = 0.0;
+    cry_lp_r_ = 0.0;
+    cry_ph_l_ = 0.0;
+    cry_ph_r_ = 0.0;
     duck_env_ = 0.0;
   }
 
@@ -439,6 +487,9 @@ class StereoDelay {
     }
     std::fill(buf_l_.begin(), buf_l_.end(), 0.0);
     std::fill(buf_r_.begin(), buf_r_.end(), 0.0);
+    std::fill(cry_buf_l_.begin(), cry_buf_l_.end(), 0.0);
+    std::fill(cry_buf_r_.begin(), cry_buf_r_.end(), 0.0);
+    cry_w_pos_ = 0;
     in_hp_l_ = 0.0;
     in_hp_r_ = 0.0;
     fb_hp_l_ = 0.0;
@@ -468,23 +519,23 @@ class StereoDelay {
     double mod_hz = 0.48;
     double mod_depth_s = 0.0020;
     switch (mode_) {
-      case 0: mod_hz = 0.48; mod_depth_s = 0.0020; break;  // Digital / Slap Tight
+      case 0: mod_hz = 0.48; mod_depth_s = 0.0020; break;  // Digital
       case 1: mod_hz = 0.42; mod_depth_s = 0.0042; break;  // Tape (wow + flutter + drift)
-      case 2: mod_hz = 0.58; mod_depth_s = 0.0036; break;  // Analog BBD
-      case 3: mod_hz = 0.38; mod_depth_s = 0.0024; break;  // Stereo Lead
+      case 2: mod_hz = 0.58; mod_depth_s = 0.0038; break;  // Analog BBD (lush chorus/vibrato)
+      case 3: mod_hz = 0.42; mod_depth_s = 0.0020; break;  // Dual Tap (1.0x L / 0.75x R)
       case 4: mod_hz = 0.42; mod_depth_s = 0.0018; break;  // Reverse
-      default: mod_hz = 0.38; mod_depth_s = 0.0020; break; // Ducking
+      default: mod_hz = 0.35; mod_depth_s = 0.0012; break; // Crystal (+1 oct shifter; mod_pct_ controls Crystal blend)
     }
     const double hp_hz = std::clamp(low_cut_hz_, 20.0, 1000.0);
     double lp_hz = std::clamp(hi_cut_hz_, 1000.0, 20000.0);
     if (mode_ == 1) {
       lp_hz = std::min(lp_hz, 6000.0);
     } else if (mode_ == 2) {
-      lp_hz = std::min(lp_hz, 3600.0);
+      lp_hz = std::min(lp_hz, 3200.0);
     } else if (mode_ == 4) {
       lp_hz = std::min(lp_hz, 8500.0);
     } else if (mode_ == 5) {
-      lp_hz = std::min(lp_hz, 8000.0);
+      lp_hz = std::min(lp_hz, 7500.0);
     }
     target_hp_c_ = std::exp(-kTwoPi * std::min(hp_hz, sample_rate_ * 0.4) / sample_rate_);
     target_lp_c_ = 1.0 - std::exp(-kTwoPi * std::min(lp_hz, sample_rate_ * 0.42) / sample_rate_);
@@ -546,6 +597,16 @@ class StereoDelay {
     return ((c3 * t + c2) * t + c1) * t + x0;
   }
 
+  double read_cry_frac(const std::vector<double>& buf, double delay_smp) const noexcept {
+    const double rp = static_cast<double>(cry_w_pos_) - delay_smp;
+    const double fl = std::floor(rp);
+    const double t = rp - fl;
+    const int64_t base = static_cast<int64_t>(fl);
+    const size_t i0 = static_cast<size_t>(base) & cry_mask_;
+    const size_t i1 = static_cast<size_t>(base + 1) & cry_mask_;
+    return buf[i0] + t * (buf[i1] - buf[i0]);
+  }
+
   static double soft_limit(double x) noexcept {
     if (std::abs(x) <= 2.0) {
       return x;
@@ -560,7 +621,8 @@ class StereoDelay {
   double feedback_pct_ = 35.0;
   int sync_mode_ = 0;  // 0=Free, 1..7 legacy, 8=1/16T, 9=1/16D, 10=1/4T, 11=1/2T, 12=1/2D
   bool ping_pong_ = false;
-  int mode_ = 0;       // 0=Slap Tight (Digital), 1=Vintage Tape, 2=Analog, 3=Stereo Lead
+  bool duck_ = false;
+  int mode_ = 0;       // 0=Digital, 1=Tape, 2=Analog, 3=Dual Tap, 4=Reverse, 5=Crystal
   double mod_pct_ = 0.0;
   double low_cut_hz_ = 160.0;
   double hi_cut_hz_ = 12000.0;
@@ -611,12 +673,23 @@ class StereoDelay {
   TptHpf1 dc_out_l_{};
   TptHpf1 dc_out_r_{};
 
-  double duck_atk_c_ = 0.002;
+  double duck_atk_c_ = 0.004;
   double duck_rel_c_ = 0.0001;
-  double duck_atk5_c_ = 0.004;
-  double duck_rel5_c_ = 0.0001;
   double duck_env_ = 0.0;
   double rev_ph_ = 0.0;
+
+  std::vector<double> cry_buf_l_;
+  std::vector<double> cry_buf_r_;
+  size_t cry_mask_ = 0;
+  size_t cry_w_pos_ = 0;
+  double cry_grain_len_ = 3840.0;
+  double cry_ph_l_ = 0.0;
+  double cry_ph_r_ = 0.0;
+  TptHpf1 cry_hp_l_{};
+  TptHpf1 cry_hp_r_{};
+  double cry_lp_c_ = 0.5;
+  double cry_lp_l_ = 0.0;
+  double cry_lp_r_ = 0.0;
 
   double lfo_ph_ = 0.0;
   double flt_ph_ = 0.0;

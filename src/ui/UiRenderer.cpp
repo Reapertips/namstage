@@ -883,6 +883,26 @@ void draw_icon_tremolo(BLContext& ctx, float x, float y, float sz, uint32_t col)
   ctx.stroke_path(p, rgba(col));
 }
 
+void draw_icon_rotary(BLContext& ctx, float x, float y, float sz, uint32_t col) {
+  const float s = sz / 24.0f;
+  const float cx = x + 12.0f * s;
+  const float cy = y + 12.0f * s;
+  set_icon_stroke(ctx, 1.9f * s);
+  // Two separate spinning horn motion arcs (no connecting chord).
+  BLPath arc1;
+  arc1.arc_to(cx, cy, 8.0f * s, 8.0f * s, -2.55, 1.85, true);
+  ctx.stroke_path(arc1, rgba(col));
+  BLPath arc2;
+  arc2.arc_to(cx, cy, 8.0f * s, 8.0f * s, 0.59, 1.85, true);
+  ctx.stroke_path(arc2, rgba(col));
+  // Opposing inner rotor horn bar & center hub.
+  BLPath rotor;
+  rotor.move_to(cx - 4.0f * s, cy - 1.1f * s);
+  rotor.line_to(cx + 4.0f * s, cy + 1.1f * s);
+  ctx.stroke_path(rotor, rgba(col));
+  ctx.fill_circle(BLCircle(cx, cy, 2.0f * s), rgba(col));
+}
+
 void draw_icon_octaver(BLContext& ctx, float x, float y, float sz, uint32_t col) {
   const float s = sz / 24.0f;
   set_icon_stroke(ctx, 1.9f * s);
@@ -2506,6 +2526,7 @@ void UiRenderer::draw_module_icon(BLContext& ctx, dsp::ModuleType type, float cx
     case dsp::ModuleType::kChorus: draw_icon_chorus(ctx, x, y, sz, color); break;
     case dsp::ModuleType::kFlanger: draw_icon_flanger(ctx, x, y, sz, color); break;
     case dsp::ModuleType::kTremolo: draw_icon_tremolo(ctx, x, y, sz, color); break;
+    case dsp::ModuleType::kRotary: draw_icon_rotary(ctx, x, y, sz, color); break;
     case dsp::ModuleType::kOctaver: draw_icon_octaver(ctx, x, y, sz, color); break;
     case dsp::ModuleType::kAutoWah: draw_icon_wah(ctx, x, y, sz, color); break;
     case dsp::ModuleType::kDelay: draw_icon_delay(ctx, x, y, sz, color); break;
@@ -3048,8 +3069,8 @@ const char* slot_mode_label(const dsp::ChainSlotState& s) noexcept {
   if (s.type == dsp::ModuleType::kComp) {
     return (s.seg == 1) ? "Snappy Punch" : "Smooth Opto";
   }
-  if (s.type == dsp::ModuleType::kReverb && s.mode == 7) {
-    return "Custom IR";
+  if (s.type == dsp::ModuleType::kReverb && s.seg == 1) {
+    return "IR";
   }
   const auto& desc = dsp::module_desc(s.type);
   if (desc.mode_count > 0) {
@@ -3090,19 +3111,18 @@ std::string rail_tile_subtitle(const dsp::ChainSlotState& s, const UiSnapshot& s
     case dsp::ModuleType::kNamPedal:
       return custom.empty() ? "NAM" : clean_stem_name(custom);
     case dsp::ModuleType::kDelay: {
-      static constexpr const char* kD[6] = {"Digital", "Tape", "Analog", "Stereo", "Reverse", "Duck"};
+      static constexpr const char* kD[6] = {"Digital", "Tape", "Analog", "Dual Tap", "Reverse", "Crystal"};
       return kD[std::clamp(s.mode, 0, 5)];
     }
     case dsp::ModuleType::kReverb: {
-      if (s.mode == 7) {
+      if (s.seg == 1) {
         if (!snap.custom_reverb_ir_name.empty()) {
           return "IR · " + clean_stem_name(snap.custom_reverb_ir_name);
         }
-        return "Custom IR";
+        return "Select IR...";
       }
-      static constexpr const char* kR[7] = {"Room",    "Plate",   "Hall",     "Spring",
-                                            "Shimmer", "Ambient", "80s Space"};
-      return kR[std::clamp(s.mode, 0, 6)];
+      static constexpr const char* kR[6] = {"Room", "Plate", "Cloud", "Spring", "Shimmer", "Bloom"};
+      return kR[std::clamp(s.mode, 0, 5)];
     }
     case dsp::ModuleType::kEq: {
       bool mid_on = false;
@@ -3146,6 +3166,10 @@ std::string rail_tile_subtitle(const dsp::ChainSlotState& s, const UiSnapshot& s
     case dsp::ModuleType::kTremolo: {
       static constexpr const char* kT[4] = {"Optical", "Harm", "Chop", "Pan"};
       return kT[std::clamp(s.mode, 0, 3)];
+    }
+    case dsp::ModuleType::kRotary: {
+      static constexpr const char* kRt[3] = {"Classic 122", "Bright Horn", "Stereo Wide"};
+      return kRt[std::clamp(s.mode, 0, 2)];
     }
     case dsp::ModuleType::kAutoWah: {
       static constexpr const char* kW[4] = {"Env Up", "Env Dn", "Cocked", "LFO"};
@@ -3244,6 +3268,7 @@ SpotlightTarget spotlight_for_module(dsp::ModuleType t) noexcept {
     case dsp::ModuleType::kFuzz: return SpotlightTarget::kFuzzNam;
     case dsp::ModuleType::kDrive: return SpotlightTarget::kDriveNam;
     case dsp::ModuleType::kNamPedal: return SpotlightTarget::kNamPedal;
+    case dsp::ModuleType::kReverb: return SpotlightTarget::kReverbIr;
     default: return SpotlightTarget::kNone;
   }
 }
@@ -3811,6 +3836,16 @@ std::string UiRenderer::current_spotlight_label(const dsp::ChainSlotState& s) co
       return custom.empty() ? std::string(slot_mode_label(s)) : clean_stem_name(custom);
     case dsp::ModuleType::kNamPedal:
       return custom.empty() ? std::string("Load NAM File...") : clean_stem_name(custom);
+    case dsp::ModuleType::kReverb: {
+      if (s.seg == 1) {
+        if (!snap_.custom_reverb_ir_name.empty()) {
+          return clean_stem_name(snap_.custom_reverb_ir_name);
+        }
+        return "Select IR...";
+      }
+      const int rm = std::clamp(s.mode, 0, 5);
+      return dsp::module_desc(dsp::ModuleType::kReverb).modes[static_cast<size_t>(rm)];
+    }
     default:
       return {};
   }
@@ -4639,8 +4674,8 @@ void UiRenderer::build_layout() {
   };
   static constexpr dsp::ModuleType kModMods[] = {
       dsp::ModuleType::kPhaser, dsp::ModuleType::kChorus, dsp::ModuleType::kFlanger,
-      dsp::ModuleType::kTremolo, dsp::ModuleType::kOctaver, dsp::ModuleType::kSynth,
-      dsp::ModuleType::kAutoWah,
+      dsp::ModuleType::kTremolo, dsp::ModuleType::kRotary, dsp::ModuleType::kOctaver,
+      dsp::ModuleType::kSynth, dsp::ModuleType::kAutoWah,
   };
   static constexpr dsp::ModuleType kPostMods[] = {
       dsp::ModuleType::kDelay, dsp::ModuleType::kReverb, dsp::ModuleType::kTape,
@@ -6622,22 +6657,27 @@ void UiRenderer::build_layout() {
       const bool is_comp_nam = (slot.type == dsp::ModuleType::kComp && !custom_for_slot.empty());
 
       if (slot.type == dsp::ModuleType::kDrive || slot.type == dsp::ModuleType::kFuzz ||
-          slot.type == dsp::ModuleType::kComp) {
+          slot.type == dsp::ModuleType::kComp || slot.type == dsp::ModuleType::kReverb) {
         const float eng_w = 44.0f;
         const float tot_w = card_w - 24.0f;
         const float chip_w = tot_w - eng_w - 4.0f;
         const float sx = mid_x - tot_w * 0.5f;
         const float mx = sx + eng_w + 4.0f;
+        const bool is_rev_ir_eng = (slot.type == dsp::ModuleType::kReverb && slot.seg == 1);
         card.engine_btn = {sx, strip_y, eng_w, 22.0f};
         card.engine_is_nam = (slot.type == dsp::ModuleType::kDrive) ? is_drive_nam
-                           : ((slot.type == dsp::ModuleType::kFuzz) ? is_fuzz_nam : is_comp_nam);
+                           : ((slot.type == dsp::ModuleType::kFuzz) ? is_fuzz_nam
+                              : ((slot.type == dsp::ModuleType::kReverb) ? is_rev_ir_eng
+                                                                         : is_comp_nam));
         card.has_model_chip = true;
-        card.model_kind = UiDropdownHit::Kind::kSlotModel;
+        card.model_kind = (slot.type == dsp::ModuleType::kReverb && !is_rev_ir_eng)
+                              ? UiDropdownHit::Kind::kSlotMode
+                              : UiDropdownHit::Kind::kSlotModel;
         card.model_prev_btn = {mx, strip_y, 18.0f, 22.0f};
         card.model_center_btn = {mx + 18.0f, strip_y, chip_w - 36.0f, 22.0f};
         card.model_next_btn = {mx + chip_w - 18.0f, strip_y, 18.0f, 22.0f};
         layout_.dropdowns.push_back(
-            {UiDropdownHit::Kind::kSlotModel, slot.uid, card.model_center_btn});
+            {card.model_kind, slot.uid, card.model_center_btn});
       } else if (slot.type == dsp::ModuleType::kOctaver) {
         card.seg_count = 3;
         const float sw = 50.0f;
@@ -6670,12 +6710,25 @@ void UiRenderer::build_layout() {
                      dsp::slot_param::kDelayLowCutHz, dsp::slot_param::kDelayHiCutHz};
         k_count = 6u;
       } else if (slot.type == dsp::ModuleType::kReverb) {
-        if (slot.mode == 7) {
-          // Custom IR convolution mode: only the 4 real working knobs (Mix, Pre-Delay, Low Cut, Hi Cut)
+        if (slot.seg == 1) {
+          // IR convolution mode: only the 4 real working knobs (Mix, Pre-Delay, Low Cut, Hi Cut)
           k_indices = {dsp::slot_param::kReverbMix, dsp::slot_param::kReverbPreDelayMs,
                        dsp::slot_param::kReverbLowCutHz, dsp::slot_param::kReverbHiCutHz, 0, 0};
           k_count = 4u;
+        } else if (slot.mode == 3) {
+          // Spring: Decay, Drip (Character), Mix, Pre-Delay, Low Cut, Hi Cut
+          k_indices = {dsp::slot_param::kReverbDecaySec,  dsp::slot_param::kReverbCharacter,
+                       dsp::slot_param::kReverbMix,       dsp::slot_param::kReverbPreDelayMs,
+                       dsp::slot_param::kReverbLowCutHz,  dsp::slot_param::kReverbHiCutHz};
+          k_count = 6u;
+        } else if (slot.mode == 2 || slot.mode == 4 || slot.mode == 5) {
+          // Cloud (Mod), Shimmer (Shimmer), Bloom (Bloom): Decay, Size, Mix, Character, Low Cut, Hi Cut
+          k_indices = {dsp::slot_param::kReverbDecaySec,  dsp::slot_param::kReverbSize,
+                       dsp::slot_param::kReverbMix,       dsp::slot_param::kReverbCharacter,
+                       dsp::slot_param::kReverbLowCutHz,  dsp::slot_param::kReverbHiCutHz};
+          k_count = 6u;
         } else {
+          // Room & Plate: Decay, Size, Mix, Pre-Delay, Low Cut, Hi Cut
           k_indices = {dsp::slot_param::kReverbDecaySec,  dsp::slot_param::kReverbSize,
                        dsp::slot_param::kReverbMix,       dsp::slot_param::kReverbPreDelayMs,
                        dsp::slot_param::kReverbLowCutHz,  dsp::slot_param::kReverbHiCutHz};
@@ -6755,14 +6808,24 @@ void UiRenderer::build_layout() {
           pdec = 0;
           punit = "mod_div";
           label_ovr = "Sync";
+        } else if (slot.type == dsp::ModuleType::kDelay && pidx == dsp::slot_param::kDelayMod) {
+          if (slot.mode == 1) label_ovr = "Wow";
+          else if (slot.mode == 2) label_ovr = "Chorus";
+          else if (slot.mode == 5) label_ovr = "Crystal";
+          else label_ovr = "Mod";
         } else if (slot.type == dsp::ModuleType::kDelay && ki == 4u) {
           punit = "hpf_off";
         } else if (slot.type == dsp::ModuleType::kDelay && ki == 5u) {
           punit = "lpf_off";
-        } else if (slot.type == dsp::ModuleType::kReverb && ki == 4u) {
+        } else if (slot.type == dsp::ModuleType::kReverb && pidx == dsp::slot_param::kReverbLowCutHz) {
           punit = "hpf_off";
-        } else if (slot.type == dsp::ModuleType::kReverb && ki == 5u) {
+        } else if (slot.type == dsp::ModuleType::kReverb && pidx == dsp::slot_param::kReverbHiCutHz) {
           punit = "lpf_off";
+        } else if (slot.type == dsp::ModuleType::kReverb && pidx == dsp::slot_param::kReverbCharacter) {
+          if (slot.mode == 3) label_ovr = "Drip";
+          else if (slot.mode == 2) label_ovr = "Mod";
+          else if (slot.mode == 4) label_ovr = "Shimmer";
+          else if (slot.mode == 5) label_ovr = "Bloom";
         } else if (is_drive_nam && ki == 0u) {
           label_ovr = "Input";
           punit = "nam_in_db";
@@ -6907,7 +6970,7 @@ void UiRenderer::build_layout() {
 
       // Flush digital bottom buttons (y = cy + 219, h = 22)
       const bool is_phaser = (slot.type == dsp::ModuleType::kPhaser);
-      const bool is_reverb_ir = (slot.type == dsp::ModuleType::kReverb && slot.mode == 7);
+      const bool is_reverb_ir = (slot.type == dsp::ModuleType::kReverb && slot.seg == 1);
       const uint8_t foot_toggles = desc.toggle_count;
       if (is_phaser || foot_toggles > 0u) {
         const float fy = cy + 219.0f;
@@ -6918,7 +6981,7 @@ void UiRenderer::build_layout() {
           btn_ws[n_btns++] = std::max(54.0f, measure_micro_text(st_lbl, 11.0f, 600) + 22.0f);
         }
         for (uint8_t ti = 0; ti < foot_toggles; ++ti) {
-          if (is_reverb_ir && ti == 0u) continue;  // Hide Freeze in Custom IR mode (FDN-only)
+          if (is_reverb_ir && ti == 0u) continue;  // Hide Freeze in IR mode (DSP-only)
           const float min_w = (slot.type == dsp::ModuleType::kDelay) ? 48.0f : 54.0f;
           const float pad = (slot.type == dsp::ModuleType::kDelay) ? 18.0f : 22.0f;
           btn_ws[n_btns++] =
@@ -10956,7 +11019,7 @@ void UiRenderer::draw_sidebar_modules(BLContext& ctx) {
   size_t core_cnt = 0;
   if (mod_ch.find_first_index(dsp::ModuleType::kAmp) < 0) ++core_cnt;
   if (mod_ch.find_first_index(dsp::ModuleType::kCab) < 0) ++core_cnt;
-  const size_t counts[5] = {core_cnt, 6u, 7u, 6u, 1u + snap_.ext_fx_saved_pedals.size()};
+  const size_t counts[5] = {core_cnt, 6u, 8u, 6u, 1u + snap_.ext_fx_saved_pedals.size()};
   const char* titles[5] = {"Core", "Dynamics & Drive", "Mod & Pitch", "Space & Utility",
                            "External"};
   size_t mod_i = 0;
@@ -12442,6 +12505,7 @@ void UiRenderer::draw_pedal_surface_mark(BLContext& ctx, const UiRect& r, float 
       case dsp::ModuleType::kDelay:    sr = 182; sg = 212; sb = 255; sa = 0.11f; break;
       case dsp::ModuleType::kFuzz:     sr = 255; sg = 192; sb = 198; sa = 0.10f; break;
       case dsp::ModuleType::kTremolo:  sr = 255; sg = 212; sb = 184; sa = 0.10f; break;
+      case dsp::ModuleType::kRotary:   sr = 255; sg = 222; sb = 180; sa = 0.11f; break;
       case dsp::ModuleType::kChorus:   sr = 182; sg = 232; sb = 255; sa = 0.11f; break;
       case dsp::ModuleType::kPhaser:   sr = 255; sg = 212; sb = 174; sa = 0.11f; break;
       case dsp::ModuleType::kFlanger:  sr = 210; sg = 230; sb = 255; sa = 0.11f; break;
@@ -12552,6 +12616,18 @@ void UiRenderer::draw_pedal_surface_mark(BLContext& ctx, const UiRect& r, float 
       draw_ribbon(112.0f, 34.0f, col_a(255, 186, 142, 0.12f));
       draw_ribbon(178.0f, 32.0f, col_a(255, 186, 142, 0.09f));
       draw_ribbon(242.0f, 22.0f, col_a(0, 0, 0, 0.14f));
+      break;
+    }
+    case dsp::ModuleType::kRotary: {
+      const float cx = w * 0.50f;
+      const float cy = h * 0.44f;
+      const float sc = w / 210.0f;
+      mctx.set_stroke_width(14.0f * sc);
+      mctx.stroke_circle(BLCircle(cx, cy, 46.0f * sc), col_a(255, 206, 152, 0.08f));
+      mctx.set_stroke_width(10.0f * sc);
+      mctx.stroke_circle(BLCircle(cx, cy, 78.0f * sc), col_a(255, 206, 152, 0.055f));
+      mctx.set_stroke_width(6.0f * sc);
+      mctx.stroke_circle(BLCircle(cx, cy, 108.0f * sc), col_a(0, 0, 0, 0.10f));
       break;
     }
     case dsp::ModuleType::kChorus: {
@@ -14938,20 +15014,18 @@ void UiRenderer::draw_pedal_card(BLContext& ctx, const PedalCardLayout& card, fl
 
     // Top Model / Engine / Octaver Seg Strip
     if (card.has_model_chip) {
-      std::string lbl = (card.model_kind == UiDropdownHit::Kind::kSlotModel)
-                            ? current_spotlight_label(*slot)
-                            : std::string(slot_mode_label(*slot));
-      if (slot->type == dsp::ModuleType::kReverb && slot->mode == 7 &&
-          !snap_.custom_reverb_ir_name.empty()) {
-        lbl = "IR \xC2\xB7 " + clean_stem_name(snap_.custom_reverb_ir_name);
-      }
+      const std::string lbl = (card.model_kind == UiDropdownHit::Kind::kSlotModel)
+                                  ? current_spotlight_label(*slot)
+                                  : std::string(slot_mode_label(*slot));
       const bool spot_open =
           (spotlight_target_ != SpotlightTarget::kNone && spotlight_slot_uid_ == slot->uid);
       draw_model_chip(ctx, card, lbl.c_str(), eff_on, spot_open, pal);
     }
     if (!card.engine_btn.empty()) {
-      draw_flush_dig_btn(ctx, card.engine_btn, card.engine_is_nam ? "NAM" : "DSP", true, eff_on, pal,
-                         true);
+      const char* eng_lbl = (slot->type == dsp::ModuleType::kReverb)
+                                ? (card.engine_is_nam ? "IR" : "DSP")
+                                : (card.engine_is_nam ? "NAM" : "DSP");
+      draw_flush_dig_btn(ctx, card.engine_btn, eng_lbl, true, eff_on, pal, true);
     }
     if (slot->type == dsp::ModuleType::kOctaver && card.seg_count == 3) {
       const auto& desc = dsp::module_desc(slot->type);
@@ -16764,10 +16838,13 @@ void UiRenderer::compute_hover_tooltip(std::string& out_title, std::string& out_
         else if (lbl == "Hi Cut") out_desc = "Smooth harsh top-end fizz";
         else out_desc = "Add subtle studio room air around the cab";
       } else if (mt == dsp::ModuleType::kDelay) {
-        if (lbl == "Mix") out_desc = "Delay wet level (keeps full dry punch up to 65%)";
+        if (lbl == "Mix") out_desc = "Delay wet level (keeps full dry punch up to 50%)";
         else if (lbl == "Time") out_desc = (sl && sl->toggles[0]) ? "Note subdivision locked to host tempo" : "Echo repeat time in milliseconds";
         else if (lbl == "Feedback") out_desc = "Number of repeats before echoes fade out";
-        else if (lbl == "Mod") out_desc = "Pitch drift and shimmer on repeats (wow & flutter on Tape)";
+        else if (lbl == "Wow") out_desc = "Tape wow, flutter, and motor pitch drift";
+        else if (lbl == "Chorus") out_desc = "Analog BBD chorus and vibrato modulation on repeats";
+        else if (lbl == "Crystal") out_desc = "Amount of +1 octave pitch-shifted shimmer inside the feedback loop";
+        else if (lbl == "Mod") out_desc = "Subtle stereo pitch modulation on repeats";
         else if (lbl == "Low Cut") out_desc = "Thin out muddy bass on echoes";
         else out_desc = "Darken bright repeats so they sit behind your playing";
       } else if (mt == dsp::ModuleType::kReverb) {
@@ -16815,6 +16892,11 @@ void UiRenderer::compute_hover_tooltip(std::string& out_title, std::string& out_
         else if (lbl == "Duty") out_desc = "Gate length in Chopper mode (lower values give tighter staccato stutter)";
         else if (lbl == "Shape") out_desc = "Stepped waveform shape: Sine (smooth), Triangle (even), or Square (choppy)";
         else out_desc = "Makeup output level to balance loudness on deep tremolo";
+      } else if (mt == dsp::ModuleType::kRotary) {
+        if (lbl == "Speed") out_desc = (sl && sl->toggles[0]) ? "Fast horn rotation speed in Hz (drum tracks slightly slower)" : "Base Fast speed in Hz (Slow/Chorale runs at 15% of this speed)";
+        else if (lbl == "Drive") out_desc = "Warm Leslie 122 tube preamp saturation before the crossover";
+        else if (lbl == "Horn") out_desc = "Balance between the spinning low drum and the upper rotary horn";
+        else out_desc = "Wet/dry blend of the rotary speaker cabinet";
       } else if (mt == dsp::ModuleType::kOctaver) {
         if (lbl == "Dry") out_desc = "Clean guitar blend";
         else if (lbl == "Sub -1") out_desc = "Blend one octave down";
@@ -16882,7 +16964,8 @@ void UiRenderer::compute_hover_tooltip(std::string& out_title, std::string& out_
     out_title = tg.label ? tg.label : "";
     if (sl->type == dsp::ModuleType::kDelay) {
       if (tg.toggle_idx == 0u) out_desc = "Lock delay time to your project BPM";
-      else out_desc = "Bounce repeats left and right in stereo";
+      else if (tg.toggle_idx == 1u) out_desc = "Bounce repeats left and right in stereo";
+      else out_desc = "Duck repeats under your playing so notes stay clear";
     } else if (sl->type == dsp::ModuleType::kReverb) {
       if (tg.toggle_idx == 0u) out_desc = "Hold the current reverb tail like an infinite pad";
       else out_desc = "Run Reverb alongside Delay so your echoes stay clean and dry";
@@ -16929,7 +17012,9 @@ void UiRenderer::compute_hover_tooltip(std::string& out_title, std::string& out_
     }
     if (!card.engine_btn.empty() && card.engine_btn.contains(bx, by)) {
       out_title = "Engine";
-      out_desc = "Switch between built-in DSP circuits and neural NAM captures";
+      out_desc = (sl && sl->type == dsp::ModuleType::kReverb)
+                     ? "Switch between algorithmic DSP reverbs and custom stereo WAV IR spaces"
+                     : "Switch between built-in DSP circuits and neural NAM captures";
       return;
     }
     if (!card.phaser_stage_btn.empty() && card.phaser_stage_btn.contains(bx, by) && sl) {
@@ -17018,6 +17103,14 @@ void UiRenderer::compute_hover_tooltip(std::string& out_title, std::string& out_
             out_desc = kD[std::clamp(sl->mode, 0, 3)];
             return;
           }
+          case dsp::ModuleType::kRotary: {
+            static constexpr const char* kD[3] = {
+                "Warm wooden Leslie 122 cabinet with rich tube drive and balanced horn/drum",
+                "Crisp horn-forward Vibratone/Lex voicing with tighter lows and airy top",
+                "Wide stereo mic placement with deep 3D Doppler shimmer for ambient cleans"};
+            out_desc = kD[std::clamp(sl->mode, 0, 2)];
+            return;
+          }
           case dsp::ModuleType::kAutoWah: {
             static constexpr const char* kD[4] = {
                 "Envelope wah where picking harder sweeps upward for funky quack",
@@ -17030,24 +17123,28 @@ void UiRenderer::compute_hover_tooltip(std::string& out_title, std::string& out_
           case dsp::ModuleType::kDelay: {
             static constexpr const char* kD[6] = {
                 "Crisp, full-bandwidth studio digital repeats that stay clear in a mix",
-                "Vintage tape echo with warm saturation and subtle pitch drift",
-                "Warm BBD analog delay with dark repeats that sit behind riffs",
-                "Wide stereo lead delay with gentle ducking so solos stay articulate",
-                "Backwards reverse echoes for psychedelic swells",
-                "Stays out of the way while you play and blooms in the pauses"};
+                "Vintage tape echo with warm saturation, head bump, and wow & flutter",
+                "Dark warm BBD analog delay with lush chorus repeats that sit behind riffs",
+                "Rhythmic dual-tap delay: quarter note left and dotted-eighth right",
+                "Smooth Hann-windowed backwards echoes for psychedelic swells",
+                "Angelic +1 octave pitch-shifted repeats inside the feedback loop"};
             out_desc = kD[std::clamp(sl->mode, 0, 5)];
             return;
           }
           case dsp::ModuleType::kReverb: {
-            static constexpr const char* kD[7] = {
-                "Tight studio room ambience with natural early reflections",
-                "Dense vintage steel plate with fast, silky bloom",
-                "Spacious concert hall for big clean chords and soaring leads",
-                "Bouncy surf-style spring tank with classic drip",
-                "Octave-up shimmer cloud for ambient swells",
-                "Deep modulated cathedral wash for slow-blooming pads",
-                "Open, bright 80s space reverb with lush modulation and zero ducking"};
-            out_desc = kD[std::clamp(sl->mode, 0, 6)];
+            if (sl->seg == 1) {
+              out_title = "Reverb IR";
+              out_desc = "Convolution reverb space (click to browse local .wav IRs or TONE3000 Spaces)";
+              return;
+            }
+            static constexpr const char* kD[6] = {
+                "Crisp, organic studio room with prominent early reflections",
+                "Dense, fast-onset bright studio silk plate",
+                "Lush string-like diffused cloud with deep stereo chorus modulation",
+                "Authentic percussive spring tank with dispersive surf drip",
+                "Angelic dual-voice shimmer halo (+1 octave and subtle +5th)",
+                "Slow-blooming envelope-fed ambient halo that swells after the attack"};
+            out_desc = kD[std::clamp(sl->mode, 0, 5)];
             return;
           }
           case dsp::ModuleType::kDrive: {
@@ -18673,8 +18770,8 @@ void UiRenderer::draw_menu_popup(BLContext& ctx) {
     };
     static constexpr dsp::ModuleType kCatMod[] = {
         dsp::ModuleType::kPhaser, dsp::ModuleType::kChorus, dsp::ModuleType::kFlanger,
-        dsp::ModuleType::kTremolo, dsp::ModuleType::kOctaver, dsp::ModuleType::kSynth,
-        dsp::ModuleType::kAutoWah,
+        dsp::ModuleType::kTremolo, dsp::ModuleType::kRotary, dsp::ModuleType::kOctaver,
+        dsp::ModuleType::kSynth, dsp::ModuleType::kAutoWah,
     };
     static constexpr dsp::ModuleType kCatTime[] = {
         dsp::ModuleType::kDelay, dsp::ModuleType::kReverb, dsp::ModuleType::kTape,
@@ -25512,16 +25609,6 @@ void UiRenderer::execute_menu_action(const UiMenuItemHit& item) {
         const int ab = mb_band_for_slot(sl->uid, sl->seg);
         const size_t mp = dsp::slot_param::kMbDriveB1Mode + static_cast<size_t>(ab) * 5u;
         bridge_->set_slot_param(menu_slot_uid_, mp, static_cast<double>(std::clamp(item.item_index, 0, 8)));
-      } else if (sl->type == dsp::ModuleType::kReverb && item.item_index == 7) {
-        bridge_->set_slot_mode(menu_slot_uid_, 7);
-        sync_from_bridge();
-        active_overlay_ = OverlayKind::kNone;
-        if (!sidebar_open_) {
-          sidebar_open_ = true;
-          bridge_->set_sidebar_open(true);
-        }
-        open_spotlight(SpotlightTarget::kReverbIr, menu_slot_uid_);
-        return;
       } else {
         bridge_->set_slot_mode(menu_slot_uid_, item.item_index);
       }
@@ -29062,10 +29149,9 @@ bool UiRenderer::on_pointer_down(float x, float y, uint32_t button, uint32_t mod
             if (sr.is_user) {
               bridge_->load_custom_file(CustomSlot::kReverbIr, sr.path);
               if (spotlight_slot_uid_ > 0) {
-                bridge_->set_slot_mode(spotlight_slot_uid_, 7);
+                bridge_->set_slot_seg(spotlight_slot_uid_, 1);
                 bridge_->set_slot_enabled(spotlight_slot_uid_, true);
               }
-              set_param(kParamReverbMode, 7.0);
             }
           } else if (spotlight_target_ == SpotlightTarget::kCabBIr) {
             if (sr.is_user) bridge_->load_custom_file(CustomSlot::kCabBIr, sr.path);
@@ -37119,7 +37205,7 @@ bool UiRenderer::on_files_drop(float x, float y, const std::vector<std::string>&
         push_chain_undo();
         const bool ok = bridge_->load_custom_file(CustomSlot::kReverbIr, path_str);
         if (ok) {
-          bridge_->set_slot_mode(rt.uid, 7);
+          bridge_->set_slot_seg(rt.uid, 1);
           bridge_->set_slot_enabled(rt.uid, true);
         }
         sync_from_bridge();
@@ -37165,7 +37251,7 @@ bool UiRenderer::on_files_drop(float x, float y, const std::vector<std::string>&
       push_chain_undo();
       const bool ok = bridge_->load_custom_file(CustomSlot::kReverbIr, path_str);
       if (ok && spotlight_slot_uid_ > 0) {
-        bridge_->set_slot_mode(spotlight_slot_uid_, 7);
+        bridge_->set_slot_seg(spotlight_slot_uid_, 1);
         bridge_->set_slot_enabled(spotlight_slot_uid_, true);
       }
       sync_from_bridge();
@@ -37214,7 +37300,7 @@ bool UiRenderer::on_files_drop(float x, float y, const std::vector<std::string>&
       push_chain_undo();
       const bool ok = bridge_->load_custom_file(CustomSlot::kReverbIr, path_str);
       if (ok) {
-        bridge_->set_slot_mode(sel->uid, 7);
+        bridge_->set_slot_seg(sel->uid, 1);
         bridge_->set_slot_enabled(sel->uid, true);
       }
       sync_from_bridge();

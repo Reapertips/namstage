@@ -41,7 +41,8 @@ enum class ModuleType : uint8_t {
   kSynth = 20,
   kBassDriver = 21,
   kMultibandDrive = 22,
-  kCount = 23,
+  kRotary = 23,
+  kCount = 24,
 };
 
 enum class ModuleCat : uint8_t {
@@ -165,7 +166,7 @@ inline constexpr size_t kDelayMod = 3;
 inline constexpr size_t kDelayLowCutHz = 4;
 inline constexpr size_t kDelayHiCutHz = 5;
 inline constexpr size_t kDelaySyncDiv = 6;
-// kDelay toggles: [0]=Sync, [1]=Ping-Pong (trails always on)
+// kDelay toggles: [0]=Sync, [1]=Ping-Pong, [2]=Duck (trails always on)
 
 // kReverb
 inline constexpr size_t kReverbMix = 0;
@@ -175,6 +176,8 @@ inline constexpr size_t kReverbPreDelayMs = 3;
 inline constexpr size_t kReverbLowCutHz = 4;
 inline constexpr size_t kReverbHiCutHz = 5;
 inline constexpr size_t kReverbDamp = 6;
+inline constexpr size_t kReverbCharacter = 7;
+// kReverb seg: 0=DSP (algorithmic), 1=IR (custom stereo WAV IR)
 // kReverb toggles: [0]=Freeze, [1]=Parallel (trails always on)
 
 // kEq
@@ -287,6 +290,13 @@ inline constexpr size_t kMbDriveB3Mix = 16;
 inline constexpr size_t kMbDriveMasterOutDb = 17;
 inline constexpr size_t kMbDriveMasterMix = 18;
 // kMultibandDrive seg: 0=1 Band, 1=2 Bands, 2=3 Bands; toggle[0]=Safe
+
+// kRotary (Leslie 122 / Strymon Lex style stereo rotary speaker)
+inline constexpr size_t kRotarySpeedHz = 0;
+inline constexpr size_t kRotaryDrive = 1;
+inline constexpr size_t kRotaryHorn = 2;
+inline constexpr size_t kRotaryMix = 3;
+// kRotary mode: 0=Classic 122, 1=Bright Horn, 2=Stereo Wide; toggles: [0]=Fast, [1]=Brake
 }  // namespace slot_param
 
 struct ModuleKnobDesc {
@@ -461,20 +471,21 @@ inline const ModuleTypeDesc& module_desc(ModuleType type) noexcept {
               ModuleKnobDesc{"lowCut", "Low Cut", "Hz", 20.0, 1000.0, 200.0, false, true, 0},
               ModuleKnobDesc{"hiCut", "Hi Cut", "kHz", 1000.0, 20000.0, 4200.0, false, true, 1},
               ModuleKnobDesc{"syncDiv", "Sync", "div", 0.0, 14.0, 4.0, false, false, 0}},
-             6, {"Digital", "Tape", "Analog", "Stereo Lead", "Reverse", "Ducking"},
-             0, {}, 2, {"Sync", "Ping-Pong"}, {true, true}, 0};
+             6, {"Digital", "Tape", "Analog", "Dual Tap", "Reverse", "Crystal"},
+             0, {}, 3, {"Sync", "Ping-Pong", "Duck"}, {true, true, false}, 0};
 
     // 13: Reverb
-    d[13] = {ModuleType::kReverb, "reverb", "Reverb", ModuleCat::kTime, CardSize::kLarge, false, false, 6, 7,
+    d[13] = {ModuleType::kReverb, "reverb", "Reverb", ModuleCat::kTime, CardSize::kLarge, false, false, 6, 8,
              {ModuleKnobDesc{"mix", "Mix", "%", 0.0, 100.0, 26.0, false, false, 0},
               ModuleKnobDesc{"decay", "Decay", "s", 0.2, 16.0, 1.6, false, true, 2},
               ModuleKnobDesc{"size", "Size", "%", 0.0, 100.0, 30.0, false, false, 0},
               ModuleKnobDesc{"predelay", "Pre-Delay", "ms", 0.0, 250.0, 28.0, false, false, 0},
               ModuleKnobDesc{"lowCut", "Low Cut", "Hz", 20.0, 1000.0, 220.0, false, true, 0},
-              ModuleKnobDesc{"hiCut", "Hi Cut", "kHz", 1000.0, 20000.0, 5800.0, false, true, 1},
-              ModuleKnobDesc{"damp", "Damp", "%", 0.0, 100.0, 48.0, false, false, 0}},
-             8, {"Room", "Plate", "Hall", "Spring", "Shimmer", "Ambient", "80s Space", "Custom IR"},
-             0, {}, 2, {"Freeze", "Parallel"}, {false, false}, 0};
+              ModuleKnobDesc{"hiCut", "Hi Cut", "kHz", 1000.0, 20000.0, 9500.0, false, true, 1},
+              ModuleKnobDesc{"damp", "Damp", "%", 0.0, 100.0, 48.0, false, false, 0},
+              ModuleKnobDesc{"character", "Character", "%", 0.0, 100.0, 55.0, false, false, 0}},
+             6, {"Room", "Plate", "Cloud", "Spring", "Shimmer", "Bloom"},
+             2, {"DSP", "IR"}, 2, {"Freeze", "Parallel"}, {false, false}, 0};
 
     // 14: 6-Band EQ (3 simultaneous layers: Stereo + Mid + Side +-12 dB + Level + Chug Tamer + 3 Notches)
     d[14] = {ModuleType::kEq, "eq", "6-Band EQ", ModuleCat::kUtility, CardSize::kLarge, false, false, 0, 29,
@@ -609,6 +620,15 @@ inline const ModuleTypeDesc& module_desc(ModuleType type) noexcept {
               ModuleKnobDesc{"masterMix", "Mix", "%", 0.0, 100.0, 100.0, false, false, 0}},
              0, {}, 3, {"1 Band", "2 Bands", "3 Bands"}, 1, {"Safe"}, {true, false, false}, 2};
 
+    // 23: Rotary (Post-Cab by default; Leslie 122 / Strymon Lex style stereo rotary speaker)
+    d[23] = {ModuleType::kRotary, "rotary", "Rotary", ModuleCat::kMod, CardSize::kMedium, false, false, 4, 4,
+             {ModuleKnobDesc{"speed", "Speed", "Hz", 0.5, 10.0, 5.8, false, true, 1},
+              ModuleKnobDesc{"drive", "Drive", "%", 0.0, 100.0, 22.0, false, false, 0},
+              ModuleKnobDesc{"horn", "Horn", "%", 0.0, 100.0, 55.0, false, false, 0},
+              ModuleKnobDesc{"mix", "Mix", "%", 0.0, 100.0, 85.0, false, false, 0}},
+             3, {"Classic 122", "Bright Horn", "Stereo Wide"},
+             0, {}, 2, {"Fast", "Brake"}, {false, false, false}, 3};
+
     return d;
   }();
 
@@ -673,6 +693,18 @@ inline ChainSlotState make_default_slot(ModuleType type, int32_t uid, uint8_t in
     s.seg = 2;  // 3 Bands default
   }
   return s;
+}
+
+inline void migrate_legacy_reverb_slot(ChainSlotState& s) noexcept {
+  if (s.type != ModuleType::kReverb) return;
+  if (s.mode == 7) {
+    s.seg = 1;
+    s.mode = 0;
+  } else if (s.mode == 6) {
+    s.mode = 5;  // Legacy 80s Space -> Bloom
+  }
+  s.seg = std::clamp(s.seg, 0, 1);
+  s.mode = std::clamp(s.mode, 0, 5);
 }
 
 inline std::string slot_short_subtitle(const ChainSlotState& s) {
@@ -746,10 +778,15 @@ inline std::string slot_short_subtitle(const ChainSlotState& s) {
       std::snprintf(buf, sizeof(buf), "%+.1f dB", g);
       return buf;
     }
+    case ModuleType::kReverb: {
+      if (s.seg == 1) return "IR";
+      const int m = std::clamp(s.mode, 0, 5);
+      return desc.modes[static_cast<size_t>(m)];
+    }
     case ModuleType::kDelay:
-    case ModuleType::kReverb:
     case ModuleType::kSwell:
     case ModuleType::kTremolo:
+    case ModuleType::kRotary:
     case ModuleType::kAutoWah:
     case ModuleType::kWidener:
     case ModuleType::kTape:

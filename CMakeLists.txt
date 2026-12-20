@@ -284,6 +284,7 @@ add_library(rt_amp_impl STATIC
   src/dsp/Chorus.h
   src/dsp/Octaver.h
   src/dsp/Tremolo.h
+  src/dsp/Rotary.h
   src/dsp/Utility.h
   src/dsp/Fuzz.h
   src/dsp/AutoWah.h

@@ -17,6 +17,7 @@
 #include "dsp/NamPedal.h"
 #include "dsp/Octaver.h"
 #include "dsp/Phaser.h"
+#include "dsp/Rotary.h"
 #include "dsp/SpaceVerb.h"
 #include "dsp/StereoDelay.h"
 #include "dsp/StereoWidener.h"
@@ -564,9 +565,13 @@ class ModularChain {
         break;
       case kParamReverbMode:
         if (auto* s = find_first(ModuleType::kReverb)) {
-          const int m = static_cast<int>(std::floor(value + 0.5));
-          s->mode = m;
-          if (reverb_[slot_inst(*s)]) reverb_[slot_inst(*s)]->set_mode(m);
+          const int raw_m = static_cast<int>(std::floor(value + 0.5));
+          s->mode = raw_m;
+          migrate_legacy_reverb_slot(*s);
+          if (auto& rv = reverb_[slot_inst(*s)]) {
+            rv->set_use_custom_ir(s->seg == 1);
+            rv->set_mode(s->mode);
+          }
         }
         break;
       case kParamReverbLowCutHz:
@@ -1275,6 +1280,7 @@ class ModularChain {
         init_fx(tremolo_[idx]);
         tremolo_[idx]->set_host_bpm(host_bpm_);
         break;
+      case ModuleType::kRotary: init_fx(rotary_[idx]); break;
       case ModuleType::kOctaver: init_fx(octaver_[idx]); break;
       case ModuleType::kAutoWah: init_fx(wah_[idx]); break;
       case ModuleType::kDelay:
@@ -1435,6 +1441,19 @@ class ModularChain {
         tr.set_host_bpm(host_bpm_);
         break;
       }
+      case ModuleType::kRotary: {
+        if (!rotary_[inst]) break;
+        auto& rt = *rotary_[inst];
+        rt.set_enabled(s.enabled);
+        rt.set_mode(s.mode);
+        rt.set_speed_hz(s.params[slot_param::kRotarySpeedHz]);
+        rt.set_drive_pct(s.params[slot_param::kRotaryDrive]);
+        rt.set_horn_pct(s.params[slot_param::kRotaryHorn]);
+        rt.set_mix_pct(s.params[slot_param::kRotaryMix]);
+        rt.set_fast(s.toggles[0]);
+        rt.set_brake(s.toggles[1]);
+        break;
+      }
       case ModuleType::kOctaver: {
         if (!octaver_[inst]) break;
         auto& oc = *octaver_[inst];
@@ -1483,6 +1502,7 @@ class ModularChain {
                 : 0;
         dl.set_sync(sync_div);
         dl.set_ping_pong(s.toggles[1]);
+        dl.set_duck(s.toggles[2]);
         dl.set_trails(true);
         dl.set_host_bpm(host_bpm_);
         break;
@@ -1491,6 +1511,7 @@ class ModularChain {
         if (!reverb_[inst]) break;
         auto& rv = *reverb_[inst];
         rv.set_enabled(s.enabled);
+        rv.set_use_custom_ir(s.seg == 1);
         rv.set_mode(s.mode);
         rv.set_mix_pct(s.params[slot_param::kReverbMix]);
         rv.set_decay_sec(s.params[slot_param::kReverbDecaySec]);
@@ -1499,6 +1520,7 @@ class ModularChain {
         rv.set_low_cut_hz(s.params[slot_param::kReverbLowCutHz]);
         rv.set_hi_cut_hz(s.params[slot_param::kReverbHiCutHz]);
         rv.set_damp_pct(s.params[slot_param::kReverbDamp]);
+        rv.set_character_pct(s.params[slot_param::kReverbCharacter]);
         rv.set_freeze(s.toggles[0]);
         rv.set_trails(true);
         break;
@@ -1669,6 +1691,7 @@ class ModularChain {
       case ModuleType::kChorus: if (chorus_[inst]) chorus_[inst]->snap_targets(); break;
       case ModuleType::kFlanger: if (flanger_[inst]) flanger_[inst]->snap_targets(); break;
       case ModuleType::kTremolo: if (tremolo_[inst]) tremolo_[inst]->snap_targets(); break;
+      case ModuleType::kRotary: if (rotary_[inst]) rotary_[inst]->snap_targets(); break;
       case ModuleType::kOctaver: if (octaver_[inst]) octaver_[inst]->snap_targets(); break;
       case ModuleType::kAutoWah: if (wah_[inst]) wah_[inst]->snap_targets(); break;
       case ModuleType::kDelay: if (delay_[inst]) delay_[inst]->snap_targets(); break;
@@ -1727,6 +1750,7 @@ class ModularChain {
       case ModuleType::kChorus: if (chorus_[inst]) chorus_[inst]->process(wet_l, wet_r, wet_l, wet_r, chunk); break;
       case ModuleType::kFlanger: if (flanger_[inst]) flanger_[inst]->process(wet_l, wet_r, wet_l, wet_r, chunk); break;
       case ModuleType::kTremolo: if (tremolo_[inst]) tremolo_[inst]->process(wet_l, wet_r, wet_l, wet_r, chunk); break;
+      case ModuleType::kRotary: if (rotary_[inst]) rotary_[inst]->process(wet_l, wet_r, wet_l, wet_r, chunk); break;
       case ModuleType::kOctaver: if (octaver_[inst]) octaver_[inst]->process(wet_l, wet_r, wet_l, wet_r, chunk); break;
       case ModuleType::kAutoWah: if (wah_[inst]) wah_[inst]->process(wet_l, wet_r, wet_l, wet_r, chunk); break;
       case ModuleType::kDelay:
@@ -1782,6 +1806,7 @@ class ModularChain {
   std::array<std::unique_ptr<Chorus>, kMaxFxSlots> chorus_{};
   std::array<std::unique_ptr<Flanger>, kMaxFxSlots> flanger_{};
   std::array<std::unique_ptr<Tremolo>, kMaxFxSlots> tremolo_{};
+  std::array<std::unique_ptr<Rotary>, kMaxFxSlots> rotary_{};
   std::array<std::unique_ptr<Octaver>, kMaxFxSlots> octaver_{};
   std::array<std::unique_ptr<AutoWah>, kMaxFxSlots> wah_{};
   std::array<std::unique_ptr<GraphicEq>, kMaxFxSlots> eq_{};

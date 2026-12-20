@@ -548,7 +548,7 @@ bool test_factory_assets_and_presets() {
   CHECK(rt_amp::assets::factory_amp_count() == 21);
   CHECK(rt_amp::assets::factory_ir_count() == 15);
   CHECK(rt_amp::assets::factory_fuzz_count() == 3);
-  CHECK(rt_amp::assets::kMasterPresets.size() == 53);
+  CHECK(rt_amp::assets::kMasterPresets.size() == 56);
 
   const std::vector<float> di = make_guitar_di_signal(8192);
   std::vector<float> out_l(8192, 0.0f);
@@ -1828,7 +1828,7 @@ bool test_v2_dsp_modules_and_preset_manager() {
     write_wav(rev_wav, 2u, stereo_ir);
     CHECK(shimmer.load_custom_ir_file(rev_wav));
     shimmer.commit_pending_immediately();
-    shimmer.set_mode(7);
+    shimmer.set_use_custom_ir(true);
     shimmer.process(in.data(), in.data(), s_l.data(), s_r.data(), 4096);
     CHECK(rms_db(s_l) > -50.0);
 
@@ -1838,7 +1838,7 @@ bool test_v2_dsp_modules_and_preset_manager() {
       rt_amp::dsp::SpaceVerb hot_v;
       hot_v.prepare(kSampleRate);
       hot_v.set_enabled(true);
-      hot_v.set_mode(7);
+      hot_v.set_use_custom_ir(true);
       hot_v.set_mix_pct(50.0);
       hot_v.set_predelay_ms(0.0);
       hot_v.set_damp_pct(0.0);
@@ -1909,6 +1909,7 @@ bool test_v2_dsp_modules_and_preset_manager() {
     CHECK(std::abs(dl[0] - 0.8f) <= 0.02f);
 
     // Regression 3: Shimmer strict stability even at max Decay=6.0s
+    shimmer.set_use_custom_ir(false);
     shimmer.set_mode(4);
     shimmer.set_mix_pct(100.0);
     shimmer.set_decay_sec(6.0);
@@ -2478,7 +2479,7 @@ bool test_v06_dsp_audit() {
     ir[0] = 1.0f;
     CHECK(verb.load_custom_ir_samples(ir.data(), ir.size(), 1, kSampleRate));
     verb.commit_pending_immediately();
-    verb.set_mode(7);
+    verb.set_use_custom_ir(true);
     verb.set_enabled(true);
     verb.set_mix_pct(100.0);
     verb.set_predelay_ms(0.0);
@@ -3317,12 +3318,13 @@ bool test_v07_fx_and_nam_upgrades() {
     const auto [bbd_l, bbd_r] = run_sine_delay(2, 5500.0, -12.0, 12000.0, false);
     CHECK(rms_db(dig_l, 3200, 6400) > rms_db(bbd_l, 3200, 6400) + 6.0);
 
-    // Stereo Lead Ping-Pong stereo spread + dynamic ducking (compared against unducked Digital mode)
-    auto run_sl_or_dig = [&](int mode) {
+    // Dual Tap rhythmic L/R spread + explicit global Duck toggle (compared against unducked Dual Tap)
+    auto run_dt = [&](int mode, bool duck) {
       rt_amp::dsp::StereoDelay sl;
       sl.prepare(kSampleRate);
       sl.set_enabled(true);
       sl.set_mode(mode);
+      sl.set_duck(duck);
       sl.set_mix_pct(100.0);
       sl.set_sync(0);
       sl.set_time_ms(320.0);
@@ -3338,13 +3340,13 @@ bool test_v07_fx_and_nam_upgrades() {
       sl.process(sl_in.data(), sl_in.data(), sl_l.data(), sl_r.data(), static_cast<uint32_t>(n_sl));
       return std::pair{sl_l, sl_r};
     };
-    const auto [sl_l, sl_r] = run_sl_or_dig(3);
-    const auto [dg_l, dg_r] = run_sl_or_dig(0);
+    const auto [sl_l, sl_r] = run_dt(3, true);
+    const auto [dg_l, dg_r] = run_dt(3, false);
     CHECK(null_rms_db(sl_l, sl_r, 16000) > -35.0);
     const double sl_play = rms_db(sl_l, 16000, 19800);
     const double dg_play = rms_db(dg_l, 16000, 19800);
     const double sl_bloom = rms_db(sl_l, 30000, 34500);
-    std::printf("    Stereo Lead ducking: playing=%.1f dB (Digital=%.1f dB), bloom=%.1f dB\n",
+    std::printf("    Dual Tap ducking: playing=%.1f dB (unducked=%.1f dB), bloom=%.1f dB\n",
                 sl_play, dg_play, sl_bloom);
     CHECK(dg_play > sl_play + 2.5);
     CHECK(sl_bloom > sl_play + 2.0);
@@ -6387,7 +6389,7 @@ bool test_v12_quick_fixes() {
     SpaceVerb v;
     v.prepare(kSampleRate);
     v.set_enabled(true);
-    v.set_mode(2);
+    v.set_mode(1);  // Plate (fast onset to verify 240ms pre-delay directly)
     v.set_mix_pct(100.0);
     v.set_predelay_ms(240.0);
     v.snap_targets();
@@ -8921,7 +8923,7 @@ bool test_core_dsp_audit_fixes() {
     dsp::SpaceVerb rv;
     rv.prepare(48000.0);
     rv.set_enabled(true);
-    rv.set_mode(7);  // Custom IR
+    rv.set_use_custom_ir(true);  // Dedicated IR engine (seg == 1)
     rv.set_trails(true);
     rv.set_mix_pct(60.0);
     rv.set_predelay_ms(0.0);
@@ -9383,7 +9385,7 @@ bool test_gate_parallel_and_80s_space() {
       snap.slots[3].type = dsp::ModuleType::kReverb;
       snap.slots[3].uid = 11;
       snap.slots[3].enabled = true;
-      snap.slots[3].mode = 6;
+      snap.slots[3].mode = 5;
       snap.slots[3].params = {50.0f, 0.4f, 50.0f, 0.0f, 120.0f, 16000.0f, 10.0f, 0.0f};
       snap.slots[3].toggles[1] = parallel_mode;
       chain.publish_plan(snap);
@@ -9436,12 +9438,12 @@ bool test_gate_parallel_and_80s_space() {
     }
   }
 
-  // 3) 80s Space mode (mode 6): lush open bright tail with finite output
+  // 3) Bloom mode (mode 5, replacing legacy 80s Space mode 6): lush open bright tail with finite output
   {
     dsp::SpaceVerb verb;
     verb.prepare(kSr);
     verb.set_enabled(true);
-    verb.set_mode(6);
+    verb.set_mode(5);
     verb.set_mix_pct(45.0);
     verb.set_decay_sec(4.0);
     verb.set_size_pct(70.0);
@@ -9459,7 +9461,7 @@ bool test_gate_parallel_and_80s_space() {
       verb.process(in_l.data(), in_r.data(), out_l.data(), out_r.data(), kBlk);
       for (uint32_t i = 0; i < kBlk; ++i) {
         if (!std::isfinite(out_l[i]) || !std::isfinite(out_r[i])) {
-          std::fprintf(stderr, "FAIL 80s Space: non-finite sample\n");
+          std::fprintf(stderr, "FAIL Bloom: non-finite sample\n");
           return false;
         }
         if (b >= 15) {
@@ -9468,12 +9470,12 @@ bool test_gate_parallel_and_80s_space() {
       }
     }
     if (tail_sq < 1e-3) {
-      std::fprintf(stderr, "FAIL 80s Space: tail energy too weak (%.6f)\n", tail_sq);
+      std::fprintf(stderr, "FAIL Bloom: tail energy too weak (%.6f)\n", tail_sq);
       return false;
     }
   }
 
-  std::printf("  [PASS] 4-Cable Gate Pre-FX Fix + Parallel Delay||Reverb + 80s Space Reverb Mode\n");
+  std::printf("  [PASS] 4-Cable Gate Pre-FX Fix + Parallel Delay||Reverb + Bloom Reverb Mode\n");
   return true;
 }
 
@@ -10762,10 +10764,541 @@ static bool test_r4_tuner_feedback_midi_regressions() {
   return true;
 }
 
+bool test_reverb_overhaul_phase_a() {
+  using namespace rt_amp;
+  constexpr double kSr = 48000.0;
+  constexpr uint32_t kTotal = 48000;  // 1.0 s
+
+  auto goertzel_db = [&](const std::vector<float>& buf, size_t start, size_t len, double freq) {
+    const double w = 2.0 * dsp::kPi * freq / kSr;
+    const double coeff = 2.0 * std::cos(w);
+    double s1 = 0.0, s2 = 0.0;
+    for (size_t i = 0; i < len && start + i < buf.size(); ++i) {
+      const double win = 0.5 - 0.5 * std::cos(2.0 * dsp::kPi * static_cast<double>(i) / static_cast<double>(len));
+      const double s0 = static_cast<double>(buf[start + i]) * win + coeff * s1 - s2;
+      s2 = s1;
+      s1 = s0;
+    }
+    const double pwr = std::max(1.0e-18, s1 * s1 + s2 * s2 - coeff * s1 * s2);
+    return 10.0 * std::log10(pwr / std::max(1.0, static_cast<double>(len)));
+  };
+
+  auto render_mode = [&](int mode, double char_pct, double decay_s, double freq_hz, size_t burst_len,
+                         std::vector<float>& out_l, std::vector<float>& out_r) {
+    dsp::SpaceVerb v;
+    v.prepare(kSr);
+    v.set_enabled(true);
+    v.set_use_custom_ir(false);
+    v.set_mode(mode);
+    v.set_mix_pct(100.0);
+    v.set_decay_sec(decay_s);
+    v.set_size_pct(60.0);
+    v.set_predelay_ms(0.0);
+    v.set_damp_pct(25.0);
+    v.set_low_cut_hz(80.0);
+    v.set_hi_cut_hz(9500.0);
+    v.set_character_pct(char_pct);
+    v.snap_targets();
+    std::vector<float> in(kTotal, 0.0f);
+    for (size_t i = 0; i < burst_len && i < kTotal; ++i) {
+      in[i] = static_cast<float>(0.5 * std::sin(2.0 * dsp::kPi * freq_hz * static_cast<double>(i) / kSr));
+    }
+    out_l.assign(kTotal, 0.0f);
+    out_r.assign(kTotal, 0.0f);
+    v.process(in.data(), in.data(), out_l.data(), out_r.data(), kTotal);
+    for (size_t i = 0; i < kTotal; ++i) {
+      if (!std::isfinite(out_l[i]) || !std::isfinite(out_r[i])) return false;
+    }
+    return true;
+  };
+
+  // a) All 6 DSP modes produce finite stereo audio with measurable differentiation
+  std::array<std::vector<float>, 6> l_bufs{}, r_bufs{};
+  std::array<double, 6> early_db{}, late_db{}, stereo_diff_db{};
+  for (int m = 0; m < 6; ++m) {
+    CHECK(render_mode(m, 65.0, 2.2, 440.0, 2400, l_bufs[m], r_bufs[m]));
+    early_db[m] = rms_db(l_bufs[m], 480, 2400);    // 10..50 ms
+    late_db[m] = rms_db(l_bufs[m], 12000, 28800);  // 250..600 ms
+    double diff_ss = 0.0, sum_ss = 0.0;
+    for (size_t i = 4800; i < 24000; ++i) {
+      const double d = static_cast<double>(l_bufs[m][i]) - static_cast<double>(r_bufs[m][i]);
+      const double s = static_cast<double>(l_bufs[m][i]) + static_cast<double>(r_bufs[m][i]);
+      diff_ss += d * d;
+      sum_ss += s * s;
+    }
+    stereo_diff_db[m] = 10.0 * std::log10(std::max(1e-12, diff_ss) / std::max(1e-12, sum_ss));
+    CHECK(late_db[m] > -65.0);
+  }
+
+  // Shimmer (+1 oct @ 880 Hz & +5th @ 659.25 Hz) beats Room strongly in upper harmonics
+  const double room_880 = goertzel_db(l_bufs[0], 12000, 24000, 880.0);
+  const double shim_880 = goertzel_db(l_bufs[4], 12000, 24000, 880.0);
+  const double shim_5th = goertzel_db(l_bufs[4], 12000, 24000, 440.0 * 1.4983);
+  const double room_5th = goertzel_db(l_bufs[0], 12000, 24000, 440.0 * 1.4983);
+  std::printf("    Reverb Shimmer: +1oct=%.1f dB (Room %.1f), +5th=%.1f dB (Room %.1f)\n",
+              shim_880, room_880, shim_5th, room_5th);
+  CHECK(shim_880 > room_880 + 6.0);
+  CHECK(shim_5th > room_5th + 3.0);
+
+  // Cloud has deeper/slower attack & richer tail relative to early burst than Room
+  const double room_tail_ratio = late_db[0] - early_db[0];
+  const double cloud_tail_ratio = late_db[2] - early_db[2];
+  std::printf("    Reverb Cloud vs Room tail/early: Cloud=%.1f dB vs Room=%.1f dB (S/M=%.1f vs %.1f dB)\n",
+              cloud_tail_ratio, room_tail_ratio, stereo_diff_db[2], stereo_diff_db[0]);
+  CHECK(cloud_tail_ratio > room_tail_ratio + 3.0);
+
+  // Spring bypasses input diffusers -> crisp distinct dispersive transient energy vs Cloud
+  std::vector<float> spr_l, spr_r, cld_l, cld_r;
+  CHECK(render_mode(3, 85.0, 2.0, 1200.0, 64, spr_l, spr_r));
+  CHECK(render_mode(2, 85.0, 2.0, 1200.0, 64, cld_l, cld_r));
+  const double spr_trans_db = rms_db(spr_l, 900, 4800);
+  const double cld_trans_db = rms_db(cld_l, 900, 4800);
+  std::printf("    Reverb Spring vs Cloud impulse energy [18-100ms]: Spring=%.1f dB vs Cloud=%.1f dB\n",
+              spr_trans_db, cld_trans_db);
+  CHECK(std::abs(spr_trans_db - cld_trans_db) > 1.5);
+
+  // Bloom swells upward after attack
+  const double bloom_early = rms_db(l_bufs[5], 480, 2400);    // 10..50 ms
+  const double bloom_mid = rms_db(l_bufs[5], 9600, 24000);   // 200..500 ms
+  std::printf("    Reverb Bloom swell: early=%.1f dB -> mid=%.1f dB\n", bloom_early, bloom_mid);
+  CHECK(bloom_mid > bloom_early + 2.0);
+
+  // b) Legacy migration: mode 7 -> seg=1, mode=0; mode 6 -> mode=5
+  {
+    dsp::ChainSlotState s7 = dsp::make_default_slot(dsp::ModuleType::kReverb, 1, 0, true);
+    s7.mode = 7;
+    s7.seg = 0;
+    dsp::migrate_legacy_reverb_slot(s7);
+    CHECK(s7.seg == 1 && s7.mode == 0);
+
+    dsp::ChainSlotState s6 = dsp::make_default_slot(dsp::ModuleType::kReverb, 2, 0, true);
+    s6.mode = 6;
+    s6.seg = 0;
+    dsp::migrate_legacy_reverb_slot(s6);
+    CHECK(s6.seg == 0 && s6.mode == 5);
+  }
+
+  // c) seg == 1 (IR) routes through convolution IR even when mode == 0
+  {
+    dsp::SpaceVerb rv;
+    rv.prepare(kSr);
+    rv.set_enabled(true);
+    rv.set_use_custom_ir(true);
+    rv.set_mode(0);
+    rv.set_mix_pct(100.0);
+    rv.set_predelay_ms(0.0);
+    rv.snap_targets();
+    std::vector<float> ir(2048 * 2, 0.0f);
+    ir[1000 * 2] = 0.8f;
+    ir[1000 * 2 + 1] = 0.8f;
+    CHECK(rv.load_custom_ir_samples(ir.data(), 2048, 2, kSr));
+    std::vector<float> in(2048, 0.0f), ol(2048, 0.0f), or_(2048, 0.0f);
+    in[10] = 0.5f;
+    rv.process(in.data(), in.data(), ol.data(), or_.data(), 2048);
+    double peak_ir = 0.0;
+    for (size_t i = 1005; i < 1030; ++i) peak_ir = std::max(peak_ir, static_cast<double>(std::abs(ol[i])));
+    CHECK(peak_ir > 0.03);
+  }
+
+  std::printf("  [PASS] Phase A Reverb Overhaul (DSP|IR split, 6 distinct DSP modes, Bloom swell, Shimmer oct+5th, Spring drip, legacy migration)\n");
+  return true;
+}
+
+bool test_delay_overhaul_phase_b() {
+  std::printf("[Test] Phase B Delay Overhaul (6 distinct modes + global Duck toggle)...\n");
+  constexpr double kSr = 48000.0;
+
+  // 1. All 6 modes produce finite, NaN-free audio
+  {
+    const size_t n = 48000;
+    std::vector<float> in(n, 0.0f), ol(n), or_(n);
+    for (size_t i = 0; i < 6000; ++i) {
+      in[i] = static_cast<float>(0.4 * std::sin(2.0 * rt_amp::dsp::kPi * 440.0 * static_cast<double>(i) / kSr));
+    }
+    for (int m = 0; m < 6; ++m) {
+      rt_amp::dsp::StereoDelay d;
+      d.prepare(kSr);
+      d.set_enabled(true);
+      d.set_mode(m);
+      d.set_sync(0);
+      d.set_time_ms(200.0);
+      d.set_feedback_pct(45.0);
+      d.set_mix_pct(100.0);
+      d.set_mod_pct(65.0);
+      d.set_ping_pong(false);
+      d.set_duck(false);
+      d.snap_targets();
+      d.process(in.data(), in.data(), ol.data(), or_.data(), static_cast<uint32_t>(n));
+      CHECK(all_finite(ol) && all_finite(or_));
+      const double e_db = rms_db(ol, 8000, 32000);
+      CHECK(e_db > -45.0);
+    }
+  }
+
+  // 2. Dual Tap (mode 3): R arrives at 0.75x (150ms = 7200 smp), L at 1.0x (200ms = 9600 smp)
+  {
+    const size_t n = 16000;
+    std::vector<float> in(n, 0.0f), ol(n), or_(n);
+    in[100] = 0.8f;
+    rt_amp::dsp::StereoDelay d;
+    d.prepare(kSr);
+    d.set_enabled(true);
+    d.set_mode(3);  // Dual Tap
+    d.set_sync(0);
+    d.set_time_ms(200.0);
+    d.set_feedback_pct(0.0);
+    d.set_mix_pct(100.0);
+    d.set_mod_pct(0.0);
+    d.set_ping_pong(false);
+    d.set_low_cut_hz(20.0);
+    d.set_hi_cut_hz(18000.0);
+    d.snap_targets();
+    d.process(in.data(), in.data(), ol.data(), or_.data(), static_cast<uint32_t>(n));
+    size_t pk_l = 0, pk_r = 0;
+    float max_l = 0.0f, max_r = 0.0f;
+    for (size_t i = 1000; i < n; ++i) {
+      if (std::abs(ol[i]) > max_l) { max_l = std::abs(ol[i]); pk_l = i; }
+      if (std::abs(or_[i]) > max_r) { max_r = std::abs(or_[i]); pk_r = i; }
+    }
+    std::printf("    Dual Tap impulse peaks: R=%zu (expect ~7300), L=%zu (expect ~9700)\n", pk_r, pk_l);
+    CHECK(std::abs(static_cast<int>(pk_r) - 7300) < 250);
+    CHECK(std::abs(static_cast<int>(pk_l) - 9700) < 250);
+  }
+
+  // 3. Crystal (mode 5): adds strong +1 octave spectral energy (880 Hz from 440 Hz input)
+  {
+    const size_t n = 48000;
+    std::vector<float> in(n, 0.0f), ol(n), or_(n);
+    for (size_t i = 0; i < 16000; ++i) {
+      in[i] = static_cast<float>(0.35 * std::sin(2.0 * rt_amp::dsp::kPi * 440.0 * static_cast<double>(i) / kSr));
+    }
+    rt_amp::dsp::StereoDelay d;
+    d.prepare(kSr);
+    d.set_enabled(true);
+    d.set_mode(5);  // Crystal
+    d.set_sync(0);
+    d.set_time_ms(120.0);
+    d.set_feedback_pct(40.0);
+    d.set_mix_pct(100.0);
+    d.set_mod_pct(100.0);  // Full Crystal blend
+    d.set_ping_pong(false);
+    d.set_duck(false);
+    d.snap_targets();
+    d.process(in.data(), in.data(), ol.data(), or_.data(), static_cast<uint32_t>(n));
+    const double e_440 = goertzel_db(ol, 16000, 8192, 440.0, kSr);
+    double e_880_band = -120.0;
+    for (double f = 850.0; f <= 910.0; f += 2.5) {
+      e_880_band = std::max(e_880_band, goertzel_db(ol, 16000, 8192, f, kSr));
+    }
+    std::printf("    Crystal spectral check: f0(440)=%.1f dB, +1oct_band(850-910)=%.1f dB\n", e_440, e_880_band);
+    CHECK(e_880_band > e_440 - 3.0);
+  }
+
+  // 4. Analog (mode 2) is darker than Digital (mode 0)
+  {
+    const size_t n = 16384;
+    std::vector<float> in(n, 0.0f), dig_l(n), dig_r(n), ana_l(n), ana_r(n);
+    for (size_t i = 0; i < 4000; ++i) {
+      in[i] = static_cast<float>(0.35 * std::sin(2.0 * rt_amp::dsp::kPi * 5000.0 * static_cast<double>(i) / kSr));
+    }
+    rt_amp::dsp::StereoDelay d;
+    d.prepare(kSr);
+    d.set_enabled(true);
+    d.set_sync(0);
+    d.set_time_ms(60.0);
+    d.set_feedback_pct(20.0);
+    d.set_mix_pct(100.0);
+    d.set_hi_cut_hz(14000.0);
+    d.set_mode(0);
+    d.snap_targets();
+    d.process(in.data(), in.data(), dig_l.data(), dig_r.data(), static_cast<uint32_t>(n));
+    d.reset();
+    d.set_mode(2);
+    d.snap_targets();
+    d.process(in.data(), in.data(), ana_l.data(), ana_r.data(), static_cast<uint32_t>(n));
+    const double dig_db = rms_db(dig_l, 3200, 6400);
+    const double ana_db = rms_db(ana_l, 3200, 6400);
+    std::printf("    Analog vs Digital @5kHz: Digital=%.1f dB, Analog=%.1f dB\n", dig_db, ana_db);
+    CHECK(dig_db > ana_db + 6.0);
+  }
+
+  // 5. Reverse (mode 4): produces finite reversed-envelope audio distinct from Digital
+  {
+    const size_t n = 48000;
+    std::vector<float> in(n, 0.0f), rev_l(n), rev_r(n);
+    for (size_t i = 0; i < 8000; ++i) {
+      const double env = std::exp(-static_cast<double>(i) / 1200.0);
+      in[i] = static_cast<float>(0.6 * env * std::sin(2.0 * rt_amp::dsp::kPi * 330.0 * static_cast<double>(i) / kSr));
+    }
+    rt_amp::dsp::StereoDelay d;
+    d.prepare(kSr);
+    d.set_enabled(true);
+    d.set_mode(4);
+    d.set_sync(0);
+    d.set_time_ms(220.0);
+    d.set_feedback_pct(30.0);
+    d.set_mix_pct(100.0);
+    d.snap_targets();
+    d.process(in.data(), in.data(), rev_l.data(), rev_r.data(), static_cast<uint32_t>(n));
+    CHECK(all_finite(rev_l) && all_finite(rev_r));
+    CHECK(rms_db(rev_l, 8000, 32000) > -40.0);
+  }
+
+  // 6. Global Duck toggle works identically on Digital (0) and Tape (1)
+  for (int m : {0, 1}) {
+    const size_t n = 36000;
+    std::vector<float> in(n, 0.0f), off_l(n), off_r(n), on_l(n), on_r(n);
+    for (size_t i = 0; i < 24000; ++i) {
+      in[i] = static_cast<float>(0.45 * std::sin(2.0 * rt_amp::dsp::kPi * 220.0 * static_cast<double>(i) / kSr));
+    }
+    rt_amp::dsp::StereoDelay d;
+    d.prepare(kSr);
+    d.set_enabled(true);
+    d.set_mode(m);
+    d.set_sync(0);
+    d.set_time_ms(160.0);
+    d.set_feedback_pct(40.0);
+    d.set_mix_pct(100.0);
+    d.set_duck(false);
+    d.snap_targets();
+    d.process(in.data(), in.data(), off_l.data(), off_r.data(), static_cast<uint32_t>(n));
+    d.reset();
+    d.set_duck(true);
+    d.snap_targets();
+    d.process(in.data(), in.data(), on_l.data(), on_r.data(), static_cast<uint32_t>(n));
+    const double off_db = rms_db(off_l, 14000, 23000);
+    const double on_db = rms_db(on_l, 14000, 23000);
+    std::printf("    Global Duck mode %d: OFF=%.1f dB, ON=%.1f dB (atten=%.1f dB)\n",
+                m, off_db, on_db, off_db - on_db);
+    CHECK(off_db > on_db + 6.0);
+  }
+
+  std::printf("  [PASS] Phase B Delay Overhaul (6 distinct modes, Dual Tap 0.75x, Crystal +1oct, Analog darkness, global Duck toggle)\n");
+  return true;
+}
+
+bool test_rotary_phase_c() {
+  constexpr double kSr = 48000.0;
+  constexpr uint32_t kBlock = 256;
+  constexpr size_t kTotal = 48000;  // 1.0 s
+
+  auto make_chord = [&](size_t n) {
+    std::vector<float> buf(n, 0.0f);
+    for (size_t i = 0; i < n; ++i) {
+      const double t = static_cast<double>(i) / kSr;
+      const double env = std::min(1.0, t / 0.01);
+      buf[i] = static_cast<float>(
+          env * (0.20 * std::sin(2.0 * 3.14159265358979323846 * 220.0 * t) +
+                 0.14 * std::sin(2.0 * 3.14159265358979323846 * 329.63 * t) +
+                 0.12 * std::sin(2.0 * 3.14159265358979323846 * 1318.5 * t) +
+                 0.11 * std::sin(2.0 * 3.14159265358979323846 * 2637.0 * t) +
+                 0.09 * std::sin(2.0 * 3.14159265358979323846 * 4400.0 * t)));
+    }
+    return buf;
+  };
+
+  auto render_mode = [&](int mode, double drive_pct, bool fast, bool brake,
+                         std::vector<float>& ol, std::vector<float>& or_,
+                         double& hf_ratio, double& lr_diff_rms, double& peak_jump) -> bool {
+    rt_amp::dsp::Rotary rot;
+    rot.prepare(kSr);
+    rot.set_enabled(true);
+    rot.set_mode(mode);
+    rot.set_speed_hz(6.2);
+    rot.set_drive_pct(drive_pct);
+    rot.set_horn_pct(55.0);
+    rot.set_mix_pct(100.0);
+    rot.set_fast(fast);
+    rot.set_brake(brake);
+    rot.snap_targets();
+
+    const std::vector<float> in = make_chord(kTotal);
+    ol.assign(kTotal, 0.0f);
+    or_.assign(kTotal, 0.0f);
+    for (size_t pos = 0; pos < kTotal; pos += kBlock) {
+      const uint32_t n = static_cast<uint32_t>(std::min<size_t>(kBlock, kTotal - pos));
+      rot.process(in.data() + pos, in.data() + pos, ol.data() + pos, or_.data() + pos, n);
+    }
+
+    double diff_sq = 0.0;
+    double tot_sq = 0.0;
+    double hf_sq = 0.0;
+    double max_jump = 0.0;
+    for (size_t i = 0; i < kTotal; ++i) {
+      CHECK(std::isfinite(ol[i]) && std::isfinite(or_[i]));
+      const double d = static_cast<double>(ol[i]) - static_cast<double>(or_[i]);
+      diff_sq += d * d;
+      tot_sq += 0.5 * (static_cast<double>(ol[i]) * ol[i] + static_cast<double>(or_[i]) * or_[i]);
+      if (i > 0) {
+        const double dl = static_cast<double>(ol[i]) - static_cast<double>(ol[i - 1]);
+        const double dr = static_cast<double>(or_[i]) - static_cast<double>(or_[i - 1]);
+        hf_sq += 0.5 * (dl * dl + dr * dr);
+        max_jump = std::max(max_jump, std::max(std::abs(dl), std::abs(dr)));
+      }
+    }
+    lr_diff_rms = std::sqrt(diff_sq / static_cast<double>(kTotal));
+    hf_ratio = std::sqrt(hf_sq / std::max(1.0e-12, tot_sq));
+    peak_jump = max_jump;
+    CHECK(std::sqrt(tot_sq / static_cast<double>(kTotal)) > 0.05);
+    return true;
+  };
+
+  std::vector<float> l0, r0, l1, r1, l2, r2;
+  double hf0 = 0.0, hf1 = 0.0, hf2 = 0.0;
+  double d0 = 0.0, d1 = 0.0, d2 = 0.0;
+  double j0 = 0.0, j1 = 0.0, j2 = 0.0;
+  if (!render_mode(0, 22.0, true, false, l0, r0, hf0, d0, j0)) return false;  // Classic 122
+  if (!render_mode(1, 22.0, true, false, l1, r1, hf1, d1, j1)) return false;  // Bright Horn
+  if (!render_mode(2, 22.0, true, false, l2, r2, hf2, d2, j2)) return false;  // Stereo Wide
+
+  // All 3 modes have measurable stereo L/R decorrelation and distinct spectral/width profiles.
+  std::printf("    Rotary L/R diff: Classic=%.4f, Bright=%.4f, Wide=%.4f | HF: Classic=%.4f, Bright=%.4f, Wide=%.4f\n",
+              d0, d1, d2, hf0, hf1, hf2);
+  CHECK(d0 > 0.015 && d1 > 0.015 && d2 > 0.015);
+  CHECK(d2 > d0 * 1.15);        // Stereo Wide wider than Classic 122
+  CHECK(hf1 > hf0 * 1.03);      // Bright Horn brighter than Classic 122
+
+  // Drive=85% increases harmonic content on a pure 440 Hz sine wave vs Drive=0%.
+  {
+    auto render_sine = [&](double drive_pct, double& hf_ratio_out) {
+      rt_amp::dsp::Rotary rot;
+      rot.prepare(kSr);
+      rot.set_enabled(true);
+      rot.set_mode(0);
+      rot.set_speed_hz(5.8);
+      rot.set_drive_pct(drive_pct);
+      rot.set_horn_pct(60.0);
+      rot.set_mix_pct(100.0);
+      rot.set_fast(true);
+      rot.set_brake(false);
+      rot.snap_targets();
+      std::vector<float> s_in(kTotal, 0.0f), s_l(kTotal, 0.0f), s_r(kTotal, 0.0f);
+      for (size_t i = 0; i < kTotal; ++i) {
+        s_in[i] = static_cast<float>(0.55 * std::sin(2.0 * 3.14159265358979323846 * 440.0 * i / kSr));
+      }
+      for (size_t pos = 0; pos < kTotal; pos += kBlock) {
+        const uint32_t n = static_cast<uint32_t>(std::min<size_t>(kBlock, kTotal - pos));
+        rot.process(s_in.data() + pos, s_in.data() + pos, s_l.data() + pos, s_r.data() + pos, n);
+      }
+      double hf_sq = 0.0, tot_sq = 0.0;
+      for (size_t i = 1; i < kTotal; ++i) {
+        const double d = static_cast<double>(s_l[i]) - static_cast<double>(s_l[i - 1]);
+        hf_sq += d * d;
+        tot_sq += static_cast<double>(s_l[i]) * s_l[i];
+      }
+      hf_ratio_out = std::sqrt(hf_sq / std::max(1.0e-12, tot_sq));
+    };
+    double hfd0 = 0.0, hfd85 = 0.0;
+    render_sine(0.0, hfd0);
+    render_sine(85.0, hfd85);
+    std::printf("    Rotary Drive HF ratio (440Hz sine): 0%%=%.4f vs 85%%=%.4f\n", hfd0, hfd85);
+    CHECK(hfd85 > hfd0 * 1.15);
+  }
+
+  // Fast inertia ramp speeds up smoothly without clicks; Brake ramps down toward 0.0 Hz.
+  {
+    rt_amp::dsp::Rotary rot;
+    rot.prepare(kSr);
+    rot.set_enabled(true);
+    rot.set_mode(0);
+    rot.set_speed_hz(6.0);
+    rot.set_fast(false);
+    rot.set_brake(false);
+    rot.snap_targets();
+    const double slow_horn = rot.current_horn_hz();
+    const double slow_drum = rot.current_drum_hz();
+    CHECK(slow_horn > 0.5 && slow_horn < 1.2);
+
+    const std::vector<float> in = make_chord(static_cast<size_t>(kSr * 2));
+    std::vector<float> ol(in.size(), 0.0f), or_(in.size(), 0.0f);
+    rot.set_fast(true);
+    double max_ramp_jump = 0.0;
+    for (size_t pos = 0; pos < in.size(); pos += kBlock) {
+      const uint32_t n = static_cast<uint32_t>(std::min<size_t>(kBlock, in.size() - pos));
+      rot.process(in.data() + pos, in.data() + pos, ol.data() + pos, or_.data() + pos, n);
+      for (size_t k = 0; k < n; ++k) {
+        const size_t idx = pos + k;
+        if (idx > 0) {
+          max_ramp_jump = std::max(max_ramp_jump,
+                                   std::abs(static_cast<double>(ol[idx]) - static_cast<double>(ol[idx - 1])));
+        }
+      }
+    }
+    const double fast_horn = rot.current_horn_hz();
+    const double fast_drum = rot.current_drum_hz();
+    CHECK(fast_horn > slow_horn * 4.5);
+    CHECK(fast_drum > slow_drum * 3.5);
+    CHECK(max_ramp_jump < 0.35);  // smooth click-free ramp
+
+    rot.set_brake(true);
+    for (size_t pos = 0; pos < static_cast<size_t>(kSr * 2); pos += kBlock) {
+      const uint32_t n = static_cast<uint32_t>(std::min<size_t>(kBlock, in.size() - pos));
+      rot.process(in.data() + pos, in.data() + pos, ol.data() + pos, or_.data() + pos, n);
+    }
+    CHECK(rot.current_horn_hz() < 1.0);
+    CHECK(rot.current_drum_hz() < 2.2);
+    CHECK(rot.current_horn_hz() < fast_horn * 0.25);
+    CHECK(rot.current_drum_hz() < fast_drum * 0.48);
+  }
+
+  // Verify ModularTypes descriptor & all 3 new Angelic Clean factory presets build & render.
+  CHECK(static_cast<size_t>(rt_amp::dsp::ModuleType::kRotary) == 23u);
+  CHECK(static_cast<size_t>(rt_amp::dsp::ModuleType::kCount) == 24u);
+  CHECK(rt_amp::dsp::module_type_from_json("rotary") == 23);
+  const auto& rdesc = rt_amp::dsp::module_desc(rt_amp::dsp::ModuleType::kRotary);
+  CHECK(rdesc.visible_knob_count == 4 && rdesc.mode_count == 3 && rdesc.toggle_count == 2);
+
+  const char* kNewPresets[] = {
+      "clean_angelic_cloud",
+      "clean_cathedral_crystal_shimmer",
+      "clean_liquid_leslie",
+  };
+  for (const char* key : kNewPresets) {
+    const int idx = rt_amp::assets::find_master_preset_by_key(key);
+    CHECK(idx >= 0);
+    rt_amp::dsp::ModularChainSnapshot snap{};
+    CHECK(rt_amp::assets::build_special_preset_chain(static_cast<size_t>(idx), snap));
+    CHECK(snap.count >= 4);
+
+    rt_amp::dsp::ModularChain chain;
+    chain.prepare(kSr, kBlock);
+    chain.publish_plan(snap);
+    chain.pull_published_plan_no_xfade();
+    const std::vector<float> in = make_chord(4096);
+    std::vector<float> out_l = in;
+    std::vector<float> out_r = in;
+    double energy = 0.0;
+    for (size_t pos = 0; pos < in.size(); pos += kBlock) {
+      chain.process_slots_chunk(out_l.data() + pos, out_r.data() + pos, kBlock, nullptr);
+    }
+    for (size_t i = 0; i < out_l.size(); ++i) {
+      CHECK(std::isfinite(out_l[i]) && std::isfinite(out_r[i]));
+      energy += static_cast<double>(out_l[i]) * out_l[i] + static_cast<double>(out_r[i]) * out_r[i];
+    }
+    CHECK(energy > 0.01);
+  }
+
+  // Confirm Liquid Leslie Clean preset has Rotary in Stereo Wide mode with Fast OFF.
+  {
+    const int idx = rt_amp::assets::find_master_preset_by_key("clean_liquid_leslie");
+    rt_amp::dsp::ModularChainSnapshot snap{};
+    CHECK(rt_amp::assets::build_special_preset_chain(static_cast<size_t>(idx), snap));
+    const int r_idx = snap.find_first_index(rt_amp::dsp::ModuleType::kRotary);
+    CHECK(r_idx >= 0);
+    CHECK(snap.slots[static_cast<size_t>(r_idx)].mode == 2);
+    CHECK(!snap.slots[static_cast<size_t>(r_idx)].toggles[0]);
+  }
+
+  std::printf("  [PASS] Phase C Rotary (Classic 122 / Bright Horn / Stereo Wide, Inertia, Brake, Drive, 3 Angelic Presets)\n");
+  return true;
+}
+
 int main() {
   std::setvbuf(stdout, nullptr, _IONBF, 0);
   std::setvbuf(stderr, nullptr, _IONBF, 0);
   std::printf("Running RT Amp v2 DSP, Asset & GUI Contract Tests...\n");
+  if (!test_reverb_overhaul_phase_a()) return 1;
+  if (!test_delay_overhaul_phase_b()) return 1;
   if (!test_bass_driver_and_multiband_drive()) return 1;
   if (!test_eq_mid_side_and_tape_lofi()) return 1;
   if (!test_pitch_tracker_octaver_and_guitar_synth()) return 1;
@@ -10809,6 +11342,7 @@ int main() {
   if (!test_cab_nam_support()) return 1;
   if (!test_fast_deterministic_reset()) return 1;
   if (!test_r4_tuner_feedback_midi_regressions()) return 1;
+  if (!test_rotary_phase_c()) return 1;
 
   std::printf("ALL V2 C++ DSP, ASSET & GUI CONTRACT TESTS PASSED!\n");
   return 0;

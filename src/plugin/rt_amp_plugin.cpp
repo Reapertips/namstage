@@ -208,9 +208,9 @@ const char* delay_mode_label(int idx) noexcept {
     case 0: return "Digital";
     case 1: return "Tape";
     case 2: return "Analog";
-    case 3: return "Stereo Lead";
+    case 3: return "Dual Tap";
     case 4: return "Reverse";
-    default: return "Ducking";
+    default: return "Crystal";
   }
 }
 
@@ -228,10 +228,10 @@ const char* comp_model_label(int idx) noexcept {
 }
 
 const char* reverb_mode_label(int idx) noexcept {
-  if (idx >= 7) {
-    return "Custom IR";
+  if (idx >= 6) {
+    return assets::kReverbModeNames[5];
   }
-  const size_t i = static_cast<size_t>(std::clamp(idx, 0, 6));
+  const size_t i = static_cast<size_t>(std::clamp(idx, 0, 5));
   return assets::kReverbModeNames[i];
 }
 
@@ -2491,8 +2491,20 @@ class RtAmpPlugin final : public ui::UiHostBridge {
     const auto& desc = dsp::module_desc(s.type);
     const int max_m = (s.type == dsp::ModuleType::kDrive) ? 8
                       : ((s.type == dsp::ModuleType::kFuzz) ? 7
-                         : (s.type == dsp::ModuleType::kReverb ? 7
+                         : (s.type == dsp::ModuleType::kReverb ? 5
                             : std::max(0, static_cast<int>(desc.mode_count) - 1)));
+    if (s.type == dsp::ModuleType::kReverb && mode >= 7) {
+      s.seg = 1;
+      s.mode = 0;
+      mark_rig_modified_locked();
+      if (is_b) {
+        publish_chain_b_locked();
+      } else {
+        dsp_.publish_chain_plan(chain_snap_);
+        if (!active_.load(std::memory_order_acquire)) dsp_.pull_published_plan_no_xfade();
+      }
+      return;
+    }
     const int32_t clamped = std::clamp(mode, 0, max_m);
     if (s.mode == clamped) return;
     s.mode = clamped;
@@ -3003,7 +3015,7 @@ class RtAmpPlugin final : public ui::UiHostBridge {
               ensure_stored();
               reverb_b_ir_path_ = stored_path;
               if (const int idx = chain_b_snap_.find_first_index(dsp::ModuleType::kReverb); idx >= 0) {
-                chain_b_snap_.slots[static_cast<size_t>(idx)].mode = 7;
+                chain_b_snap_.slots[static_cast<size_t>(idx)].seg = 1;
                 chain_b_snap_.slots[static_cast<size_t>(idx)].enabled = true;
               }
               loaded = true;
@@ -3092,7 +3104,16 @@ class RtAmpPlugin final : public ui::UiHostBridge {
       }
       preset_dirty_.store(true, std::memory_order_relaxed);
       if (slot == ui::CustomSlot::kReverbIr) {
-        set_param_from_ui(kParamReverbMode, 7.0);
+        {
+          std::lock_guard<std::recursive_mutex> lk(asset_mutex_);
+          if (const int idx = chain_snap_.find_first_index(dsp::ModuleType::kReverb); idx >= 0) {
+            auto& rs = chain_snap_.slots[static_cast<size_t>(idx)];
+            rs.seg = 1;
+            rs.enabled = true;
+            dsp_.publish_chain_plan(chain_snap_);
+            if (!active_.load(std::memory_order_acquire)) dsp_.pull_published_plan_no_xfade();
+          }
+        }
         set_param_from_ui(kParamReverbEnable, 1.0);
       } else if (slot == ui::CustomSlot::kCompNam) {
         set_param_from_ui(kParamCompEnable, 1.0);
@@ -6249,7 +6270,7 @@ class RtAmpPlugin final : public ui::UiHostBridge {
             reverb_b_ir_path_.clear();
             dsp_.clear_chain_b_reverb_ir();
             if (const int idx = chain_b_snap_.find_first_index(dsp::ModuleType::kReverb); idx >= 0) {
-              chain_b_snap_.slots[static_cast<size_t>(idx)].mode = 0;
+              chain_b_snap_.slots[static_cast<size_t>(idx)].seg = 0;
             }
             break;
         }
@@ -6311,7 +6332,11 @@ class RtAmpPlugin final : public ui::UiHostBridge {
           ext_path_active_mask_.fetch_and(static_cast<uint8_t>(~kDirtyReverbIr),
                                            std::memory_order_release);
           dsp_.clear_reverb_ir();
-          set_param_from_ui(kParamReverbMode, 0.0);
+          if (const int idx = chain_snap_.find_first_index(dsp::ModuleType::kReverb); idx >= 0) {
+            chain_snap_.slots[static_cast<size_t>(idx)].seg = 0;
+            dsp_.publish_chain_plan(chain_snap_);
+            if (!active_.load(std::memory_order_acquire)) dsp_.pull_published_plan_no_xfade();
+          }
           break;
       }
       if (!active_.load(std::memory_order_acquire)) {
@@ -11121,6 +11146,7 @@ class RtAmpPlugin final : public ui::UiHostBridge {
         s.params[dsp::slot_param::kReverbHiCutHz] = pval(kParamReverbHiCutHz);
         s.params[dsp::slot_param::kReverbDamp] = pval(kParamReverbDamp);
         s.mode = static_cast<int>(std::floor(pval(kParamReverbMode) + 0.5));
+        dsp::migrate_legacy_reverb_slot(s);
         s.toggles[0] = (pval(kParamReverbFreeze) >= 0.5);
         break;
       case dsp::ModuleType::kFuzz:
@@ -11308,7 +11334,12 @@ class RtAmpPlugin final : public ui::UiHostBridge {
       case kParamReverbDecaySec: if (auto* s = find_first(dsp::ModuleType::kReverb)) s->params[dsp::slot_param::kReverbDecaySec] = value; break;
       case kParamReverbPreDelayMs: if (auto* s = find_first(dsp::ModuleType::kReverb)) s->params[dsp::slot_param::kReverbPreDelayMs] = value; break;
       case kParamReverbDamp: if (auto* s = find_first(dsp::ModuleType::kReverb)) s->params[dsp::slot_param::kReverbDamp] = value; break;
-      case kParamReverbMode: if (auto* s = find_first(dsp::ModuleType::kReverb)) s->mode = static_cast<int>(std::floor(value + 0.5)); break;
+      case kParamReverbMode:
+        if (auto* s = find_first(dsp::ModuleType::kReverb)) {
+          s->mode = static_cast<int>(std::floor(value + 0.5));
+          dsp::migrate_legacy_reverb_slot(*s);
+        }
+        break;
       case kParamReverbLowCutHz: if (auto* s = find_first(dsp::ModuleType::kReverb)) s->params[dsp::slot_param::kReverbLowCutHz] = value; break;
       case kParamReverbHiCutHz: if (auto* s = find_first(dsp::ModuleType::kReverb)) s->params[dsp::slot_param::kReverbHiCutHz] = value; break;
       case kParamReverbFreeze: if (auto* s = find_first(dsp::ModuleType::kReverb)) s->toggles[0] = (value >= 0.5); break;
@@ -11502,6 +11533,7 @@ class RtAmpPlugin final : public ui::UiHostBridge {
       s.params[dsp::slot_param::kReverbHiCutHz] = pval(kParamReverbHiCutHz);
       s.params[dsp::slot_param::kReverbDamp] = pval(kParamReverbDamp);
       s.mode = static_cast<int>(std::floor(pval(kParamReverbMode) + 0.5));
+      dsp::migrate_legacy_reverb_slot(s);
       s.toggles[0] = (pval(kParamReverbFreeze) >= 0.5);
     }
     if (include_eq && eq_post) push_eq();
@@ -11631,6 +11663,7 @@ class RtAmpPlugin final : public ui::UiHostBridge {
                                obj.value("enabled", true));
     s.mode = obj.value("mode", s.mode);
     s.seg = obj.value("seg", s.seg);
+    dsp::migrate_legacy_reverb_slot(s);
     s.shared_bus = dsp::is_core_module(t)
         ? 0u
         : static_cast<uint8_t>(std::clamp(obj.value("shared_bus", 0), 0, 2));
@@ -11995,6 +12028,16 @@ class RtAmpPlugin final : public ui::UiHostBridge {
       ss.enabled = js.value("enabled", true);
       ss.mode = js.value("mode", 0);
       ss.seg = js.value("seg", 0);
+      if (ss.type == static_cast<uint8_t>(dsp::ModuleType::kReverb)) {
+        if (ss.mode == 7) {
+          ss.seg = 1;
+          ss.mode = 0;
+        } else if (ss.mode == 6) {
+          ss.mode = 5;
+        }
+        ss.seg = std::clamp(ss.seg, 0, 1);
+        ss.mode = std::clamp(ss.mode, 0, 5);
+      }
       ss.asset_idx = js.value("asset_idx", 0);
       ss.asset_idx_b = js.value("asset_idx_b", 0);
       ss.custom_path = js.value("custom_path", std::string());
@@ -15009,7 +15052,7 @@ class RtAmpPlugin final : public ui::UiHostBridge {
     const bool is_amp_only = (gear_lo == "amp");
     const bool is_ir = (ext == ".wav") || (fmt_lo == "ir") ||
                        (gear_lo == "cab" || gear_lo == "ir" || is_space);
-    // T8/T9: IR pedals/outboard/spaces/experimental route to Reverb (Custom IR) so they never overwrite Cab A
+    // T8/T9: IR pedals/outboard/spaces/experimental route to Reverb (IR engine) so they never overwrite Cab A
     const bool is_reverb_ir =
         is_ir && (is_space || is_experimental || gear_lo == "pedal" || gear_lo == "outboard");
     const bool is_pedal =
@@ -15038,11 +15081,8 @@ class RtAmpPlugin final : public ui::UiHostBridge {
       const bool ok = load_custom_file(ui::CustomSlot::kReverbIr, pl.path);
       if (ok) {
         if (rev_uid > 0) {
-          set_slot_mode(rev_uid, 7);
+          set_slot_seg(rev_uid, 1);
           set_slot_enabled(rev_uid, true);
-        }
-        if (!is_dual_enabled_atomic() || active_edit_chain_ == 0) {
-          set_param_from_ui(kParamReverbMode, 7.0);
         }
         finish_meta(2u, rev_uid);
       }
