@@ -887,20 +887,24 @@ void draw_icon_rotary(BLContext& ctx, float x, float y, float sz, uint32_t col) 
   const float s = sz / 24.0f;
   const float cx = x + 12.0f * s;
   const float cy = y + 12.0f * s;
-  set_icon_stroke(ctx, 1.9f * s);
-  // Two separate spinning horn motion arcs (no connecting chord).
-  BLPath arc1;
-  arc1.arc_to(cx, cy, 8.0f * s, 8.0f * s, -2.55, 1.85, true);
-  ctx.stroke_path(arc1, rgba(col));
-  BLPath arc2;
-  arc2.arc_to(cx, cy, 8.0f * s, 8.0f * s, 0.59, 1.85, true);
-  ctx.stroke_path(arc2, rgba(col));
-  // Opposing inner rotor horn bar & center hub.
-  BLPath rotor;
-  rotor.move_to(cx - 4.0f * s, cy - 1.1f * s);
-  rotor.line_to(cx + 4.0f * s, cy + 1.1f * s);
-  ctx.stroke_path(rotor, rgba(col));
-  ctx.fill_circle(BLCircle(cx, cy, 2.0f * s), rgba(col));
+  set_icon_stroke(ctx, 1.95f * s);
+  // 3-blade Doppler turbine swirl around center hub.
+  BLPath b1;
+  b1.move_to(x + 12.0f * s, y + 10.0f * s);
+  b1.cubic_to(x + 12.0f * s, y + 6.2f * s, x + 15.2f * s, y + 4.2f * s, x + 18.2f * s,
+              y + 5.8f * s);
+  ctx.stroke_path(b1, rgba(col));
+  BLPath b2;
+  b2.move_to(x + 13.7f * s, y + 13.0f * s);
+  b2.cubic_to(x + 17.0f * s, y + 14.9f * s, x + 17.1f * s, y + 18.6f * s, x + 14.3f * s,
+              y + 20.4f * s);
+  ctx.stroke_path(b2, rgba(col));
+  BLPath b3;
+  b3.move_to(x + 10.3f * s, y + 13.0f * s);
+  b3.cubic_to(x + 7.0f * s, y + 14.9f * s, x + 4.2f * s, y + 13.0f * s, x + 4.5f * s,
+              y + 9.6f * s);
+  ctx.stroke_path(b3, rgba(col));
+  ctx.fill_circle(BLCircle(cx, cy, 2.2f * s), rgba(col));
 }
 
 void draw_icon_octaver(BLContext& ctx, float x, float y, float sz, uint32_t col) {
@@ -12505,7 +12509,7 @@ void UiRenderer::draw_pedal_surface_mark(BLContext& ctx, const UiRect& r, float 
       case dsp::ModuleType::kDelay:    sr = 182; sg = 212; sb = 255; sa = 0.11f; break;
       case dsp::ModuleType::kFuzz:     sr = 255; sg = 192; sb = 198; sa = 0.10f; break;
       case dsp::ModuleType::kTremolo:  sr = 255; sg = 212; sb = 184; sa = 0.10f; break;
-      case dsp::ModuleType::kRotary:   sr = 255; sg = 222; sb = 180; sa = 0.11f; break;
+      case dsp::ModuleType::kRotary:   sr = 255; sg = 214; sb = 196; sa = 0.11f; break;
       case dsp::ModuleType::kChorus:   sr = 182; sg = 232; sb = 255; sa = 0.11f; break;
       case dsp::ModuleType::kPhaser:   sr = 255; sg = 212; sb = 174; sa = 0.11f; break;
       case dsp::ModuleType::kFlanger:  sr = 210; sg = 230; sb = 255; sa = 0.11f; break;
@@ -12619,15 +12623,17 @@ void UiRenderer::draw_pedal_surface_mark(BLContext& ctx, const UiRect& r, float 
       break;
     }
     case dsp::ModuleType::kRotary: {
-      const float cx = w * 0.50f;
-      const float cy = h * 0.44f;
-      const float sc = w / 210.0f;
-      mctx.set_stroke_width(14.0f * sc);
-      mctx.stroke_circle(BLCircle(cx, cy, 46.0f * sc), col_a(255, 206, 152, 0.08f));
-      mctx.set_stroke_width(10.0f * sc);
-      mctx.stroke_circle(BLCircle(cx, cy, 78.0f * sc), col_a(255, 206, 152, 0.055f));
-      mctx.set_stroke_width(6.0f * sc);
-      mctx.stroke_circle(BLCircle(cx, cy, 108.0f * sc), col_a(0, 0, 0, 0.10f));
+      // Symmetric cropped orbital bands (exact L/R mirror symmetry, ~44% playground visibility)
+      const float sc = w / 208.0f;
+      const float cy = py(172.0f, 362.0f);
+      const float lx = px(-14.0f, 208.0f);
+      const float rx = px(222.0f, 208.0f);
+      mctx.set_stroke_width(25.0f * sc);
+      mctx.stroke_circle(BLCircle(lx, cy, 144.0f * sc), col_a(255, 192, 162, 0.28f));
+      mctx.stroke_circle(BLCircle(rx, cy, 144.0f * sc), col_a(255, 192, 162, 0.28f));
+      mctx.set_stroke_width(15.0f * sc);
+      mctx.stroke_circle(BLCircle(lx, cy, 98.0f * sc), col_a(0, 0, 0, 0.36f));
+      mctx.stroke_circle(BLCircle(rx, cy, 98.0f * sc), col_a(0, 0, 0, 0.36f));
       break;
     }
     case dsp::ModuleType::kChorus: {

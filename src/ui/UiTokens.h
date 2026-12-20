@@ -410,9 +410,9 @@ inline ModuleFamilyPalette module_family_palette(dsp::ModuleType type) noexcept 
       return {0xFF42342C, 0xFF2C231E, 0xFF1F1915, 0xFFAD6F4A, 0xFFC9855C, 0xFFD8A07E,
               0x26C9855C, 0x62C9855C, 0xFFFADAC7, 0xFFDB966C, 0xFF945C3B, 0x74DB966C};
     case dsp::ModuleType::kRotary:
-      // v6 Anodized Warm Walnut-Copper Leslie cabinet finish
-      return {0xFF3E3129, 0xFF28201B, 0xFF1B1512, 0xFFB07846, 0xFFD08F54, 0xFFE3B17C,
-              0x26D08F54, 0x62D08F54, 0xFFFCE2C5, 0xFFE39E62, 0xFF8F5C30, 0x74E39E62};
+      // v6 Anodized Burnished Burgundy-Bronze + Champagne Copper rotary finish
+      return {0xFF40272B, 0xFF2A191C, 0xFF1B1012, 0xFFB87048, 0xFFD6895E, 0xFFF0B38E,
+              0x26D6895E, 0x62D6895E, 0xFFFFE4D6, 0xFFF2A87A, 0xFF9C5430, 0x74F2A87A};
 
     // Batch 3 — Modulation & Filter (v6 lifted warm-charcoal anodized)
     case dsp::ModuleType::kChorus:
