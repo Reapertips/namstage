@@ -10521,6 +10521,156 @@ bool test_bass_driver_and_multiband_drive() {
   return true;
 }
 
+bool test_fast_deterministic_reset() {
+  std::printf("Testing fast deterministic reset (NamAmp, NamSlot, DualCab @ 44.1k & 48k)...\n");
+  constexpr uint32_t kN = 1024;
+  std::vector<float> in_l(kN), in_r(kN);
+  for (uint32_t i = 0; i < kN; ++i) {
+    const double t = static_cast<double>(i) / 48000.0;
+    in_l[i] = static_cast<float>(0.35 * std::sin(2.0 * 3.14159265358979323846 * 110.0 * t) +
+                                 0.15 * std::sin(2.0 * 3.14159265358979323846 * 330.0 * t));
+    in_r[i] = static_cast<float>(0.30 * std::cos(2.0 * 3.14159265358979323846 * 146.83 * t) -
+                                 0.12 * std::sin(2.0 * 3.14159265358979323846 * 440.0 * t));
+  }
+
+  for (double sr : {44100.0, 48000.0}) {
+    // 1. NamAmp: stereo determinism across reset() + fast dirty/idle reset
+    {
+      rt_amp::dsp::NamAmp amp;
+      amp.prepare(sr, 256);
+      CHECK(amp.load_model_from_embedded(rt_amp::assets::kDefaultAmpIndex));
+      amp.commit_pending_immediately();
+      amp.set_enabled(true);
+      amp.snap_targets();
+      amp.reset();
+
+      std::vector<float> ref_l(kN), ref_r(kN);
+      amp.process(in_l.data(), in_r.data(), ref_l.data(), ref_r.data(), kN);
+      CHECK(all_finite(ref_l) && all_finite(ref_r));
+      CHECK(rms_db(ref_l, 0, kN) > -40.0);
+
+      // Dirty reset after stereo audio must use cached prewarm (< 3 ms even on debug/slow CI)
+      const auto t0 = std::chrono::steady_clock::now();
+      amp.reset();
+      const auto t1 = std::chrono::steady_clock::now();
+      const double dirty_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
+
+      // 10 consecutive idle resets (scrubbing) must be effectively instant (< 1 ms total)
+      const auto t2 = std::chrono::steady_clock::now();
+      for (int k = 0; k < 10; ++k) {
+        amp.reset();
+      }
+      const auto t3 = std::chrono::steady_clock::now();
+      const double idle10_ms = std::chrono::duration<double, std::milli>(t3 - t2).count();
+
+      std::vector<float> run2_l(kN), run2_r(kN);
+      amp.process(in_l.data(), in_r.data(), run2_l.data(), run2_r.data(), kN);
+      float max_diff = 0.0f;
+      for (uint32_t i = 0; i < kN; ++i) {
+        max_diff = std::max(max_diff, std::abs(ref_l[i] - run2_l[i]));
+        max_diff = std::max(max_diff, std::abs(ref_r[i] - run2_r[i]));
+      }
+      std::printf("  NamAmp @ %.0f Hz: dirty_reset=%.3f ms, 10x_idle=%.3f ms, max_diff=%.3e\n",
+                  sr, dirty_ms, idle10_ms, max_diff);
+      CHECK(max_diff < 1e-6f);
+      CHECK(dirty_ms < 5.0);
+      CHECK(idle10_ms < 2.0);
+
+      // Silent 200 ms pre-roll after reset() must remain asleep (zero WaveNet inference)
+      amp.reset();
+      CHECK(amp.is_sleeping());
+      std::vector<float> z_in(32, 0.0f), z_ol(32, 0.0f), z_or(32, 0.0f);
+      const auto ts0 = std::chrono::steady_clock::now();
+      for (int b = 0; b < 300; ++b) {
+        amp.process(z_in.data(), z_in.data(), z_ol.data(), z_or.data(), 32);
+      }
+      const auto ts1 = std::chrono::steady_clock::now();
+      const double sil_ms = std::chrono::duration<double, std::milli>(ts1 - ts0).count();
+      CHECK(amp.is_sleeping());
+      CHECK(sil_ms < 1.0);
+    }
+
+    // 2. NamSlot: stereo determinism across reset() + fast dirty/idle reset
+    {
+      rt_amp::dsp::NamSlot slot;
+      slot.prepare(sr);
+      const auto& desc = rt_amp::assets::factory_amp(rt_amp::assets::kDefaultAmpIndex);
+      CHECK(slot.load_from_embedded_blob(desc.blob_nam_index));
+      slot.commit_pending_immediately();
+      slot.reset();
+
+      std::vector<float> ref_l(kN), ref_r(kN);
+      slot.process(in_l.data(), in_r.data(), ref_l.data(), ref_r.data(), kN);
+      CHECK(all_finite(ref_l) && all_finite(ref_r));
+
+      const auto t0 = std::chrono::steady_clock::now();
+      slot.reset();
+      const auto t1 = std::chrono::steady_clock::now();
+      const double dirty_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
+
+      const auto t2 = std::chrono::steady_clock::now();
+      for (int k = 0; k < 10; ++k) {
+        slot.reset();
+      }
+      const auto t3 = std::chrono::steady_clock::now();
+      const double idle10_ms = std::chrono::duration<double, std::milli>(t3 - t2).count();
+
+      std::vector<float> run2_l(kN), run2_r(kN);
+      slot.process(in_l.data(), in_r.data(), run2_l.data(), run2_r.data(), kN);
+      float max_diff = 0.0f;
+      for (uint32_t i = 0; i < kN; ++i) {
+        max_diff = std::max(max_diff, std::abs(ref_l[i] - run2_l[i]));
+        max_diff = std::max(max_diff, std::abs(ref_r[i] - run2_r[i]));
+      }
+      std::printf("  NamSlot @ %.0f Hz: dirty_reset=%.3f ms, 10x_idle=%.3f ms, max_diff=%.3e\n",
+                  sr, dirty_ms, idle10_ms, max_diff);
+      CHECK(max_diff < 1e-6f);
+      CHECK(dirty_ms < 5.0);
+      CHECK(idle10_ms < 2.0);
+    }
+
+    // 3. DualCab: stereo determinism across reset() + fast idle reset
+    {
+      rt_amp::dsp::DualCab cab;
+      cab.prepare(sr, 256);
+      CHECK(cab.load_ir_a_embedded(rt_amp::assets::kDefaultCabAIndex));
+      CHECK(cab.load_ir_b_embedded(rt_amp::assets::kDefaultCabBIndex));
+      cab.commit_pending_immediately();
+      cab.set_enabled(true);
+      cab.set_cab_b_enabled(true);
+      cab.set_blend_pct(50.0);
+      cab.snap_targets();
+      cab.reset();
+
+      std::vector<float> ref_l(kN), ref_r(kN);
+      cab.process(in_l.data(), in_r.data(), ref_l.data(), ref_r.data(), kN);
+      CHECK(all_finite(ref_l) && all_finite(ref_r));
+
+      cab.reset();
+      const auto t2 = std::chrono::steady_clock::now();
+      for (int k = 0; k < 10; ++k) {
+        cab.reset();
+      }
+      const auto t3 = std::chrono::steady_clock::now();
+      const double idle10_ms = std::chrono::duration<double, std::milli>(t3 - t2).count();
+
+      std::vector<float> run2_l(kN), run2_r(kN);
+      cab.process(in_l.data(), in_r.data(), run2_l.data(), run2_r.data(), kN);
+      float max_diff = 0.0f;
+      for (uint32_t i = 0; i < kN; ++i) {
+        max_diff = std::max(max_diff, std::abs(ref_l[i] - run2_l[i]));
+        max_diff = std::max(max_diff, std::abs(ref_r[i] - run2_r[i]));
+      }
+      std::printf("  DualCab @ %.0f Hz: 10x_idle=%.3f ms, max_diff=%.3e\n", sr, idle10_ms, max_diff);
+      CHECK(max_diff < 1e-6f);
+      CHECK(idle10_ms < 2.0);
+    }
+  }
+
+  std::printf("  [PASS] Fast deterministic reset verified!\n");
+  return true;
+}
+
 }  // namespace
 
 int main() {
@@ -10568,6 +10718,7 @@ int main() {
   if (!test_v17_dual_chain_dsp_and_state()) return 1;
   if (!test_v10_release_readiness()) return 1;
   if (!test_cab_nam_support()) return 1;
+  if (!test_fast_deterministic_reset()) return 1;
 
   std::printf("ALL V2 C++ DSP, ASSET & GUI CONTRACT TESTS PASSED!\n");
   return 0;

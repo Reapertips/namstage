@@ -178,6 +178,7 @@ class StereoDelay {
 
       if (sending && (std::abs(raw_l) >= kSleepThreshold || std::abs(raw_r) >= kSleepThreshold)) {
         is_sleeping_ = false;
+        tail_dirty_ = true;
         sleep_cnt_ = 0;
       }
 
@@ -431,6 +432,11 @@ class StereoDelay {
   }
 
   void clear_tail_state() noexcept {
+    if (!tail_dirty_) {
+      sleep_cnt_ = 0;
+      is_sleeping_ = true;
+      return;
+    }
     std::fill(buf_l_.begin(), buf_l_.end(), 0.0);
     std::fill(buf_r_.begin(), buf_r_.end(), 0.0);
     in_hp_l_ = 0.0;
@@ -446,6 +452,7 @@ class StereoDelay {
     dm_cos_ = 0.0;
     sleep_cnt_ = 0;
     is_sleeping_ = true;
+    tail_dirty_ = false;
   }
 
   static void compute_mix_gains(double en, double mix, double& dry_g, double& wet_g) noexcept {
@@ -626,6 +633,7 @@ class StereoDelay {
   uint32_t sleep_cnt_ = 0;
   uint32_t sleep_hold_ = 120000;
   bool is_sleeping_ = false;
+  bool tail_dirty_ = true;
   bool cleared_on_bypass_ = false;
   bool trails_ = false;
 };

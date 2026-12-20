@@ -395,6 +395,7 @@ class SpaceVerb {
 
       if (sending && (freeze_ || std::abs(raw_l) >= kSleepThreshold || std::abs(raw_r) >= kSleepThreshold)) {
         is_sleeping_ = false;
+        algo_dirty_ = true;
         sleep_cnt_ = 0;
       }
 
@@ -674,6 +675,11 @@ class SpaceVerb {
 
  private:
   void clear_algo_tail_state() noexcept {
+    if (!algo_dirty_) {
+      sleep_cnt_ = 0;
+      is_sleeping_ = false;
+      return;
+    }
     for (auto& buf : ap_in_l_) {
       std::fill(buf.begin(), buf.end(), 0.0);
     }
@@ -725,6 +731,7 @@ class SpaceVerb {
     wet_mud_r_.reset();
     sleep_cnt_ = 0;
     is_sleeping_ = false;
+    algo_dirty_ = false;
   }
 
   static std::array<double, kFdnChannels> fwht16(
@@ -1546,6 +1553,7 @@ class SpaceVerb {
   uint32_t sleep_cnt_ = 0;
   uint32_t sleep_hold_ = 72000;
   bool is_sleeping_ = false;
+  bool algo_dirty_ = true;
   bool cleared_on_bypass_ = false;
   bool trails_ = false;
 

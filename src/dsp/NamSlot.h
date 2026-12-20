@@ -60,7 +60,7 @@ class NamSlot {
     stereo_warm_pos_ = 0;
     stereo_warm_len_ = 0;
     sleep_cnt_ = 0;
-    is_sleeping_ = false;
+    is_sleeping_ = true;
     fade_pos_ = fade_len_;
     if (fading_model_) {
       retired_.retire(fading_model_);
@@ -79,11 +79,13 @@ class NamSlot {
       auto pair = std::make_unique<ModelPair>();
       nam::DspLoadOptions opts;
       opts.prewarm = true;
-      pair->left = nam::get_dsp(path, opts);
+      nam::dspData cfg_l;
+      pair->left = nam::get_dsp(path, cfg_l, opts);
       pair->right = nam::get_dsp(path, opts);
       if (!pair->left || !pair->right) {
         return false;
       }
+      pair->cached_prewarm = supports_cached_prewarm(cfg_l);
       pair->input_gain_comp = compute_input_level_comp(*pair->left);
       pair->output_gain_comp = compute_level_comp(*pair->left);
       configure_pair(*pair, sample_rate_);
@@ -122,6 +124,7 @@ class NamSlot {
       if (!pair->left || !pair->right) {
         return false;
       }
+      pair->cached_prewarm = true;
       pair->input_gain_comp = db_to_linear(input_trim_db);
       pair->output_gain_comp =
           compute_level_comp(*pair->left) * db_to_linear(output_trim_db);
@@ -256,20 +259,40 @@ class NamSlot {
     double output_gain_comp = 1.0;
     double dc_offset = 0.0;
     double model_sr = 48000.0;
+    bool cached_prewarm = false;
+    bool left_dirty = false;
+    bool right_dirty = false;
     NamResamplerPair resampler;
   };
+
+  static bool supports_cached_prewarm(const nam::dspData& data) noexcept {
+    if (data.architecture != "WaveNet") {
+      return false;
+    }
+    if (data.config.is_object()) {
+      const auto cond_it = data.config.find("condition_dsp");
+      if (cond_it != data.config.end() && !cond_it->is_null()) {
+        return false;
+      }
+    }
+    return true;
+  }
 
   static void configure_pair(ModelPair& pair, double host_sr) {
     const double esr = pair.left ? pair.left->GetExpectedSampleRate() : -1.0;
     pair.model_sr = (esr > 1000.0) ? esr : host_sr;
     if (pair.left) {
+      pair.left->SetPrewarmOnReset(true);
       pair.left->Reset(pair.model_sr, static_cast<int>(kChunkSize));
     }
     if (pair.right) {
+      pair.right->SetPrewarmOnReset(true);
       pair.right->Reset(pair.model_sr, static_cast<int>(kChunkSize));
     }
     pair.resampler.configure(host_sr, pair.model_sr);
     calibrate_dc_offset(pair);
+    pair.left_dirty = false;
+    pair.right_dirty = false;
   }
 
   static void flush_model_pair(ModelPair* pair) noexcept {
@@ -277,18 +300,44 @@ class NamSlot {
       return;
     }
     pair->resampler.reset();
+    const bool need_l = (pair->left != nullptr) && pair->left_dirty;
+    const bool need_r = (pair->right != nullptr) && pair->right_dirty;
+    if (!need_l && !need_r) {
+      return;
+    }
+    if (pair->cached_prewarm) {
+      if (need_l) {
+        pair->left->prewarm();
+        pair->left_dirty = false;
+      }
+      if (need_r) {
+        pair->right->prewarm();
+        pair->right_dirty = false;
+      }
+      return;
+    }
     std::array<NAM_SAMPLE, kChunkSize> zero_in{};
     std::array<NAM_SAMPLE, kChunkSize> tmp_out{};
     NAM_SAMPLE* in_ptrs[1] = {zero_in.data()};
     NAM_SAMPLE* out_ptrs[1] = {tmp_out.data()};
-    for (int iter = 0; iter < 32; ++iter) {
-      if (pair->left) {
+    const int req_samples = std::max(
+        need_l ? pair->left->GetPrewarmSamples() : 0,
+        need_r ? pair->right->GetPrewarmSamples() : 0);
+    const int flush_chunks = std::clamp(
+        (req_samples > 0)
+            ? ((req_samples + static_cast<int>(kChunkSize) - 1) / static_cast<int>(kChunkSize))
+            : 32,
+        1, 32);
+    for (int iter = 0; iter < flush_chunks; ++iter) {
+      if (need_l) {
         pair->left->process(in_ptrs, out_ptrs, static_cast<int>(kChunkSize));
       }
-      if (pair->right) {
+      if (need_r) {
         pair->right->process(in_ptrs, out_ptrs, static_cast<int>(kChunkSize));
       }
     }
+    pair->left_dirty = false;
+    pair->right_dirty = false;
   }
 
   static void calibrate_dc_offset(ModelPair& pair) noexcept {
@@ -435,6 +484,7 @@ class NamSlot {
               }
               NAM_SAMPLE* in_ptrs[1] = {safe_in.data()};
               NAM_SAMPLE* out_ptrs[1] = {sub_out};
+              pair->left_dirty = true;
               pair->left->process(in_ptrs, out_ptrs, static_cast<int>(n));
               for (uint32_t i = 0; i < n; ++i) {
                 sub_out[i] = (sub_out[i] - pair->dc_offset) * out_comp;
@@ -451,6 +501,7 @@ class NamSlot {
                 }
                 NAM_SAMPLE* in_ptrs[1] = {safe_in.data()};
                 NAM_SAMPLE* out_ptrs[1] = {sub_out};
+                pair->right_dirty = true;
                 pair->right->process(in_ptrs, out_ptrs, static_cast<int>(n));
                 for (uint32_t i = 0; i < n; ++i) {
                   sub_out[i] = (sub_out[i] - pair->dc_offset) * out_comp;
@@ -460,6 +511,7 @@ class NamSlot {
       } else {
         NAM_SAMPLE* in_ptrs_l[1] = {src_l};
         NAM_SAMPLE* out_ptrs_l[1] = {dst_l};
+        pair->left_dirty = true;
         pair->left->process(in_ptrs_l, out_ptrs_l, static_cast<int>(chunk));
         for (uint32_t i = 0; i < chunk; ++i) {
           dst_l[i] = (dst_l[i] - pair->dc_offset) * out_comp;
@@ -467,6 +519,7 @@ class NamSlot {
         if (!mono_mode_ && pair->right) {
           NAM_SAMPLE* in_ptrs_r[1] = {src_r};
           NAM_SAMPLE* out_ptrs_r[1] = {dst_r};
+          pair->right_dirty = true;
           pair->right->process(in_ptrs_r, out_ptrs_r, static_cast<int>(chunk));
           for (uint32_t i = 0; i < chunk; ++i) {
             dst_r[i] = (dst_r[i] - pair->dc_offset) * out_comp;

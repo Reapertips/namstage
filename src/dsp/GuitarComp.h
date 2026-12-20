@@ -67,7 +67,7 @@ class GuitarComp {
     mono_synced_ = true;
     custom_nam_.reset();
     sleep_cnt_ = 0;
-    is_sleeping_ = false;
+    is_sleeping_ = true;
     cleared_on_bypass_ = false;
     gr_meter_.store(1.0f, std::memory_order_relaxed);
   }

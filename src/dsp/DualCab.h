@@ -126,7 +126,7 @@ class DualCab {
     stereo_warm_pos_ = 0;
     stereo_warm_len_ = 0;
     sleep_cnt_ = 0;
-    is_sleeping_ = false;
+    is_sleeping_ = true;
     fade_a_pos_ = fade_a_len_;
     fade_b_pos_ = fade_b_len_;
     if (fading_a_) {
@@ -543,13 +543,21 @@ class DualCab {
     bool is_mono = true;
     bool is_nam = false;
     size_t ir_len = 0;
+    bool dirty_l = false;
+    bool dirty_r = false;
     fftconvolver::TwoStageFFTConvolver conv_l;
     fftconvolver::TwoStageFFTConvolver conv_r;
   };
 
-  // Allocation-free zero flush clearing TwoStageFFTConvolver overlap-add & tail state on reset().
+  // Allocation-free zero flush clearing TwoStageFFTConvolver overlap-add & tail state on reset(),
+  // skipped for channels that have not processed audio since the previous reset.
   static void flush_slot_buffers(CabSlot* slot) noexcept {
     if (!slot || !slot->valid || slot->is_nam) {
+      return;
+    }
+    const bool need_l = slot->dirty_l;
+    const bool need_r = slot->dirty_r;
+    if (!need_l && !need_r) {
       return;
     }
     std::array<float, kChunkSize> zero_in{};
@@ -558,9 +566,15 @@ class DualCab {
     size_t chunks = (flush_samples + kChunkSize - 1u) / kChunkSize;
     chunks = (chunks + 3u) & ~size_t(3u);  // align to kTailBlockSize (1024 = 4 * 256)
     for (size_t i = 0; i < chunks; ++i) {
-      slot->conv_l.process(zero_in.data(), sink.data(), kChunkSize);
-      slot->conv_r.process(zero_in.data(), sink.data(), kChunkSize);
+      if (need_l) {
+        slot->conv_l.process(zero_in.data(), sink.data(), kChunkSize);
+      }
+      if (need_r) {
+        slot->conv_r.process(zero_in.data(), sink.data(), kChunkSize);
+      }
     }
+    slot->dirty_l = false;
+    slot->dirty_r = false;
   }
 
   static uint16_t read_u16_le(const uint8_t* p) noexcept {
@@ -902,8 +916,10 @@ class DualCab {
       return;
     }
     slot->conv_l.process(in_l, out_l, chunk);
+    slot->dirty_l = true;
     if (!mono_mode) {
       slot->conv_r.process(in_r, out_r, chunk);
+      slot->dirty_r = true;
     }
   }
 
@@ -1181,6 +1197,9 @@ class DualCab {
   }
 
   void room_reset() noexcept {
+    if (!room_dirty_) {
+      return;
+    }
     std::fill(room_er_buf_.begin(), room_er_buf_.end(), 0.0);
     for (auto& d : room_fdn_buf_) {
       std::fill(d.begin(), d.end(), 0.0);
@@ -1190,9 +1209,11 @@ class DualCab {
     room_fdn_w_.fill(0);
     room_hp_state_.reset();
     room_lp_state_.reset();
+    room_dirty_ = false;
   }
 
   void process_room_sample(double mono_in, double& out_rm_l, double& out_rm_r) noexcept {
+    room_dirty_ = true;
     double s = room_hp_state_.process(mono_in + kAntiDenorm, room_hp_coeffs_);
     s = room_lp_state_.process(s, room_lp_coeffs_);
 
@@ -1277,6 +1298,7 @@ class DualCab {
   BiquadState room_hp_state_{};
   BiquadState room_lp_state_{};
   std::array<double, 8192> room_er_buf_{};
+  bool room_dirty_ = true;
   std::array<std::array<double, 16384>, 4> room_fdn_buf_{};
   std::array<double, 4> room_damp_z_{};
   std::array<size_t, 4> er_tap_l_{200, 380, 590, 850};

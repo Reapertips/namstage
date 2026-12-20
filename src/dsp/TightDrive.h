@@ -103,7 +103,7 @@ class TightDrive {
     custom_nam_.reset();
     factory_nam_.reset();
     sleep_cnt_ = 0;
-    is_sleeping_ = false;
+    is_sleeping_ = true;
     mono_mode_ = true;
     clip_meter_.store(0.0f, std::memory_order_relaxed);
   }
