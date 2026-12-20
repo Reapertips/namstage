@@ -151,19 +151,23 @@ class Rotary {
     const bool is_bright = (mode_ == 1);
     const bool is_wide = (mode_ == 2);
 
-    const double mic_angle_rad = is_wide ? (kPi * 0.50) : (is_bright ? (kPi * 0.42) : (kPi * 0.36));
+    const double mic_angle_rad = is_wide ? (kPi * 0.50) : (is_bright ? (kPi * 0.42) : (kPi * 0.34));
     const double horn_base_s = 0.0042;
     const double drum_base_s = 0.0052;
-    const double horn_doppler_s = is_wide ? 0.00235 : (is_bright ? 0.00160 : 0.00145);
-    const double drum_doppler_s = is_wide ? 0.00085 : (is_bright ? 0.00040 : 0.00055);
-    const double horn_am_depth = is_wide ? 0.42 : (is_bright ? 0.46 : 0.38);
-    const double drum_am_depth = is_wide ? 0.28 : (is_bright ? 0.20 : 0.24);
-    const double horn_min_fc = is_bright ? 2400.0 : (is_wide ? 2000.0 : 1800.0);
-    const double horn_max_fc = is_bright ? 10500.0 : (is_wide ? 8800.0 : 6200.0);
-    const double drum_min_fc = is_bright ? 480.0 : 380.0;
-    const double drum_max_fc = is_bright ? 1350.0 : 1150.0;
-    const double pre_drive_scale = is_bright ? 3.8 : (is_wide ? 3.2 : 5.0);
-    const double side_width = is_wide ? 1.48 : (is_bright ? 1.18 : 1.06);
+    const double horn_doppler_s = is_wide ? 0.00255 : (is_bright ? 0.00165 : 0.00145);
+    const double drum_doppler_s = is_wide ? 0.00095 : (is_bright ? 0.00040 : 0.00060);
+    const double horn_am_depth = is_wide ? 0.44 : (is_bright ? 0.50 : 0.38);
+    const double drum_am_depth = is_wide ? 0.30 : (is_bright ? 0.20 : 0.25);
+    const double horn_min_fc = is_bright ? 2500.0 : (is_wide ? 2100.0 : 1650.0);
+    const double horn_max_fc = is_bright ? 11200.0 : (is_wide ? 9200.0 : 5800.0);
+    const double drum_min_fc = is_bright ? 500.0 : 360.0;
+    const double drum_max_fc = is_bright ? 1400.0 : 1100.0;
+    const double pre_drive_scale = is_bright ? 3.8 : (is_wide ? 3.2 : 5.4);
+    const double side_width = is_wide ? 1.54 : (is_bright ? 1.20 : 1.04);
+    const double cab_refl_amt = is_wide ? 0.16 : (is_bright ? 0.09 : 0.22);
+    const double r_tap1 = 0.0017 * sample_rate_;
+    const double r_tap2 = 0.0029 * sample_rate_;
+    const double r_tap3 = 0.0043 * sample_rate_;
 
     const double target_speed = speed_hz_;
     const double target_drive = drive_pct_ * 0.01;
@@ -247,6 +251,22 @@ class Rotary {
       double h_wet_r = read_frac(horn_buf_r_, h_del_r);
       double d_wet_l = read_frac(drum_buf_l_, d_del_l);
       double d_wet_r = read_frac(drum_buf_r_, d_del_r);
+
+      // Subtle wooden Leslie cabinet early reflections (3 short micro-taps, opposite-wall cross-scatter)
+      if (cab_refl_amt > 0.0) {
+        const double h_er_l = 0.55 * read_frac(horn_buf_r_, h_del_r + r_tap1) -
+                              0.32 * read_frac(horn_buf_l_, h_del_l + r_tap2) +
+                              0.20 * read_frac(horn_buf_r_, h_del_r + r_tap3);
+        const double h_er_r = 0.55 * read_frac(horn_buf_l_, h_del_l + r_tap1 * 1.08) -
+                              0.32 * read_frac(horn_buf_r_, h_del_r + r_tap2 * 1.05) +
+                              0.20 * read_frac(horn_buf_l_, h_del_l + r_tap3 * 0.96);
+        const double d_er_l = 0.40 * read_frac(drum_buf_r_, d_del_r + r_tap2);
+        const double d_er_r = 0.40 * read_frac(drum_buf_l_, d_del_l + r_tap2 * 1.07);
+        h_wet_l += cab_refl_amt * h_er_l;
+        h_wet_r += cab_refl_amt * h_er_r;
+        d_wet_l += (cab_refl_amt * 0.65) * d_er_l;
+        d_wet_r += (cab_refl_amt * 0.65) * d_er_r;
+      }
 
       // Directional off-axis tone (1-pole LPF) and amplitude sweep.
       const double h_dir_l = 0.5 + 0.5 * h_cos_l;
@@ -338,17 +358,17 @@ class Rotary {
     xo_hp_c_ = BiquadCoeffs::make_hp2(sample_rate_, xo_hz, 0.70710678);
     pre_hp_c_ = BiquadCoeffs::make_hp2(sample_rate_, 95.0, 0.70710678);
     if (mode_ == 0) {
-      // Classic 122: warm wooden cabinet, gentle horn midrange presence, smooth top.
-      cab_eq_c_ = BiquadCoeffs::make_peak(sample_rate_, 1150.0, 0.9, 1.4);
-      cab_lp_c_ = BiquadCoeffs::make_lp2(sample_rate_, 5800.0, 0.65);
+      // Classic 122: warm wooden cabinet, rich horn midrange body, smooth vintage top.
+      cab_eq_c_ = BiquadCoeffs::make_peak(sample_rate_, 1050.0, 0.85, 2.2);
+      cab_lp_c_ = BiquadCoeffs::make_lp2(sample_rate_, 5400.0, 0.65);
     } else if (mode_ == 1) {
       // Bright Horn: crisp Vibratone/Lex presence & airy top end.
-      cab_eq_c_ = BiquadCoeffs::make_peak(sample_rate_, 2800.0, 0.85, 2.4);
-      cab_lp_c_ = BiquadCoeffs::make_lp2(sample_rate_, 11500.0, 0.7071);
+      cab_eq_c_ = BiquadCoeffs::make_peak(sample_rate_, 2600.0, 0.85, 3.2);
+      cab_lp_c_ = BiquadCoeffs::make_lp2(sample_rate_, 11800.0, 0.7071);
     } else {
       // Stereo Wide: silky shimmering high shelf for ambient cleans.
-      cab_eq_c_ = BiquadCoeffs::make_highshelf(sample_rate_, 4200.0, 0.7071, 2.0);
-      cab_lp_c_ = BiquadCoeffs::make_lp2(sample_rate_, 10500.0, 0.65);
+      cab_eq_c_ = BiquadCoeffs::make_highshelf(sample_rate_, 4000.0, 0.7071, 2.2);
+      cab_lp_c_ = BiquadCoeffs::make_lp2(sample_rate_, 10800.0, 0.65);
     }
   }
 

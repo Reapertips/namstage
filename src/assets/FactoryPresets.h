@@ -1127,7 +1127,7 @@ inline constexpr std::array<MasterPreset, 56> kMasterPresets = {{
         true, "clean_01", 40.0, 4.9, 5.1, 5.3, 0.0, 5.4,
         true, "clean_wide", "ir_39_rt_mixready_clean_open_studio", "ir_18_cab_t3k_studio_a", 32.0, 65.0, 15000.0, false,
         true, "vintage_tape", 24.0, 380.0, 36.0, 4, true,
-        true, "lush_hall", 42.0, 82.0, 5.6, 48.0, 38.0,
+        true, "lush_hall", 36.0, 80.0, 4.2, 48.0, 38.0,
         true, 1, 38.0, 72.0, 0.5, 1,
         1, 2,
         false, false, {0.0, 0.0, 0.0, 0.0, 0.0, 0.0},
@@ -1143,12 +1143,12 @@ inline constexpr std::array<MasterPreset, 56> kMasterPresets = {{
         false, "open_punch", 0.0, 55.0, 4, 0.0, 0.0, 2,
         true, "clean_04", 42.0, 4.8, 5.1, 5.5, 0.0, 5.6,
         true, "clean_wide", "ir_39_rt_mixready_clean_open_studio", "ir_15_cab_volum_g12_studio", 28.0, 70.0, 16000.0, false,
-        true, "ambient_dotted", 30.0, 420.0, 44.0, 4, true,
-        true, "shimmer_space", 44.0, 86.0, 7.2, 56.0, 32.0,
+        true, "ambient_dotted", 28.0, 420.0, 38.0, 4, true,
+        true, "shimmer_space", 36.0, 82.0, 4.8, 52.0, 32.0,
         true, 1, 42.0, 68.0, 0.5, 1,
         5, 4,
         false, false, {0.0, 0.0, 0.0, 0.0, 0.0, 0.0},
-        58.0, 200.0, 11500.0, 180.0, 12000.0,
+        55.0, 200.0, 11500.0, 180.0, 12000.0,
         18.0, 0.0, 0.0,
     },
     {
@@ -1161,7 +1161,7 @@ inline constexpr std::array<MasterPreset, 56> kMasterPresets = {{
         true, "clean_02", 46.0, 5.0, 5.2, 5.2, 0.0, 5.3,
         true, "open_back_2x12", "ir_39_rt_mixready_clean_open_studio", "ir_26_cab_emerald_greenback_sm57_a", 30.0, 70.0, 13800.0, false,
         false, "vintage_tape", 18.0, 360.0, 26.0, 4, true,
-        true, "lush_hall", 36.0, 78.0, 4.8, 42.0, 42.0,
+        true, "lush_hall", 32.0, 76.0, 3.6, 42.0, 42.0,
         true, 1, 36.0, 74.0, 0.5, 1,
         1, 5,
         false, false, {0.0, 0.0, 0.0, 0.0, 0.0, 0.0},
@@ -1623,7 +1623,7 @@ inline bool build_special_preset_chain(size_t preset_idx, dsp::ModularChainSnaps
     make_dly();
     make_rvb();
     if (n > 0 && out.slots[n - 1].type == dsp::ModuleType::kReverb) {
-      out.slots[n - 1].params[dsp::slot_param::kReverbCharacter] = 74.0;
+      out.slots[n - 1].params[dsp::slot_param::kReverbCharacter] = 66.0;
     }
   } else if (detail::icase_eq(p.load_key, "clean_liquid_leslie")) {
     make_comp();
