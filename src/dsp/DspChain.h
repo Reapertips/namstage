@@ -48,6 +48,8 @@ class DspChain {
     in_gain_smoother_.set_tau(0.005, sample_rate_);
     out_gain_smoother_.set_tau(0.005, sample_rate_);
     tuner_mute_smoother_.set_tau(0.005, sample_rate_);
+    out_mute_smoother_.set_tau(0.005, sample_rate_);
+    out_dim_smoother_.set_tau(0.005, sample_rate_);
     meter_rel_ = std::exp(-1.0 / std::max(1.0, 0.100 * sample_rate_));
 
     snap_targets();
@@ -60,6 +62,8 @@ class DspChain {
     in_gain_smoother_.snap(db_to_linear(in_gain_db_));
     out_gain_smoother_.snap(db_to_linear(out_gain_db_));
     tuner_mute_smoother_.snap((tuner_.is_enabled() && tuner_.is_muted()) ? 0.0 : 1.0);
+    out_mute_smoother_.snap(output_mute_.load(std::memory_order_acquire) ? 0.0 : 1.0);
+    out_dim_smoother_.snap(output_dim_12db_ ? db_to_linear(-12.0) : 1.0);
     gate_.snap_targets();
     transpose_.snap_targets();
     doubler_.snap_targets();
@@ -110,6 +114,14 @@ class DspChain {
   }
   bool output_mute() const noexcept { return output_mute_.load(std::memory_order_acquire); }
   bool feedback_muted() const noexcept { return feedback_muted_.load(std::memory_order_acquire); }
+  void set_feedback_risk(bool risk) noexcept {
+    feedback_risk_.store(risk, std::memory_order_relaxed);
+  }
+  bool feedback_risk() const noexcept { return feedback_risk_.load(std::memory_order_relaxed); }
+  void set_offline_render(bool offline) noexcept {
+    offline_render_.store(offline, std::memory_order_relaxed);
+  }
+  bool offline_render() const noexcept { return offline_render_.load(std::memory_order_relaxed); }
 
   void publish_chain_plan(const ModularChainSnapshot& plan) { chain_.publish_plan(plan); }
   void pull_published_plan_no_xfade() noexcept { chain_.pull_published_plan_no_xfade(); }
@@ -573,10 +585,12 @@ class DspChain {
 
     const double target_byp = bypassed_ ? 1.0 : 0.0;
     const double target_in_gain = db_to_linear(in_gain_db_);
-    const double target_out_gain = db_to_linear(out_gain_db_ + (output_dim_12db_ ? -12.0 : 0.0));
+    const double target_out_gain = db_to_linear(out_gain_db_);
     const bool is_out_muted = output_mute_.load(std::memory_order_acquire);
-    const double target_tuner_gain =
-        ((tuner_.is_enabled() && tuner_.is_muted()) || is_out_muted) ? 0.0 : 1.0;
+    const double target_tuner_gain = (tuner_.is_enabled() && tuner_.is_muted()) ? 0.0 : 1.0;
+    const double target_out_mute = is_out_muted ? 0.0 : 1.0;
+    const double target_out_dim = output_dim_12db_ ? db_to_linear(-12.0) : 1.0;
+    const bool is_offline = offline_render_.load(std::memory_order_relaxed);
 
     double in_pk_l = static_cast<double>(in_peak_l_.load(std::memory_order_relaxed));
     double in_pk_r = static_cast<double>(in_peak_r_.load(std::memory_order_relaxed));
@@ -613,11 +627,26 @@ class DspChain {
           const uint32_t chunk = std::min<uint32_t>(kChunkSize, nframes - off);
           int8_t click_trig[kChunkSize]{};
           looper_->process_post_fx(out_l + off, out_r + off, chunk, click_trig);
-          process_looper_metronome_rt(out_l + off, out_r + off, chunk, click_trig);
+          if (!is_offline) {
+            process_looper_metronome_rt(out_l + off, out_r + off, chunk, click_trig);
+          }
           off += chunk;
         }
       }
-      metronome_.process_add(out_l, out_r, nframes, false);
+      // Post-Looper Output Mute/Dim/Mono (skip global metronome in bypass).
+      for (uint32_t i = 0; i < nframes; ++i) {
+        const double om = out_mute_smoother_.next(target_out_mute);
+        const double od = out_dim_smoother_.next(target_out_dim);
+        double yl = static_cast<double>(out_l[i]);
+        double yr = static_cast<double>(out_r[i]);
+        if (output_mono_check_) {
+          const double mm = 0.5 * (yl + yr);
+          yl = mm;
+          yr = mm;
+        }
+        out_l[i] = static_cast<float>(yl * om * od);
+        out_r[i] = static_cast<float>(yr * om * od);
+      }
       in_peak_l_.store(static_cast<float>(in_pk_l), std::memory_order_relaxed);
       in_peak_r_.store(static_cast<float>(in_pk_r), std::memory_order_relaxed);
       out_peak_l_.store(static_cast<float>(in_pk_l), std::memory_order_relaxed);
@@ -722,14 +751,10 @@ class DspChain {
         const double wl = static_cast<double>(sanitize_sample(wet_l_[i])) * out_g;
         const double wr = static_cast<double>(sanitize_sample(wet_r_[i])) * out_g;
 
-        const double mono_mix = 0.5 * (wl + wr);
-        const double mw_l = output_mono_check_ ? mono_mix : wl;
-        const double mw_r = output_mono_check_ ? mono_mix : wr;
-
         const double dl = static_cast<double>(dry_l_[i]);
         const double dr = static_cast<double>(dry_r_[i]);
-        float yl = static_cast<float>(((byp <= 0.0) ? mw_l : (mw_l + byp * (dl - mw_l))) * tm);
-        float yr = static_cast<float>(((byp <= 0.0) ? mw_r : (mw_r + byp * (dr - mw_r))) * tm);
+        float yl = static_cast<float>(((byp <= 0.0) ? wl : (wl + byp * (dl - wl))) * tm);
+        float yr = static_cast<float>(((byp <= 0.0) ? wr : (wr + byp * (dr - wr))) * tm);
         if (!std::isfinite(yl) || std::abs(yl) < 1.0e-30f) yl = 0.0f;
         if (!std::isfinite(yr) || std::abs(yr) < 1.0e-30f) yr = 0.0f;
 
@@ -741,15 +766,35 @@ class DspChain {
       if (looper_ != nullptr) {
         looper_->process_post_fx(dst_l, dst_r, chunk, click_trig);
       }
+      const bool looper_owns_click = (looper_ != nullptr && looper_->should_sound_metronome_rt());
+      if (!is_offline) {
+        process_looper_metronome_rt(dst_l, dst_r, chunk, click_trig);
+        if (!looper_owns_click) {
+          metronome_.process_add(dst_l, dst_r, chunk, false);
+        }
+      }
+      // Post-Looper / post-Metronome Output Mute, Dim -12 dB, and Mono check.
       for (uint32_t i = 0; i < chunk; ++i) {
-        const double al = std::abs(static_cast<double>(dst_l[i]));
-        const double ar = std::abs(static_cast<double>(dst_r[i]));
+        const double om = out_mute_smoother_.next(target_out_mute);
+        const double od = out_dim_smoother_.next(target_out_dim);
+        double yl = static_cast<double>(dst_l[i]);
+        double yr = static_cast<double>(dst_r[i]);
+        if (output_mono_check_) {
+          const double mm = 0.5 * (yl + yr);
+          yl = mm;
+          yr = mm;
+        }
+        float fl = static_cast<float>(yl * om * od);
+        float fr = static_cast<float>(yr * om * od);
+        if (!std::isfinite(fl) || std::abs(fl) < 1.0e-30f) fl = 0.0f;
+        if (!std::isfinite(fr) || std::abs(fr) < 1.0e-30f) fr = 0.0f;
+        dst_l[i] = fl;
+        dst_r[i] = fr;
+        const double al = std::abs(static_cast<double>(fl));
+        const double ar = std::abs(static_cast<double>(fr));
         pk_l = (al > pk_l) ? al : (pk_l * meter_rel_);
         pk_r = (ar > pk_r) ? ar : (pk_r * meter_rel_);
       }
-
-      process_looper_metronome_rt(dst_l, dst_r, chunk, click_trig);
-      metronome_.process_add(dst_l, dst_r, chunk, false);
 
       offset += chunk;
     }
@@ -780,18 +825,20 @@ class DspChain {
           if (ol > blk_out_pk) blk_out_pk = ol;
           if (or_v > blk_out_pk) blk_out_pk = or_v;
         }
-        if (blk_in_pk >= 0.25f && blk_out_pk >= 0.85f) {
+        const bool risk = feedback_risk_.load(std::memory_order_relaxed);
+        if (risk && blk_in_pk >= 0.25f && blk_out_pk >= 0.85f) {
           feedback_hot_samples_ += nframes;
         } else {
           feedback_hot_samples_ = 0u;
         }
-        if (blk_out_pk >= 0.99f) {
+        // Unconditional runaway oscillation ceiling well above normal 0 dBFS peaks.
+        if (blk_out_pk > 1.5f) {
           feedback_ceil_samples_ += nframes;
         } else {
           feedback_ceil_samples_ = 0u;
         }
-        const uint32_t hot_thresh = static_cast<uint32_t>(std::max(1.0, sample_rate_ * 0.18));
-        const uint32_t ceil_thresh = static_cast<uint32_t>(std::max(1.0, sample_rate_ * 0.32));
+        const uint32_t hot_thresh = static_cast<uint32_t>(std::max(1.0, sample_rate_ * 0.50));
+        const uint32_t ceil_thresh = static_cast<uint32_t>(std::max(1.0, sample_rate_ * 0.50));
         if (feedback_hot_samples_ >= hot_thresh || feedback_ceil_samples_ >= ceil_thresh) {
           output_mute_.store(true, std::memory_order_release);
           feedback_muted_.store(true, std::memory_order_release);
@@ -923,6 +970,10 @@ class DspChain {
   OnePoleSmoother in_gain_smoother_;
   OnePoleSmoother out_gain_smoother_;
   OnePoleSmoother tuner_mute_smoother_;
+  OnePoleSmoother out_mute_smoother_;
+  OnePoleSmoother out_dim_smoother_;
+  std::atomic<bool> feedback_risk_{false};
+  std::atomic<bool> offline_render_{false};
   double meter_rel_ = 0.999;
 
   Gate gate_;
@@ -938,6 +989,10 @@ class DspChain {
       looper_metronome_.set_volume_db(metronome_.volume_db());
       looper_metronome_.set_pan(metronome_.pan());
       looper_metronome_.set_sound(metronome_.sound());
+      const auto bs = metronome_.beat_states();
+      for (int bi = 0; bi < 16; ++bi) {
+        looper_metronome_.set_beat_state(bi, bs[static_cast<size_t>(bi)]);
+      }
     }
     looper_metronome_.process_add_triggered(out_l, out_r, nframes, triggers, looper_click);
   }

@@ -494,6 +494,40 @@ bool export_rig_bundle_to_file(const std::filesystem::path& bundle_path,
     }
   }
 
+  // U21: Pack custom .nam / .wav IR files referenced by Scenes 1-8
+  if (preset_j.contains("scenes") && preset_j["scenes"].is_array()) {
+    for (auto& sc : preset_j["scenes"]) {
+      if (!sc.is_object()) continue;
+      auto rw_sc_key = [&](const char* key, bool is_ir) {
+        if (sc.contains(key) && sc[key].is_string()) {
+          const std::string p = sc[key].get<std::string>();
+          if (!p.empty()) sc[key] = bundle_asset_path(p, is_ir);
+        }
+      };
+      rw_sc_key("custom_amp_nam_path", false);
+      rw_sc_key("custom_cab_a_ir_path", true);
+      rw_sc_key("custom_cab_b_ir_path", true);
+      rw_sc_key("custom_reverb_ir_path", true);
+      rw_sc_key("custom_b_amp_nam_path", false);
+      rw_sc_key("custom_b_cab_a_ir_path", true);
+      rw_sc_key("custom_b_cab_b_ir_path", true);
+      rw_sc_key("custom_b_reverb_ir_path", true);
+      for (const char* sk : {"slots", "slots_b"}) {
+        if (sc.contains(sk) && sc[sk].is_array()) {
+          for (auto& sl : sc[sk]) {
+            if (!sl.is_object()) continue;
+            const std::string st = sl.value("type", "");
+            const bool is_ir = (st == "cab" || st == "reverb");
+            if (sl.contains("custom_path") && sl["custom_path"].is_string()) {
+              const std::string cp = sl["custom_path"].get<std::string>();
+              if (!cp.empty()) sl["custom_path"] = bundle_asset_path(cp, is_ir);
+            }
+          }
+        }
+      }
+    }
+  }
+
   nlohmann::json ext_arr = nlohmann::json::array();
   for (const auto& ref : external_plugins) {
     ext_arr.push_back({
@@ -675,6 +709,40 @@ RigBundleImportResult import_rig_bundle_from_file(const std::filesystem::path& b
           if (item.contains("cab")) remap_slot_obj(item["cab"]);
         } else {
           remap_slot_obj(item);
+        }
+      }
+    }
+  }
+
+  // U21: Remap custom .nam / .wav IR paths referenced inside Scenes 1-8
+  if (remapped.contains("scenes") && remapped["scenes"].is_array()) {
+    for (auto& sc : remapped["scenes"]) {
+      if (!sc.is_object()) continue;
+      auto rm_sc_key = [&](const char* key, bool is_ir) {
+        if (sc.contains(key) && sc[key].is_string()) {
+          const std::string p = sc[key].get<std::string>();
+          if (p.rfind("assets/", 0) == 0) sc[key] = resolve_rel_asset(p, is_ir);
+        }
+      };
+      rm_sc_key("custom_amp_nam_path", false);
+      rm_sc_key("custom_cab_a_ir_path", true);
+      rm_sc_key("custom_cab_b_ir_path", true);
+      rm_sc_key("custom_reverb_ir_path", true);
+      rm_sc_key("custom_b_amp_nam_path", false);
+      rm_sc_key("custom_b_cab_a_ir_path", true);
+      rm_sc_key("custom_b_cab_b_ir_path", true);
+      rm_sc_key("custom_b_reverb_ir_path", true);
+      for (const char* sk : {"slots", "slots_b"}) {
+        if (sc.contains(sk) && sc[sk].is_array()) {
+          for (auto& sl : sc[sk]) {
+            if (!sl.is_object()) continue;
+            const std::string st = sl.value("type", "");
+            const bool is_ir = (st == "cab" || st == "reverb");
+            if (sl.contains("custom_path") && sl["custom_path"].is_string()) {
+              const std::string cp = sl["custom_path"].get<std::string>();
+              if (cp.rfind("assets/", 0) == 0) sl["custom_path"] = resolve_rel_asset(cp, is_ir);
+            }
+          }
         }
       }
     }

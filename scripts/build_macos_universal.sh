@@ -82,8 +82,8 @@ configure_if_needed() {
 ARM64_TARGETS=(tiprig_standalone namstage_vst3_scanner rt_amp_clap rt_amp_vst3)
 X86_TARGETS=(tiprig_standalone namstage_vst3_scanner rt_amp_clap rt_amp_vst3)
 if [ "$BUILD_TESTS" = "1" ]; then
-  ARM64_TARGETS+=(rt_amp_dep_smoke rt_amp_dsp_tests rt_amp_looper_tests rt_amp_ui_snapshots rt_amp_calibrate)
-  X86_TARGETS+=(rt_amp_dep_smoke rt_amp_dsp_tests rt_amp_looper_tests rt_amp_ui_snapshots)
+  ARM64_TARGETS+=(rt_amp_dep_smoke rt_amp_dsp_tests rt_amp_looper_tests rt_amp_community_tests rt_amp_ui_snapshots rt_amp_calibrate)
+  X86_TARGETS+=(rt_amp_dep_smoke rt_amp_dsp_tests rt_amp_looper_tests rt_amp_community_tests rt_amp_ui_snapshots)
 fi
 
 echo "=== [1/4] Configuring & building arm64 slice ==="

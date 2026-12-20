@@ -1,5 +1,6 @@
 #pragma once
 
+#include "assets/CommunityClient.h"
 #include "assets/PresetManager.h"
 #include "assets/Tone3000Client.h"
 #include "assets/UserAssetLibrary.h"
@@ -12,6 +13,7 @@
 #include <array>
 #include <cstddef>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace rt_amp::ui {
@@ -45,6 +47,7 @@ struct SceneSlotSnapshot {
   int32_t seg = 0;
   int32_t asset_idx = 0;
   int32_t asset_idx_b = 0;
+  uint8_t color_idx = 0;
   std::string custom_path;
   std::string ext_fx_state_b64;
   std::array<bool, dsp::kMaxSlotToggles> toggles{false, false, false};
@@ -76,6 +79,11 @@ struct RigScene {
   bool gate_enable = true;
   double gate_threshold_db = -56.0;
   double gate_response = 1.0;
+  double gate_release_ms = 55.0;
+  double gate_range_db = -85.0;
+  bool doubler_on = false;
+  double doubler_spread_ms = 12.0;
+  int input_mode = 0;
   double input_gain_db = 0.0;
   double out_gain_db = 0.0;
   double transpose_st = 0.0;
@@ -146,6 +154,7 @@ struct UiSnapshot {
   std::array<double, kParamCount> params{};
   int active_master_preset_idx = 0;  // -1 when user preset, blank, or modified
   std::string active_preset_id;
+  uint64_t preset_load_seq = 0;
   std::string active_preset_name = "[DIST] Rhythm 1 (Massive Djent)";
   std::string active_preset_folder = "Distortion";
   std::string active_preset_tag = "high";
@@ -246,6 +255,7 @@ struct UiSnapshot {
 
   dsp::ModularChainSnapshot chain{};
   std::array<std::string, dsp::kMaxChainItems> slot_custom_paths{};
+  std::array<std::string, dsp::kMaxChainItems> slot_custom_labels{};
 
   // v1.7 Dual / Stereo Signal Chain & Dual Chain Mixer
   bool dual_enabled = false;
@@ -253,14 +263,22 @@ struct UiSnapshot {
   int active_edit_chain = 0;  // 0=Chain A, 1=Chain B, 2=Mixer
   dsp::ModularChainSnapshot chain_b{};
   std::array<std::string, dsp::kMaxChainItems> slot_b_custom_paths{};
+  std::array<std::string, dsp::kMaxChainItems> slot_b_custom_labels{};
   std::string custom_b_amp_nam_name;
   std::string custom_b_cab_a_ir_name;
   std::string custom_b_cab_b_ir_name;
+  std::string custom_b_reverb_ir_name;
   std::string custom_b_amp_nam_path;
   std::string custom_b_cab_a_ir_path;
   std::string custom_b_cab_b_ir_path;
   std::string custom_b_reverb_ir_path;
   bool amp_b_is_full_rig = false;
+  std::string missing_amp_nam_path;
+  std::string missing_cab_a_ir_path;
+  std::string missing_cab_b_ir_path;
+  std::string missing_reverb_ir_path;
+  std::array<std::string, dsp::kMaxChainItems> slot_missing_paths{};
+  std::array<std::string, dsp::kMaxChainItems> slot_b_missing_paths{};
   float mix_a_peak_l = 0.0f;
   float mix_a_peak_r = 0.0f;
   float mix_b_peak_l = 0.0f;
@@ -281,6 +299,7 @@ struct UiSnapshot {
 
   // v1.5 External FX (VST3 / AU)
   std::array<extfx::ExternalSlotMeta, dsp::kMaxFxSlots> ext_fx_meta{};
+  std::array<extfx::ExternalSlotMeta, dsp::kMaxFxSlots> ext_fx_meta_b{};
   std::vector<extfx::ExternalPluginEntry> ext_fx_catalog;
   bool ext_fx_scanning = false;
   float ext_fx_scan_progress = 0.0f;
@@ -365,11 +384,75 @@ struct UiSnapshot {
   bool sidebar_open = true;
   float sidebar_width_px = 259.0f;
   float rail_height_offset = 0.0f;
+  int t3k_exp_grid_cols = 3;
 
   // v1.8 Minimalist DAW-Style Looper Drawer
   bool looper_open = false;
   float looper_height_px = 186.0f;
   dsp::LooperSnapshot looper{};
+
+  // v2.0 Community Rigs state
+  bool community_open = false;
+  uint8_t community_view = 0;   // 0=Feed, 1=Detail, 2=Profile
+  uint8_t community_modal = 0;  // 0=None, 1=Publish, 2=SignIn, 3=Tone3000Prompt, 4=Report
+  bool community_logged_in = false;
+  bool community_auth_busy = false;
+  std::string community_handle;
+  std::string community_display_name;
+  std::string community_bio;
+  std::string community_website_url;
+  std::string community_youtube_url;
+  std::string community_instagram_url;
+  bool community_profile_saving = false;
+  std::string community_profile_error;
+  std::string community_avatar_url;
+  std::unordered_map<std::string, std::string> community_avatar_paths;
+  std::string community_auth_error;
+  std::string community_query;
+  std::string community_category;  // ""=all, dist, crunch, lead, clean, special
+  std::string community_sort = "popular";
+  bool community_native_only = false;
+  bool community_fav_only = false;
+  std::string community_compat;    // "", "native", "vst3", "t3k"
+  std::string community_rig_type;  // "", "single", "dual", "synth"
+  bool community_verified_only = false;
+  bool community_featured_only = false;
+  std::vector<std::string> community_tags;
+  std::vector<assets::CommunityRigItem> community_profile_favorites;
+  bool community_loading = false;
+  bool community_loading_more = false;
+  bool community_has_more = false;
+  int community_page = 1;
+  int community_total = 0;
+  std::string community_error;
+  std::string community_toast;
+  std::vector<assets::CommunityRigItem> community_items;
+  uint64_t community_items_revision = 0;
+  assets::CommunityRigItem community_detail_rig{};
+  bool community_detail_loading = false;
+  assets::CommunityUserProfile community_profile{};
+  bool community_profile_loading = false;
+  uint8_t community_profile_tab = 0;  // 0=Published, 1=Favorites
+  // Live Audition state
+  bool community_auditioning = false;
+  std::string community_audition_rig_id;
+  std::string community_audition_slug;
+  std::string community_audition_title;
+  std::string community_audition_author;
+  bool community_resolving_t3k = false;
+  std::string community_resolving_label;
+  // Saved rig IDs in this session (for instant "Saved" state in grid)
+  std::vector<std::string> community_saved_ids;
+  // Publish inspection snapshot
+  bool community_publishing = false;
+  std::string community_publish_error;
+  std::vector<std::string> community_publish_blocked_files;
+  std::vector<assets::CommunityTone3000Ref> community_publish_t3k_refs;
+  std::vector<assets::CommunityExternalPluginRef> community_publish_ext_plugins;
+  std::vector<uint8_t> community_publish_preview_png;
+  uint64_t community_publish_preview_rev = 0;
+  // TONE3000 prompt context
+  std::string community_t3k_prompt_title;
 
   // v1.3 Standalone + Visual MIDI Mapping
   bool is_standalone = false;
@@ -497,6 +580,9 @@ class UiHostBridge {
   virtual void restore_chain_core_assets(
       bool /*is_chain_b*/, const std::string& /*amp_path*/, const std::string& /*cab_a_path*/,
       const std::string& /*cab_b_path*/, const std::string& /*reverb_path*/) {}
+  virtual void restore_preset_meta(const std::string& /*id*/, const std::string& /*name*/,
+                                   const std::string& /*folder*/, const std::string& /*tag*/,
+                                   bool /*dirty*/) {}
   virtual void set_all_fx_temp_bypass(bool /*bypass*/) {}
 
   // v0.9 Extensions (A/B Compare, Auto-Input Calibrate, EQ Listen) + v1.5 8 Gapless Scenes
@@ -513,6 +599,7 @@ class UiHostBridge {
   virtual void reset_input_gain_unity() {}
   virtual void reset_input_coach() {}
   virtual void set_input_coach_suppressed(bool /*suppressed*/) {}
+  virtual void set_input_coach_disabled_permanently(bool /*disabled*/) {}
   virtual void set_eq_listening_notch(int32_t /*uid*/, int /*notch_idx*/) {}
   virtual void set_eq_analyzer_active(int32_t /*uid*/, bool /*active*/) {}
   virtual void set_mb_analyzer_active(int32_t /*uid*/, bool /*active*/) {}
@@ -544,6 +631,14 @@ class UiHostBridge {
   virtual void t3k_open_full_catalog(uint8_t /*gear_filter*/) {}
   virtual void t3k_open_tone_page(const std::string& /*tone_id*/) {}
   virtual bool t3k_copy_tone_link(const std::string& /*tone_id*/) { return false; }
+  virtual void t3k_open_tone_by_id(const std::string& /*tone_id*/,
+                                   const std::string& /*active_model_id*/) {}
+  virtual void t3k_cancel_download() {}
+  virtual void t3k_clear_error() {}
+  virtual void t3k_set_selected_slot_uid(int32_t /*slot_uid*/) {}
+  virtual void t3k_step_slot_variation(int32_t /*slot_uid*/, int /*delta*/) {}
+  virtual void set_slot_color(int32_t /*slot_uid*/, uint8_t /*color_idx*/) {}
+  virtual void set_slot_custom_label(int32_t /*slot_uid*/, const std::string& /*label*/) {}
 
   // Wave 3: Spotlight favorites & UI Zoom
   virtual bool toggle_asset_favorite(const std::string& /*key*/) { return false; }
@@ -553,6 +648,7 @@ class UiHostBridge {
   virtual void set_sidebar_open(bool /*open*/) {}
   virtual void set_sidebar_width(float /*width_px*/) {}
   virtual void set_rail_height_offset(float /*offset_px*/) {}
+  virtual void set_t3k_exp_grid_cols(int /*cols*/) {}
 
   // v1.8 / v1.8.1 Looper Drawer & Audio Engine controls
   virtual void set_looper_open(bool /*open*/) {}
@@ -601,6 +697,8 @@ class UiHostBridge {
                                      uint64_t /*target_start_sample*/,
                                      int /*target_layer_idx*/) {}
   virtual void looper_delete_clip(int /*layer_idx*/) {}
+  virtual void looper_clear_layer(int /*layer_idx*/) {}
+  virtual void looper_crop_to_active_take(int /*layer_idx*/) {}
   virtual void looper_set_viewport(uint64_t /*start_sample*/, uint64_t /*end_sample*/) {}
   virtual bool looper_export_wav(bool /*stems*/, std::string& /*out_message*/) { return false; }
   virtual void looper_export_wav(bool stems) {
@@ -650,6 +748,11 @@ class UiHostBridge {
   virtual bool export_rig_bundle(const std::string& /*bundle_path*/, std::string& /*out_error*/) {
     return false;
   }
+  virtual bool export_rig_bundle_for_preset(const std::string& /*preset_id*/,
+                                            const std::string& /*bundle_path*/,
+                                            std::string& /*out_error*/) {
+    return false;
+  }
   virtual bool import_rig_bundle(const std::string& /*bundle_path*/,
                                  std::vector<std::string>& /*out_missing_plugins*/,
                                  std::string& /*out_preset_name*/,
@@ -658,6 +761,11 @@ class UiHostBridge {
   }
   virtual bool request_export_rig_bundle_dialog(std::string& /*out_bundle_name*/,
                                                 std::string& /*out_error*/) {
+    return false;
+  }
+  virtual bool request_export_rig_bundle_dialog_for_preset(const std::string& /*preset_id*/,
+                                                           std::string& /*out_bundle_name*/,
+                                                           std::string& /*out_error*/) {
     return false;
   }
   virtual bool request_import_rig_bundle_dialog(std::vector<std::string>& /*out_missing_plugins*/,
@@ -762,6 +870,52 @@ class UiHostBridge {
     return uid;
   }  // dst_scope: 0=PreSplit, 1=ChainA, 2=ChainB, 3=PostMix
   virtual int32_t add_module_shared(dsp::ModuleType /*type*/, uint8_t /*shared_bus*/) { return 0; }
+
+  // v2.0 Community Rigs
+  virtual void community_set_open(bool /*open*/) {}
+  virtual void community_set_view(uint8_t /*view*/) {}
+  virtual void community_set_modal(uint8_t /*modal*/) {}
+  virtual void community_sign_in() {}
+  virtual void community_cancel_sign_in() {}
+  virtual void community_sign_out() {}
+  virtual void community_set_filters(const std::string& /*query*/, const std::string& /*category*/,
+                                     const std::string& /*sort*/, bool /*native_only*/) {}
+  virtual void community_set_extended_filters(
+      const std::string& /*query*/, const std::string& /*category*/, const std::string& /*sort*/,
+      bool /*fav_only*/, const std::string& /*compat*/, const std::string& /*rig_type*/,
+      bool /*verified_only*/, bool /*featured_only*/,
+      const std::vector<std::string>& /*tags*/) {}
+  virtual void community_set_publish_tags(const std::vector<std::string>& /*tags*/) {}
+  virtual void community_fetch_profile_favorites() {}
+  virtual void community_refresh_feed() {}
+  virtual void community_load_more() {}
+  virtual void community_open_detail(const std::string& /*id_or_slug*/) {}
+  virtual void community_open_profile(const std::string& /*handle*/) {}
+  virtual void community_audition_rig(const std::string& /*id_or_slug*/,
+                                      bool /*allow_without_t3k*/ = false) {}
+  virtual void community_exit_audition() {}
+  virtual void community_save_rig_to_presets(const std::string& /*id_or_slug*/,
+                                             bool /*allow_without_t3k*/ = false) {}
+  virtual void community_toggle_favorite(const std::string& /*rig_id*/, bool /*favorite*/) {}
+  virtual void community_report_rig(const std::string& /*rig_id*/, const std::string& /*reason*/) {}
+  virtual void community_open_publish_modal() {}
+  virtual void community_publish_current_rig(const std::string& /*title*/,
+                                             const std::string& /*category*/,
+                                             const std::string& /*note*/,
+                                             const std::string& /*gear_meta*/) {}
+  virtual void community_resume_pending_t3k(bool /*load_without_amp*/) {}
+  virtual bool community_copy_rig_link(const std::string& /*slug*/) { return false; }
+  virtual bool community_copy_profile_link(const std::string& /*handle*/) { return false; }
+  virtual void community_open_rig_in_browser(const std::string& /*slug*/) {}
+  virtual void community_set_toast(const std::string& /*msg*/) {}
+  virtual void community_set_publish_board_png(const std::vector<uint8_t>& /*png_bytes*/) {}
+  virtual void community_upload_avatar() {}
+  virtual void community_update_profile(const std::string& /*display_name*/,
+                                        const std::string& /*bio*/,
+                                        const std::string& /*website_url*/,
+                                        const std::string& /*youtube_url*/,
+                                        const std::string& /*instagram_url*/) {}
+  virtual void community_open_external_url(const std::string& /*url*/) {}
 };
 
 }  // namespace rt_amp::ui

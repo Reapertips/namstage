@@ -1379,9 +1379,25 @@ void MacAudioMidiEngine::set_midi_input_enabled(int index, bool enabled) {
 
 void MacAudioMidiEngine::refresh_devices() {
   std::lock_guard<std::mutex> lk(impl_->mutex_);
+  const AudioObjectID prev_in = impl_->in_dev_;
+  const AudioObjectID prev_out = impl_->out_dev_;
+  const bool was_running = impl_->plugin_active_ && (impl_->out_ioproc_ != nullptr);
   impl_->enumerate_audio_devices_locked();
   impl_->enumerate_midi_sources_locked();
-  impl_->start_audio_locked();
+  auto has_id = [](const std::vector<AudioDeviceInfo>& list, AudioObjectID id) {
+    if (id == kAudioObjectUnknown) return false;
+    for (const auto& d : list) {
+      if (d.id == id) return true;
+    }
+    return false;
+  };
+  const bool in_ok = (impl_->in_dev_ == prev_in) &&
+                     (prev_in == kAudioObjectUnknown || has_id(impl_->input_devices_, prev_in));
+  const bool out_ok = (impl_->out_dev_ == prev_out) &&
+                      (prev_out == kAudioObjectUnknown || has_id(impl_->output_devices_, prev_out));
+  if (!was_running || !in_ok || !out_ok) {
+    impl_->start_audio_locked();
+  }
 }
 
 void MacAudioMidiEngine::complete_first_launch_setup() {

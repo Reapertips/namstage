@@ -33,7 +33,12 @@ print(m.group(1))
 
 PKG_NAME="NamStage-Linux-v${VERSION}-x86_64"
 TARBALL_NAME="${PKG_NAME}.tar.gz"
-SSH_CMD=(ssh -p "$SSH_PORT" -o BatchMode=yes -o ConnectTimeout=5 "${SSH_USER}@${SSH_HOST}")
+SSH_KEY="${LINUX_SSH_KEY:-/Volumes/OTIS/Claude Outputs/reascripts-linux/id_vm}"
+SSH_KEY_OPTS=()
+if [ -f "$SSH_KEY" ]; then
+  SSH_KEY_OPTS=(-i "$SSH_KEY" -o IdentitiesOnly=yes)
+fi
+SSH_CMD=(ssh -p "$SSH_PORT" "${SSH_KEY_OPTS[@]}" -o BatchMode=yes -o ConnectTimeout=5 "${SSH_USER}@${SSH_HOST}")
 
 echo "=== [Linux 1/4] Checking UTM VM '${VM_NAME}' and SSH (${SSH_USER}@${SSH_HOST}:${SSH_PORT}) ==="
 if [ -x "/Applications/UTM.app/Contents/MacOS/utmctl" ]; then
@@ -118,8 +123,11 @@ cp -a "$HOME/namstage/build-x86_64/artifacts/NamStage.vst3" "$PKG_DIR/"
 cp -a "$HOME/namstage/build-x86_64/artifacts/namstage_vst3_scanner" "$PKG_DIR/"
 cp "$HOME/namstage/src/LICENSE" "$PKG_DIR/"
 cp "$HOME/namstage/src/THIRD_PARTY_NOTICES.md" "$PKG_DIR/"
+if [ -f "$HOME/namstage/src/installer/linux/namstage.desktop" ]; then
+  cp "$HOME/namstage/src/installer/linux/namstage.desktop" "$PKG_DIR/namstage.desktop"
+fi
 
-TEMPLATE_DIR="$(find "$HOME/namstage/pkg" -maxdepth 1 -type d -name 'NamStage-Linux-v*-x86_64' | sort | tail -n 1 || true)"
+TEMPLATE_DIR="$(find "$HOME/namstage/pkg" -maxdepth 2 -type f -name 'install.sh' -printf '%h\n' | sort | tail -n 1 || true)"
 if [ -n "$TEMPLATE_DIR" ] && [ -f "$TEMPLATE_DIR/install.sh" ]; then
   cp "$TEMPLATE_DIR/install.sh" "$PKG_DIR/install.sh"
   chmod 755 "$PKG_DIR/install.sh"
@@ -135,7 +143,7 @@ REMOTE_EOF
 
 echo "=== [Linux 4/4] Pulling ${TARBALL_NAME} to ${OUTPUT_DIR} ==="
 mkdir -p "$OUTPUT_DIR"
-scp -P "$SSH_PORT" "${SSH_USER}@${SSH_HOST}:~/namstage/${TARBALL_NAME}" "$OUTPUT_DIR/${TARBALL_NAME}"
+scp -P "$SSH_PORT" "${SSH_KEY_OPTS[@]}" "${SSH_USER}@${SSH_HOST}:~/namstage/${TARBALL_NAME}" "$OUTPUT_DIR/${TARBALL_NAME}"
 ls -lh "$OUTPUT_DIR/${TARBALL_NAME}"
 shasum -a 256 "$OUTPUT_DIR/${TARBALL_NAME}"
 echo "Linux x86_64 build complete: $OUTPUT_DIR/${TARBALL_NAME}"

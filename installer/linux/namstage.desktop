@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=NamStage
+Comment=Guitar amp & effects rig simulator with Community Rigs
+Exec=NamStage %u
+Terminal=false
+Categories=AudioVideo;Audio;Music;
+MimeType=x-scheme-handler/namstage;

@@ -40,6 +40,7 @@ class UiPlatformView {
     return false;
   }
   virtual bool open_bundle_dialog(std::string& /*out_path*/) { return false; }
+  virtual bool open_image_dialog(std::string& /*out_path*/) { return false; }
   virtual bool save_wav_dialog(const std::string& /*default_name*/, std::string& /*out_path*/) {
     return false;
   }

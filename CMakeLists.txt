@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.24)
 set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
 
-project(RT_Amp VERSION 1.0.12 LANGUAGES C CXX)
+project(RT_Amp VERSION 1.1.0 LANGUAGES C CXX)
 
 if(APPLE)
   enable_language(OBJC OBJCXX)
@@ -185,6 +185,7 @@ set(RT_AMP_UI_SOURCES
   src/ui/UiState.h
   src/ui/UiRenderer.h
   src/ui/UiRenderer.cpp
+  src/ui/UiCommunityView.cpp
   src/ui/UiPlatformView.h
   src/ui/ExtFxEditorWindow.h
 )
@@ -252,6 +253,8 @@ add_library(rt_amp_impl STATIC
   src/assets/PresetManager.cpp
   src/assets/RigBundle.h
   src/assets/RigBundle.cpp
+  src/assets/CommunityClient.h
+  src/assets/CommunityClient.cpp
   src/assets/Tone3000Client.h
   src/assets/Tone3000Client.cpp
   src/assets/UserAssetLibrary.h
@@ -559,6 +562,45 @@ if(MSVC)
   target_compile_definitions(rt_amp_looper_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
 else()
   target_compile_options(rt_amp_looper_tests PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+
+# ------------------------------------------------------------------------------
+# v2.0 Community Rigs Unit Tests
+# ------------------------------------------------------------------------------
+add_executable(rt_amp_community_tests tests/community_tests.cpp)
+target_include_directories(rt_amp_community_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_link_libraries(rt_amp_community_tests PRIVATE
+  rt_amp_impl
+  rt_amp_vst3_host
+  rt_amp_vst3_base_compat
+  blend2d::blend2d
+  nlohmann_json_headers
+  clap
+)
+target_compile_features(rt_amp_community_tests PRIVATE cxx_std_20)
+if(MSVC)
+  target_compile_options(rt_amp_community_tests PRIVATE /W4)
+  target_compile_definitions(rt_amp_community_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+else()
+  target_compile_options(rt_amp_community_tests PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+
+add_executable(rt_amp_community_snapshots tests/community_snapshots.cpp)
+target_include_directories(rt_amp_community_snapshots PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_link_libraries(rt_amp_community_snapshots PRIVATE
+  rt_amp_impl
+  rt_amp_vst3_host
+  rt_amp_vst3_base_compat
+  blend2d::blend2d
+  nlohmann_json_headers
+  clap
+)
+target_compile_features(rt_amp_community_snapshots PRIVATE cxx_std_20)
+if(MSVC)
+  target_compile_options(rt_amp_community_snapshots PRIVATE /W4)
+  target_compile_definitions(rt_amp_community_snapshots PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+else()
+  target_compile_options(rt_amp_community_snapshots PRIVATE -Wall -Wextra -Wpedantic)
 endif()
 
 # ------------------------------------------------------------------------------

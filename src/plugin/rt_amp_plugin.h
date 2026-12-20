@@ -2,6 +2,7 @@
 
 #include <clap/clap.h>
 
+#include <cstddef>
 #include <cstdint>
 
 namespace rt_amp {
@@ -24,5 +25,7 @@ void drain_external_midi_on_main_thread(const clap_plugin_t* plugin) noexcept;
 void set_standalone_resize_callback(const clap_plugin_t* plugin,
                                     void (*cb)(void* ctx, uint32_t w, uint32_t h),
                                     void* ctx) noexcept;
+bool parse_namstage_rig_deep_link(const char* uri, char* out_slug, size_t out_cap) noexcept;
+void open_community_rig_by_slug(const clap_plugin_t* plugin, const char* slug) noexcept;
 
 }  // namespace rt_amp

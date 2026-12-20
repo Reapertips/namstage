@@ -123,9 +123,25 @@ struct LooperSnapshot {
   int active_layer = 0;
   int layer_count = 1;
   bool can_undo = false;
+  bool pool_full = false;
   float master_volume = 1.0f;
 
   std::array<LooperLayerSnapshot, kMaxLayers> layers{};
+};
+
+enum class LooperExportStatus : uint8_t {
+  Ok = 0,
+  Empty,
+  OutsideSelection,
+  AllMuted,
+  WriteFailed,
+  Recording,
+};
+
+struct LooperExportResult {
+  LooperExportStatus status = LooperExportStatus::Empty;
+  float peak_linear = 0.0f;
+  size_t files_written = 0;
 };
 
 // Zero-allocation audio-thread Post-FX stereo DAW-style Looper Engine.
@@ -145,8 +161,8 @@ class LooperEngine {
   static constexpr float kDefaultMaxSeconds = 60.0f;
   // -45 dBFS peak threshold used to discard silent passes.
   static constexpr float kSilenceThresholdLinear = 0.005623413f;
-  // -36 dBFS peak threshold used by Count-In Auto to trigger recording.
-  static constexpr float kAutoTriggerThresholdLinear = 0.015848932f;
+  // ~-28 dBFS RMS threshold over ~2 ms used by Count-In Auto to trigger recording.
+  static constexpr float kAutoTriggerThresholdLinear = 0.039810717f;
   static constexpr double kCrossfadeMs = 5.0;
   static constexpr double kPreRollMs = 250.0;
 
@@ -154,13 +170,29 @@ class LooperEngine {
 
   // Call on non-audio thread (plugin activate / sample-rate change).
   // Pre-allocates all stereo buffers, peak caches, and pre-roll ring buffer so
-  // the audio thread never allocates.
+  // the audio thread never allocates. Preserves recorded buffers at the same SR.
   void prepare(double sample_rate, float max_seconds = kDefaultMaxSeconds) {
     std::lock_guard<std::mutex> lock(export_mutex_);
-    sample_rate_ = std::max(8000.0, sample_rate);
+    const double clamped_sr = std::max(8000.0, sample_rate);
     const float clamped_sec = std::clamp(max_seconds, 2.0f, 300.0f);
-    max_samples_ =
-        static_cast<uint64_t>(std::llround(sample_rate_ * static_cast<double>(clamped_sec)));
+    const uint64_t new_max_samples =
+        static_cast<uint64_t>(std::llround(clamped_sr * static_cast<double>(clamped_sec)));
+    if (max_samples_ > 0u && std::abs(clamped_sr - sample_rate_) < 1e-3 &&
+        new_max_samples == max_samples_) {
+      if (state_ == LooperState::Recording) {
+        finalize_recording_on_stop();
+        state_ = (timeline_samples_ > 0u) ? LooperState::Playing : LooperState::Idle;
+      } else if (state_ == LooperState::CountIn || state_ == LooperState::CountInAuto) {
+        state_ = LooperState::Idle;
+        count_in_remaining_samples_ = 0u;
+        count_in_remaining_beats_.store(0, std::memory_order_relaxed);
+      }
+      published_state_.store(static_cast<uint8_t>(state_), std::memory_order_relaxed);
+      return;
+    }
+
+    sample_rate_ = clamped_sr;
+    max_samples_ = new_max_samples;
     crossfade_samples_ = std::max<uint64_t>(
         16u, static_cast<uint64_t>(std::llround(sample_rate_ * (kCrossfadeMs / 1000.0))));
 
@@ -171,6 +203,7 @@ class LooperEngine {
       slot.right.assign(static_cast<size_t>(max_samples_), 0.0f);
       slot.peak_cache.assign(peak_blocks, 0.0f);
       slot.in_use = false;
+      slot.ref_count = 0;
     }
 
     preroll_capacity_ = std::max<size_t>(
@@ -362,6 +395,12 @@ class LooperEngine {
   void set_active_take(int layer_idx, int take_idx) noexcept {
     push_command({CmdType::SetActiveTake, layer_idx, take_idx, 0, 0, 0});
   }
+  void crop_to_active_take(int layer_idx) noexcept {
+    push_command({CmdType::CropToActiveTake, layer_idx, 0, 0, 0, 0});
+  }
+  void clear_layer(int layer_idx) noexcept {
+    push_command({CmdType::ClearLayer, layer_idx, 0, 0, 0, 0});
+  }
 
   // Non-destructive clip editing commands.
   void move_clip(int layer_idx, uint64_t new_start_sample, int target_layer_idx = -1) noexcept {
@@ -393,16 +432,10 @@ class LooperEngine {
   }
 
   // Helper: compute samples per bar from current BPM and time signature.
+  // Uses one canonical bar length: samples_per_beat() * time_sig_num.
   uint64_t samples_per_bar() const noexcept {
-    const double cur_bpm =
-        std::max(30.0, static_cast<double>(bpm_.load(std::memory_order_relaxed)));
     const int num = std::clamp(time_sig_num_.load(std::memory_order_relaxed), 1, 16);
-    const int raw_den = time_sig_den_.load(std::memory_order_relaxed);
-    const int den = (raw_den == 2 || raw_den == 8 || raw_den == 16) ? raw_den : 4;
-    const double beat_sec = (60.0 / cur_bpm) * (4.0 / static_cast<double>(den));
-    return std::max<uint64_t>(
-        64u,
-        static_cast<uint64_t>(std::llround(beat_sec * static_cast<double>(num) * sample_rate_)));
+    return samples_per_beat() * static_cast<uint64_t>(num);
   }
 
   uint64_t samples_per_beat() const noexcept {
@@ -449,24 +482,24 @@ class LooperEngine {
       const float in_r = sanitize(io_r[i]);
 
       // Smooth live guitar monitoring gain:
-      // - Active while Recording / CountIn / CountInAuto / Standby
-      // - ALSO active in Idle / Playing whenever the selected layer is an empty armed channel
-      //   so the guitarist can audition a new preset & adjust its volume BEFORE hitting Rec!
+      // Never let any_solo on other layers mute live guitar in Idle or Playing.
+      // Only gate live monitoring by active layer's mute/solo while Recording.
       float target_mon_gain = 1.0f;
       const bool active_layer_valid = (active_layer_ >= 0 && active_layer_ < kMaxLayers &&
                                        layers_[static_cast<size_t>(active_layer_)].exists);
       const bool active_layer_empty =
           active_layer_valid && !layers_[static_cast<size_t>(active_layer_)].has_audio;
-      const bool is_rec_monitoring =
-          (state_ == LooperState::Recording || state_ == LooperState::CountIn ||
-           state_ == LooperState::CountInAuto || state_ == LooperState::Standby ||
-           active_layer_empty);
-      if (is_rec_monitoring && active_layer_valid) {
+      if (state_ == LooperState::Recording && active_layer_valid) {
         const Layer& al = layers_[static_cast<size_t>(active_layer_)];
         const bool al_muted = al.muted.load(std::memory_order_relaxed);
         const bool al_solo = al.solo.load(std::memory_order_relaxed);
         const bool al_audible = any_solo ? al_solo : !al_muted;
         target_mon_gain = al_audible ? al.volume.load(std::memory_order_relaxed) : 0.0f;
+      } else if (active_layer_empty) {
+        const Layer& al = layers_[static_cast<size_t>(active_layer_)];
+        target_mon_gain = al.muted.load(std::memory_order_relaxed)
+                              ? 0.0f
+                              : al.volume.load(std::memory_order_relaxed);
       }
       live_monitor_gain_ += (target_mon_gain - live_monitor_gain_) * gain_smooth_coeff;
 
@@ -523,14 +556,26 @@ class LooperEngine {
           click_triggers[i] = static_cast<int8_t>(auto_beat_idx_ % grid_num);
           auto_beat_idx_ = (auto_beat_idx_ + 1) % grid_num;
         }
+        float auto_mix_l = 0.0f;
+        float auto_mix_r = 0.0f;
+        if (timeline_samples_ > 0u) {
+          const uint64_t pr_pos = count_in_target_start_ + auto_beat_phase_samples_;
+          mix_audible_layers_at(pr_pos, 1.0f, any_solo, gain_smooth_coeff, false, auto_mix_l, auto_mix_r);
+        }
+        // Short RMS/envelope trigger (~-28 dBFS over 2 ms) instead of single-sample peak.
+        const float mono_sq = 0.5f * (in_l * in_l + in_r * in_r);
+        const float env_coeff =
+            static_cast<float>(1.0 - std::exp(-1.0 / std::max(1.0, 0.002 * sample_rate_)));
+        auto_rms_sq_ += (mono_sq - auto_rms_sq_) * env_coeff;
         const float abs_pk = std::max(std::fabs(in_l), std::fabs(in_r));
-        if (abs_pk >= kAutoTriggerThresholdLinear) {
+        if (std::sqrt(std::max(0.0f, auto_rms_sq_)) >= kAutoTriggerThresholdLinear) {
+          auto_rms_sq_ = 0.0f;
           trigger_auto_count_in_now(spb, abs_pk);
         } else {
           auto_beat_phase_samples_ = (auto_beat_phase_samples_ + 1u) % spb;
         }
-        io_l[i] = sanitize(in_l * live_monitor_gain_);
-        io_r[i] = sanitize(in_r * live_monitor_gain_);
+        io_l[i] = sanitize(in_l * live_monitor_gain_ + auto_mix_l * master_vol);
+        io_r[i] = sanitize(in_r * live_monitor_gain_ + auto_mix_r * master_vol);
         continue;
       }
 
@@ -548,6 +593,10 @@ class LooperEngine {
         if (has_time_selection_ && sel_end_samples_ > sel_start_samples_) {
           region_start = sel_start_samples_;
           region_end = sel_end_samples_;
+          can_loop_wrap = true;
+        } else if (state_ == LooperState::Recording && rec_loop_end_ > 0u) {
+          region_start = 0u;
+          region_end = rec_loop_end_;
           can_loop_wrap = true;
         } else if (timeline_samples_ > 0u &&
                    (state_ == LooperState::Playing || state_ == LooperState::Standby)) {
@@ -653,6 +702,7 @@ class LooperEngine {
     published_timeline_.store(timeline_samples_, std::memory_order_relaxed);
     published_active_layer_.store(active_layer_, std::memory_order_relaxed);
     published_layer_count_.store(layer_count_, std::memory_order_relaxed);
+    published_pool_full_.store(is_pool_full(), std::memory_order_relaxed);
   }
 
   // --- UI Snapshot (called at 30-60 Hz from UI thread) ---
@@ -694,6 +744,7 @@ class LooperEngine {
     out.layer_count = published_layer_count_.load(std::memory_order_relaxed);
     out.can_undo = (undo_depth_ > 0) || (out.state == LooperState::Recording) ||
                    (out.state == LooperState::Standby);
+    out.pool_full = published_pool_full_.load(std::memory_order_relaxed);
     out.master_volume = master_volume_.load(std::memory_order_relaxed);
 
     // Determine fixed viewport window for zero-jitter peak-cache sampling.
@@ -741,7 +792,8 @@ class LooperEngine {
         const ClipRegion& reg = src.clips[static_cast<size_t>(ci)];
         const ClipTake* clip = active_take_ptr_region(reg);
         const bool is_live_clip = (is_live_layer && ci == src.active_clip && clip != nullptr);
-        if (!clip || clip->buffer_idx < 0 || (!dst.has_audio && !is_live_clip)) {
+        const int bidx = clip ? clip->buffer_idx : -1;
+        if (!clip || bidx < 0 || bidx >= kBufferPoolSize || (!dst.has_audio && !is_live_clip)) {
           continue;
         }
         LooperClipSnapshot& csnap = dst.clips[static_cast<size_t>(dst.clip_count++)];
@@ -767,7 +819,7 @@ class LooperEngine {
         }
 
         if (src.exists && clip->clip_length > 0u) {
-          const BufferSlot& buf = buffer_pool_[static_cast<size_t>(clip->buffer_idx)];
+          const BufferSlot& buf = buffer_pool_[static_cast<size_t>(bidx)];
           const uint64_t clip_start = clip->start_sample;
           const uint64_t clip_end = clip->start_sample + clip->clip_length;
           const size_t max_blk = buf.peak_cache.size();
@@ -835,8 +887,24 @@ class LooperEngine {
   // --- 24-bit PCM Stereo WAV Export (call from UI or background thread) ---
 
   bool export_mix_wav(const std::filesystem::path& filepath,
-                      bool trim_to_selection = true) const {
+                      bool trim_to_selection = true,
+                      LooperExportResult* out_result = nullptr) const {
+    auto set_res = [&](LooperExportStatus st, float pk = 0.0f, size_t n = 0u) {
+      if (out_result) {
+        out_result->status = st;
+        out_result->peak_linear = pk;
+        out_result->files_written = n;
+      }
+      return st == LooperExportStatus::Ok;
+    };
+    if (published_state_.load(std::memory_order_relaxed) ==
+        static_cast<uint8_t>(LooperState::Recording)) {
+      return set_res(LooperExportStatus::Recording);
+    }
     std::lock_guard<std::mutex> lock(export_mutex_);
+    if (timeline_samples_ == 0u) {
+      return set_res(LooperExportStatus::Empty);
+    }
     uint64_t start = 0u;
     uint64_t end = timeline_samples_;
     if (trim_to_selection && has_time_selection_ && sel_end_samples_ > sel_start_samples_) {
@@ -844,7 +912,7 @@ class LooperEngine {
       end = std::min(sel_end_samples_, max_samples_);
     }
     if (end <= start) {
-      return false;
+      return set_res(LooperExportStatus::OutsideSelection);
     }
 
     const size_t num_frames = static_cast<size_t>(end - start);
@@ -852,16 +920,23 @@ class LooperEngine {
     std::vector<float> mix_r(num_frames, 0.0f);
 
     bool any_solo = false;
+    bool any_layer_has_audio = false;
     for (int i = 0; i < kMaxLayers; ++i) {
-      if (layers_[static_cast<size_t>(i)].exists && layers_[static_cast<size_t>(i)].has_audio &&
-          layers_[static_cast<size_t>(i)].solo.load(std::memory_order_relaxed)) {
-        any_solo = true;
-        break;
+      if (layers_[static_cast<size_t>(i)].exists && layers_[static_cast<size_t>(i)].has_audio) {
+        any_layer_has_audio = true;
+        if (layers_[static_cast<size_t>(i)].solo.load(std::memory_order_relaxed)) {
+          any_solo = true;
+        }
       }
+    }
+    if (!any_layer_has_audio) {
+      return set_res(LooperExportStatus::Empty);
     }
 
     const float master_vol = master_volume_.load(std::memory_order_relaxed);
+    bool any_audible_layer = false;
     bool any_audio_mixed = false;
+    float peak_lin = 0.0f;
 
     for (int li = 0; li < kMaxLayers; ++li) {
       const Layer& layer = layers_[static_cast<size_t>(li)];
@@ -869,10 +944,12 @@ class LooperEngine {
       const bool muted = layer.muted.load(std::memory_order_relaxed);
       const bool solo = layer.solo.load(std::memory_order_relaxed);
       if (any_solo ? !solo : muted) continue;
+      any_audible_layer = true;
       const float g = layer.volume.load(std::memory_order_relaxed) * master_vol;
       for (int ci = 0; ci < layer.clip_count; ++ci) {
         const ClipTake* clip = active_take_ptr_region(layer.clips[static_cast<size_t>(ci)]);
-        if (!clip || clip->buffer_idx < 0 || clip->clip_length == 0u) continue;
+        if (!clip || clip->buffer_idx < 0 || clip->buffer_idx >= kBufferPoolSize ||
+            clip->clip_length == 0u) continue;
         const uint64_t seg_start = std::max(start, clip->start_sample);
         const uint64_t seg_end = std::min(end, clip->start_sample + clip->clip_length);
         if (seg_end <= seg_start) continue;
@@ -892,26 +969,52 @@ class LooperEngine {
             fade_env *= static_cast<float>(rem_to_end) / static_cast<float>(clip->fade_out_samples);
           }
           const size_t dst_idx = static_cast<size_t>(s - start);
-          mix_l[dst_idx] += buf.left[static_cast<size_t>(src_pos)] * g * fade_env;
-          mix_r[dst_idx] += buf.right[static_cast<size_t>(src_pos)] * g * fade_env;
+          const float sl = buf.left[static_cast<size_t>(src_pos)] * g * fade_env;
+          const float sr = buf.right[static_cast<size_t>(src_pos)] * g * fade_env;
+          mix_l[dst_idx] += sl;
+          mix_r[dst_idx] += sr;
+          peak_lin = std::max(peak_lin, std::max(std::fabs(mix_l[dst_idx]), std::fabs(mix_r[dst_idx])));
         }
         any_audio_mixed = true;
       }
     }
 
+    if (!any_audible_layer) {
+      return set_res(LooperExportStatus::AllMuted);
+    }
     if (!any_audio_mixed) {
-      return false;
+      return set_res(LooperExportStatus::OutsideSelection);
     }
 
-    return write_wav_24bit_stereo(filepath, mix_l.data(), mix_r.data(), num_frames,
-                                  static_cast<uint32_t>(std::llround(sample_rate_)));
+    if (!write_wav_24bit_stereo(filepath, mix_l.data(), mix_r.data(), num_frames,
+                                static_cast<uint32_t>(std::llround(sample_rate_)))) {
+      return set_res(LooperExportStatus::WriteFailed, peak_lin);
+    }
+    return set_res(LooperExportStatus::Ok, peak_lin, 1u);
   }
 
   std::vector<std::filesystem::path> export_stems_wav(
-      const std::filesystem::path& directory, bool trim_to_selection = true) const {
-    std::lock_guard<std::mutex> lock(export_mutex_);
+      const std::filesystem::path& directory,
+      bool trim_to_selection = true,
+      LooperExportResult* out_result = nullptr) const {
     std::vector<std::filesystem::path> written;
+    auto set_res = [&](LooperExportStatus st, float pk = 0.0f) -> std::vector<std::filesystem::path> {
+      if (out_result) {
+        out_result->status = st;
+        out_result->peak_linear = pk;
+        out_result->files_written = written.size();
+      }
+      return written;
+    };
+    if (published_state_.load(std::memory_order_relaxed) ==
+        static_cast<uint8_t>(LooperState::Recording)) {
+      return set_res(LooperExportStatus::Recording);
+    }
+    std::lock_guard<std::mutex> lock(export_mutex_);
 
+    if (timeline_samples_ == 0u) {
+      return set_res(LooperExportStatus::Empty);
+    }
     uint64_t start = 0u;
     uint64_t end = timeline_samples_;
     if (trim_to_selection && has_time_selection_ && sel_end_samples_ > sel_start_samples_) {
@@ -919,19 +1022,20 @@ class LooperEngine {
       end = std::min(sel_end_samples_, max_samples_);
     }
     if (end <= start) {
-      return written;
+      return set_res(LooperExportStatus::OutsideSelection);
     }
 
     std::error_code ec;
     std::filesystem::create_directories(directory, ec);
     if (ec) {
-      return written;
+      return set_res(LooperExportStatus::WriteFailed);
     }
 
     const int bpm_int = static_cast<int>(std::lround(bpm_.load(std::memory_order_relaxed)));
     const size_t num_frames = static_cast<size_t>(end - start);
     std::vector<float> buf_l(num_frames, 0.0f);
     std::vector<float> buf_r(num_frames, 0.0f);
+    float peak_lin = 0.0f;
 
     for (int li = 0; li < kMaxLayers; ++li) {
       const Layer& layer = layers_[static_cast<size_t>(li)];
@@ -944,7 +1048,8 @@ class LooperEngine {
       bool wrote_any = false;
       for (int ci = 0; ci < layer.clip_count; ++ci) {
         const ClipTake* clip = active_take_ptr_region(layer.clips[static_cast<size_t>(ci)]);
-        if (!clip || clip->buffer_idx < 0 || clip->clip_length == 0u) continue;
+        if (!clip || clip->buffer_idx < 0 || clip->buffer_idx >= kBufferPoolSize ||
+            clip->clip_length == 0u) continue;
         const uint64_t seg_start = std::max(start, clip->start_sample);
         const uint64_t seg_end = std::min(end, clip->start_sample + clip->clip_length);
         if (seg_end <= seg_start) continue;
@@ -966,21 +1071,29 @@ class LooperEngine {
           const size_t dst_idx = static_cast<size_t>(s - start);
           buf_l[dst_idx] += src_buf.left[static_cast<size_t>(src_pos)] * g * fade_env;
           buf_r[dst_idx] += src_buf.right[static_cast<size_t>(src_pos)] * g * fade_env;
+          peak_lin = std::max(peak_lin, std::max(std::fabs(buf_l[dst_idx]), std::fabs(buf_r[dst_idx])));
         }
         wrote_any = true;
       }
       if (!wrote_any) continue;
 
-      char filename[96];
-      std::snprintf(filename, sizeof(filename), "NamStage_%dbpm_Layer%d.wav", bpm_int, li + 1);
-      const auto path = directory / filename;
+      char stem_base[96];
+      std::snprintf(stem_base, sizeof(stem_base), "NamStage_%dbpm_Layer%d", bpm_int, li + 1);
+      auto path = directory / (std::string(stem_base) + ".wav");
+      int suffix = 1;
+      while (std::filesystem::exists(path, ec) && suffix < 1000) {
+        path = directory / (std::string(stem_base) + "_" + std::to_string(suffix++) + ".wav");
+      }
       if (write_wav_24bit_stereo(path, buf_l.data(), buf_r.data(), num_frames,
                                  static_cast<uint32_t>(std::llround(sample_rate_)))) {
         written.push_back(path);
       }
     }
 
-    return written;
+    if (written.empty()) {
+      return set_res(LooperExportStatus::OutsideSelection, peak_lin);
+    }
+    return set_res(LooperExportStatus::Ok, peak_lin);
   }
 
  private:
@@ -1000,6 +1113,8 @@ class LooperEngine {
     ScrapRecording,
     ClearAll,
     SetActiveTake,
+    CropToActiveTake,
+    ClearLayer,
     MoveClip,
     TrimClip,
     SetClipFades,
@@ -1007,6 +1122,20 @@ class LooperEngine {
     SplitClipAtPlayhead,
     DuplicateClip,
     DeleteClip,
+  };
+
+  enum class UndoKind : uint8_t {
+    AddLayer = 0,
+    AddClip,
+    AddTake,
+    DuplicateClip,
+  };
+
+  struct UndoEntry {
+    UndoKind kind = UndoKind::AddLayer;
+    int layer_idx = 0;
+    int clip_idx = 0;
+    int take_idx = 0;
   };
 
   struct Command {
@@ -1023,6 +1152,7 @@ class LooperEngine {
     std::vector<float> right;
     std::vector<float> peak_cache;
     bool in_use = false;
+    int ref_count = 0;
   };
 
   struct ClipTake {
@@ -1181,6 +1311,7 @@ class LooperEngine {
   void clear_buffer_slot(int buf_idx, uint64_t used_len) noexcept {
     if (buf_idx < 0 || buf_idx >= kBufferPoolSize) return;
     BufferSlot& slot = buffer_pool_[static_cast<size_t>(buf_idx)];
+    if (slot.ref_count > 1) return;
     const size_t n = static_cast<size_t>(std::min(used_len, max_samples_));
     if (n > 0u) {
       std::fill(slot.left.begin(), slot.left.begin() + static_cast<std::ptrdiff_t>(n), 0.0f);
@@ -1190,20 +1321,41 @@ class LooperEngine {
     }
   }
 
+  void retain_buffer_slot(int buf_idx) noexcept {
+    if (buf_idx < 0 || buf_idx >= kBufferPoolSize) return;
+    ++buffer_pool_[static_cast<size_t>(buf_idx)].ref_count;
+  }
+
   void release_buffer_slot(int buf_idx, uint64_t used_len) noexcept {
     if (buf_idx < 0 || buf_idx >= kBufferPoolSize) return;
+    BufferSlot& slot = buffer_pool_[static_cast<size_t>(buf_idx)];
+    if (slot.ref_count > 1) {
+      --slot.ref_count;
+      return;
+    }
+    slot.ref_count = 0;
     clear_buffer_slot(buf_idx, used_len);
-    buffer_pool_[static_cast<size_t>(buf_idx)].in_use = false;
+    slot.in_use = false;
   }
 
   int allocate_buffer_slot() noexcept {
     for (int i = 0; i < kBufferPoolSize; ++i) {
       if (!buffer_pool_[static_cast<size_t>(i)].in_use) {
         buffer_pool_[static_cast<size_t>(i)].in_use = true;
+        buffer_pool_[static_cast<size_t>(i)].ref_count = 1;
         return i;
       }
     }
     return -1;
+  }
+
+  bool is_pool_full() const noexcept {
+    for (int i = 0; i < kBufferPoolSize; ++i) {
+      if (!buffer_pool_[static_cast<size_t>(i)].in_use) {
+        return false;
+      }
+    }
+    return true;
   }
 
   // Allocate a fresh take slot on layer_idx; if pool is full or layer already has
@@ -1234,27 +1386,50 @@ class LooperEngine {
     }
 
     if (reg.take_count >= 2) {
-      const int recycled_buf = reg.takes[0].buffer_idx;
-      clear_buffer_slot(recycled_buf, reg.takes[0].rec_length);
-      for (int k = 1; k < reg.take_count; ++k) {
-        reg.takes[static_cast<size_t>(k - 1)] = reg.takes[static_cast<size_t>(k)];
+      // Never recycle reg.takes[reg.active_take]: pick oldest inactive take.
+      int victim = -1;
+      for (int k = 0; k < reg.take_count; ++k) {
+        if (k != reg.active_take && reg.takes[static_cast<size_t>(k)].buffer_idx >= 0) {
+          victim = k;
+          break;
+        }
       }
-      ClipTake& t = reg.takes[static_cast<size_t>(reg.take_count - 1)];
-      t = ClipTake{};
-      t.buffer_idx = recycled_buf;
-      t.start_sample = start_sample;
-      reg.active_take = reg.take_count - 1;
-      return true;
+      if (victim >= 0) {
+        const int old_buf = reg.takes[static_cast<size_t>(victim)].buffer_idx;
+        const uint64_t old_len = reg.takes[static_cast<size_t>(victim)].rec_length;
+        int recycled_buf = -1;
+        if (old_buf >= 0 && old_buf < kBufferPoolSize &&
+            buffer_pool_[static_cast<size_t>(old_buf)].ref_count <= 1) {
+          clear_buffer_slot(old_buf, old_len);
+          recycled_buf = old_buf;
+        } else {
+          release_buffer_slot(old_buf, old_len);
+          recycled_buf = allocate_buffer_slot();
+        }
+        if (recycled_buf >= 0) {
+          for (int k = victim + 1; k < reg.take_count; ++k) {
+            reg.takes[static_cast<size_t>(k - 1)] = reg.takes[static_cast<size_t>(k)];
+          }
+          ClipTake& t = reg.takes[static_cast<size_t>(reg.take_count - 1)];
+          t = ClipTake{};
+          t.buffer_idx = recycled_buf;
+          t.start_sample = start_sample;
+          reg.active_take = reg.take_count - 1;
+          return true;
+        }
+      }
     }
 
     if (reg.take_count == 1 && reg.takes[0].buffer_idx >= 0) {
-      clear_buffer_slot(reg.takes[0].buffer_idx, reg.takes[0].rec_length);
       const int b = reg.takes[0].buffer_idx;
-      reg.takes[0] = ClipTake{};
-      reg.takes[0].buffer_idx = b;
-      reg.takes[0].start_sample = start_sample;
-      reg.active_take = 0;
-      return true;
+      if (b >= 0 && b < kBufferPoolSize && buffer_pool_[static_cast<size_t>(b)].ref_count <= 1) {
+        clear_buffer_slot(b, reg.takes[0].rec_length);
+        reg.takes[0] = ClipTake{};
+        reg.takes[0].buffer_idx = b;
+        reg.takes[0].start_sample = start_sample;
+        reg.active_take = 0;
+        return true;
+      }
     }
 
     return false;
@@ -1366,6 +1541,13 @@ class LooperEngine {
         break;
       case CmdType::SetActiveTake:
         handle_set_active_take(cmd.arg_i0, cmd.arg_i1);
+        break;
+      case CmdType::CropToActiveTake:
+        handle_crop_to_active_take(cmd.arg_i0);
+        break;
+      case CmdType::ClearLayer:
+        clear_layer_buffer(cmd.arg_i0);
+        recompute_timeline_length();
         break;
       case CmdType::MoveClip:
         handle_move_clip(cmd.arg_i0, cmd.arg_u0, cmd.arg_i1);
@@ -1566,30 +1748,56 @@ class LooperEngine {
     Layer& layer = layers_[static_cast<size_t>(active_layer_)];
     layer.exists = true;
 
+    const bool loop_on = loop_enabled_.load(std::memory_order_relaxed);
+    // Capture free-length overdub wrap target when other layers/clips already exist.
+    rec_loop_end_ = (loop_on && !has_time_selection_ && timeline_samples_ > 0u)
+                        ? timeline_samples_
+                        : 0u;
+    wrapped_this_session_ = false;
+
+    const int prev_clip_count = layer.clip_count;
+    const int prev_active_clip = layer.active_clip;
+    const bool prev_has_audio = layer.has_audio;
+    pending_undo_kind_ = UndoKind::AddLayer;
+
     // Multi-clip vs. Takes overlap detection on active_layer_:
     // - If playhead overlaps an existing clip -> record a new Take on that clip.
     // - If playhead is in empty space on a layer with audio -> append a new ClipRegion!
     const uint64_t end_hint =
-        (loop_enabled_.load(std::memory_order_relaxed) && has_time_selection_ &&
+        (loop_on && has_time_selection_ &&
          sel_end_samples_ > sel_start_samples_ && playhead_samples_ == sel_start_samples_)
             ? sel_end_samples_
             : 0u;
+    bool added_clip = false;
     if (!layer.has_audio || layer.clip_count <= 0) {
       layer.clip_count = 1;
       layer.active_clip = 0;
       reset_clip_region(layer.clips[0]);
+      pending_undo_kind_ = UndoKind::AddLayer;
     } else {
       const int overlap_ci = find_overlapping_clip_on_layer(layer, playhead_samples_, end_hint);
       if (overlap_ci >= 0) {
         layer.active_clip = overlap_ci;
+        pending_undo_kind_ = UndoKind::AddTake;
       } else if (layer.clip_count < kMaxClipsPerLayer) {
         const int new_ci = layer.clip_count++;
         reset_clip_region(layer.clips[static_cast<size_t>(new_ci)]);
         layer.active_clip = new_ci;
+        added_clip = true;
+        pending_undo_kind_ = UndoKind::AddClip;
+      } else {
+        state_ = LooperState::Idle;
+        return;
       }
     }
 
     if (!allocate_take_on_layer(active_layer_, playhead_samples_)) {
+      if (added_clip) {
+        reset_clip_region(layer.clips[static_cast<size_t>(layer.clip_count - 1)]);
+      }
+      layer.clip_count = prev_clip_count;
+      layer.active_clip = prev_active_clip;
+      layer.has_audio = prev_has_audio;
       state_ = LooperState::Idle;
       return;
     }
@@ -1600,11 +1808,12 @@ class LooperEngine {
     state_ = LooperState::Recording;
   }
 
-  // Triggered from CountInAuto when input >= -36 dBFS.
-  // Aligns Bar 1 Beat 1 to the nearest click beat and copies pre-roll attack samples.
+  // Triggered from CountInAuto when RMS >= ~-28 dBFS over 2 ms.
+  // Aligns Bar 1 Beat 1 to the nearest click beat and copies pre-roll attack samples with 5 ms fade-in.
   void trigger_auto_count_in_now(uint64_t spb, float trig_peak) noexcept {
     const uint64_t region_start =
-        (has_time_selection_ && sel_end_samples_ > sel_start_samples_) ? sel_start_samples_ : 0u;
+        (has_time_selection_ && sel_end_samples_ > sel_start_samples_) ? sel_start_samples_
+                                                                       : count_in_target_start_;
     playhead_samples_ = region_start;
     begin_recording_now();
     if (state_ != LooperState::Recording) {
@@ -1618,9 +1827,6 @@ class LooperEngine {
     }
 
     // Calculate nearest-beat offset:
-    // If phase <= spb/2, guitarist hit `late` samples after the beat; copy `late` samples
-    // from pre-roll so playhead is locked exactly to the click grid.
-    // Otherwise guitarist anticipated the upcoming beat; copy a short 10 ms attack lookback.
     const size_t attack_lookback =
         static_cast<size_t>(std::llround(sample_rate_ * 0.010));
     size_t copy_n = 0u;
@@ -1637,10 +1843,14 @@ class LooperEngine {
       BufferSlot& buf = buffer_pool_[static_cast<size_t>(take->buffer_idx)];
       const size_t start_ring =
           (preroll_write_pos_ + preroll_capacity_ - copy_n) % preroll_capacity_;
+      const size_t fade_in_n = std::min(copy_n, static_cast<size_t>(crossfade_samples_));
       for (size_t k = 0u; k < copy_n && (region_start + k) < max_samples_; ++k) {
         const size_t ridx = (start_ring + k) % preroll_capacity_;
-        const float sl = preroll_l_[ridx];
-        const float sr = preroll_r_[ridx];
+        const float env = (fade_in_n > 0u && k < fade_in_n)
+                              ? (static_cast<float>(k) / static_cast<float>(fade_in_n))
+                              : 1.0f;
+        const float sl = preroll_l_[ridx] * env;
+        const float sr = preroll_r_[ridx] * env;
         buf.left[k] = sl;
         buf.right[k] = sr;
         const float pk = std::max(std::fabs(sl), std::fabs(sr));
@@ -1665,6 +1875,7 @@ class LooperEngine {
 
   void handle_record_loop_wrap(uint64_t region_start, uint64_t region_end) noexcept {
     (void)region_end;
+    wrapped_this_session_ = true;
     const bool auto_layer_on = auto_layer_.load(std::memory_order_relaxed);
     const bool had_audio = (rec_pass_peak_ >= kSilenceThresholdLinear) && (rec_pass_samples_ > 0u);
 
@@ -1682,6 +1893,7 @@ class LooperEngine {
       // Finalize current take and immediately open Take N+1 on the SAME layer!
       finalize_active_recording(false);
       if (allocate_take_on_layer(active_layer_, region_start)) {
+        pending_undo_kind_ = UndoKind::AddTake;
         rec_pass_start_sample_ = region_start;
         rec_pass_samples_ = 0u;
         rec_pass_peak_ = 0.0f;
@@ -1705,6 +1917,7 @@ class LooperEngine {
     if (find_or_add_empty_layer(true)) {
       capture_preset_for_layer(active_layer_);
       if (allocate_take_on_layer(active_layer_, region_start)) {
+        pending_undo_kind_ = UndoKind::AddLayer;
         rec_pass_start_sample_ = region_start;
         rec_pass_samples_ = 0u;
         rec_pass_peak_ = 0.0f;
@@ -1716,8 +1929,7 @@ class LooperEngine {
   }
 
   // Called when user presses Stop or Rec to end a recording pass.
-  // Handles REAPER-style 90% auto-discard of incomplete/silent tail passes in Smart Takes
-  // and Auto-Layer so stopping slightly after a loop wrap never leaves a stub take/layer.
+  // Only auto-discards stub (< 1 beat) passes after a loop wrap in Loop mode.
   void finalize_recording_on_stop() noexcept {
     if (active_layer_ < 0 || active_layer_ >= kMaxLayers) return;
     Layer& layer = layers_[static_cast<size_t>(active_layer_)];
@@ -1726,15 +1938,14 @@ class LooperEngine {
 
     const bool had_audio = (rec_pass_peak_ >= kSilenceThresholdLinear) && (rec_pass_samples_ > 0u);
     const bool has_loop_region = (has_time_selection_ && sel_end_samples_ > sel_start_samples_);
-    const uint64_t region_len =
-        has_loop_region ? (sel_end_samples_ - sel_start_samples_) : samples_per_bar();
-    // REAPER-style 90% completion rule: if a new loop pass was < 90% complete when Stop was pressed,
-    // discard it whenever a previous completed take or layer already exists.
-    const uint64_t min_complete_len = std::max<uint64_t>(1u, (region_len * 9u) / 10u);
-    const bool is_incomplete_pass = has_loop_region && (rec_pass_samples_ < min_complete_len);
+    const bool loop_on = loop_enabled_.load(std::memory_order_relaxed);
+    const bool stub_after_wrap = loop_on && has_loop_region &&
+                                 rec_pass_start_sample_ == sel_start_samples_ &&
+                                 wrapped_this_session_ &&
+                                 (rec_pass_samples_ < samples_per_beat());
 
     if (!auto_layer_.load(std::memory_order_relaxed) && reg_takes > 1 &&
-        (!had_audio || is_incomplete_pass)) {
+        (!had_audio || stub_after_wrap)) {
       discard_active_take_and_restore_previous(active_layer_);
       recompute_timeline_length();
       if (layer.has_audio) {
@@ -1744,7 +1955,7 @@ class LooperEngine {
     }
 
     if (auto_layer_.load(std::memory_order_relaxed) && layer.auto_created &&
-        (!had_audio || is_incomplete_pass)) {
+        (!had_audio || stub_after_wrap)) {
       delete_layer_internal(active_layer_);
       if (timeline_samples_ > 0u) {
         find_or_add_empty_layer(false);
@@ -1787,17 +1998,18 @@ class LooperEngine {
     const bool auto_layer_on = auto_layer_.load(std::memory_order_relaxed);
 
     if (auto_layer_on) {
-      // Collapse current in-progress layer (if it was newly opened and we have a prior layer in undo).
+      const bool mid_pass = (state_ == LooperState::Recording) && (rec_pass_samples_ >= spb / 2u);
       const int cur_idx = active_layer_;
       clear_layer_buffer(cur_idx);
-      if (undo_depth_ > 0) {
+      if (!mid_pass && undo_depth_ > 0) {
         if (layer_count_ > 1 && layers_[static_cast<size_t>(cur_idx)].auto_created) {
           layers_[static_cast<size_t>(cur_idx)].exists = false;
           layers_[static_cast<size_t>(cur_idx)].auto_created = false;
           recount_layers();
         }
-        // Pop previous completed layer and jump back to it empty!
-        const int prev_idx = undo_stack_[static_cast<size_t>(--undo_depth_)];
+        // Pop previous completed entry and jump back to it empty!
+        const UndoEntry prev_entry = undo_stack_[static_cast<size_t>(--undo_depth_)];
+        const int prev_idx = prev_entry.layer_idx;
         if (prev_idx >= 0 && prev_idx < kMaxLayers) {
           clear_layer_buffer(prev_idx);
           layers_[static_cast<size_t>(prev_idx)].exists = true;
@@ -1939,7 +2151,11 @@ class LooperEngine {
 
     layer.has_audio = true;
     layer.auto_created = false;
-    push_undo_entry(active_layer_);
+    if (ClipRegion* cur_reg = active_clip_ptr(layer)) {
+      push_undo_entry(pending_undo_kind_, active_layer_, layer.active_clip, cur_reg->active_take);
+    } else {
+      push_undo_entry(pending_undo_kind_, active_layer_, 0, 0);
+    }
     recompute_timeline_length();
   }
 
@@ -1949,6 +2165,26 @@ class LooperEngine {
     ClipRegion* reg = active_clip_ptr(layer);
     if (!layer.exists || !reg || take_idx < 0 || take_idx >= reg->take_count) return;
     reg->active_take = take_idx;
+    recompute_timeline_length();
+  }
+
+  void handle_crop_to_active_take(int layer_idx) noexcept {
+    if (layer_idx < 0 || layer_idx >= kMaxLayers) return;
+    Layer& layer = layers_[static_cast<size_t>(layer_idx)];
+    ClipRegion* reg = active_clip_ptr(layer);
+    if (!layer.exists || !reg || reg->take_count <= 1) return;
+    const int keep = std::clamp(reg->active_take, 0, reg->take_count - 1);
+    const ClipTake kept = reg->takes[static_cast<size_t>(keep)];
+    for (int k = 0; k < reg->take_count; ++k) {
+      if (k != keep) {
+        release_buffer_slot(reg->takes[static_cast<size_t>(k)].buffer_idx,
+                            reg->takes[static_cast<size_t>(k)].rec_length);
+      }
+      reg->takes[static_cast<size_t>(k)] = ClipTake{};
+    }
+    reg->takes[0] = kept;
+    reg->take_count = 1;
+    reg->active_take = 0;
     recompute_timeline_length();
   }
 
@@ -2062,17 +2298,8 @@ class LooperEngine {
     const bool same_layer = (layer.clip_count < kMaxClipsPerLayer);
     int dst_layer_idx = same_layer ? layer_idx : find_empty_layer_or_add();
     if (dst_layer_idx < 0) return;
-    const int new_buf_idx = allocate_buffer_slot();
-    if (new_buf_idx < 0) return;
-
-    const BufferSlot& src_buf = buffer_pool_[static_cast<size_t>(clip->buffer_idx)];
-    BufferSlot& dst_buf = buffer_pool_[static_cast<size_t>(new_buf_idx)];
-    const uint64_t copy_n = std::min(clip->rec_length, max_samples_);
-    std::copy_n(src_buf.left.begin(), static_cast<size_t>(copy_n), dst_buf.left.begin());
-    std::copy_n(src_buf.right.begin(), static_cast<size_t>(copy_n), dst_buf.right.begin());
-    const size_t p_n =
-        std::min(src_buf.peak_cache.size(), static_cast<size_t>((copy_n + kPeakBlockSamples - 1u) / kPeakBlockSamples));
-    std::copy_n(src_buf.peak_cache.begin(), p_n, dst_buf.peak_cache.begin());
+    const int shared_buf_idx = clip->buffer_idx;
+    retain_buffer_slot(shared_buf_idx);
 
     Layer& dst_layer = layers_[static_cast<size_t>(dst_layer_idx)];
     dst_layer.exists = true;
@@ -2095,7 +2322,7 @@ class LooperEngine {
 
     ClipTake& right_take = right_reg.takes[0];
     right_take = *clip;
-    right_take.buffer_idx = new_buf_idx;
+    right_take.buffer_idx = shared_buf_idx;
     right_take.start_sample = split_pos;
     right_take.src_offset = clip->reversed ? clip->src_offset : (clip->src_offset + left_len);
     right_take.clip_length = right_len;
@@ -2145,17 +2372,8 @@ class LooperEngine {
     }
     if (dst_idx < 0) return;
 
-    const int new_buf_idx = allocate_buffer_slot();
-    if (new_buf_idx < 0) return;
-
-    const BufferSlot& src_buf = buffer_pool_[static_cast<size_t>(clip->buffer_idx)];
-    BufferSlot& dst_buf = buffer_pool_[static_cast<size_t>(new_buf_idx)];
-    const uint64_t copy_n = std::min(clip->rec_length, max_samples_);
-    std::copy_n(src_buf.left.begin(), static_cast<size_t>(copy_n), dst_buf.left.begin());
-    std::copy_n(src_buf.right.begin(), static_cast<size_t>(copy_n), dst_buf.right.begin());
-    const size_t p_n =
-        std::min(src_buf.peak_cache.size(), static_cast<size_t>((copy_n + kPeakBlockSamples - 1u) / kPeakBlockSamples));
-    std::copy_n(src_buf.peak_cache.begin(), p_n, dst_buf.peak_cache.begin());
+    const int shared_buf_idx = clip->buffer_idx;
+    retain_buffer_slot(shared_buf_idx);
 
     Layer& dst = layers_[static_cast<size_t>(dst_idx)];
     dst.exists = true;
@@ -2178,11 +2396,11 @@ class LooperEngine {
 
     ClipTake& dup = dst_reg.takes[0];
     dup = *clip;
-    dup.buffer_idx = new_buf_idx;
+    dup.buffer_idx = shared_buf_idx;
     dup.start_sample = clamped_start;
 
     active_layer_ = dst_idx;
-    push_undo_entry(dst_idx);
+    push_undo_entry(UndoKind::DuplicateClip, dst_idx, dst_ci, 0);
     recount_layers();
     recompute_timeline_length();
   }
@@ -2279,10 +2497,40 @@ class LooperEngine {
     if (undo_depth_ <= 0) {
       return;
     }
-    const int idx = undo_stack_[static_cast<size_t>(--undo_depth_)];
-    if (idx >= 0 && idx < kMaxLayers) {
-      delete_layer_internal(idx);
+    const UndoEntry entry = undo_stack_[static_cast<size_t>(--undo_depth_)];
+    const int idx = entry.layer_idx;
+    if (idx < 0 || idx >= kMaxLayers || !layers_[static_cast<size_t>(idx)].exists) {
+      return;
     }
+    Layer& layer = layers_[static_cast<size_t>(idx)];
+    if (entry.kind == UndoKind::AddTake && entry.clip_idx >= 0 &&
+        entry.clip_idx < layer.clip_count) {
+      ClipRegion& reg = layer.clips[static_cast<size_t>(entry.clip_idx)];
+      if (reg.take_count > 1) {
+        const int remove_ti = std::clamp(entry.take_idx, 0, reg.take_count - 1);
+        release_buffer_slot(reg.takes[static_cast<size_t>(remove_ti)].buffer_idx,
+                            reg.takes[static_cast<size_t>(remove_ti)].rec_length);
+        for (int k = remove_ti + 1; k < reg.take_count; ++k) {
+          reg.takes[static_cast<size_t>(k - 1)] = reg.takes[static_cast<size_t>(k)];
+        }
+        reg.takes[static_cast<size_t>(reg.take_count - 1)] = ClipTake{};
+        --reg.take_count;
+        reg.active_take = std::clamp(reg.active_take, 0, reg.take_count - 1);
+        recompute_timeline_length();
+        return;
+      }
+    }
+    if ((entry.kind == UndoKind::AddClip || entry.kind == UndoKind::DuplicateClip) &&
+        layer.clip_count > 1 && entry.clip_idx >= 0 && entry.clip_idx < layer.clip_count) {
+      remove_clip_region(layer, entry.clip_idx);
+      recompute_timeline_length();
+      if (timeline_samples_ == 0u && state_ == LooperState::Playing) {
+        state_ = LooperState::Idle;
+        playhead_samples_ = 0u;
+      }
+      return;
+    }
+    delete_layer_internal(idx);
   }
 
   void clear_all_internal() noexcept {
@@ -2339,14 +2587,15 @@ class LooperEngine {
     timeline_samples_ = max_end;
   }
 
-  void push_undo_entry(int layer_idx) noexcept {
+  void push_undo_entry(UndoKind kind, int layer_idx, int clip_idx = 0, int take_idx = 0) noexcept {
+    const UndoEntry entry{kind, layer_idx, clip_idx, take_idx};
     if (undo_depth_ < kUndoStackMax) {
-      undo_stack_[static_cast<size_t>(undo_depth_++)] = layer_idx;
+      undo_stack_[static_cast<size_t>(undo_depth_++)] = entry;
     } else {
       for (int i = 1; i < kUndoStackMax; ++i) {
         undo_stack_[static_cast<size_t>(i - 1)] = undo_stack_[static_cast<size_t>(i)];
       }
-      undo_stack_[kUndoStackMax - 1] = layer_idx;
+      undo_stack_[kUndoStackMax - 1] = entry;
     }
   }
 
@@ -2522,10 +2771,14 @@ class LooperEngine {
   uint64_t count_in_target_start_ = 0u;
   uint64_t rec_pass_start_sample_ = 0u;
   uint64_t rec_pass_samples_ = 0u;
+  uint64_t rec_loop_end_ = 0u;
+  bool wrapped_this_session_ = false;
   float rec_pass_peak_ = 0.0f;
+  float auto_rms_sq_ = 0.0f;
   float live_monitor_gain_ = 1.0f;
 
-  std::array<int, kUndoStackMax> undo_stack_{};
+  UndoKind pending_undo_kind_ = UndoKind::AddLayer;
+  std::array<UndoEntry, kUndoStackMax> undo_stack_{};
   int undo_depth_ = 0;
 
   std::atomic<float> bpm_{120.0f};
@@ -2546,6 +2799,7 @@ class LooperEngine {
   std::atomic<uint64_t> published_timeline_{0u};
   std::atomic<int> published_active_layer_{0};
   std::atomic<int> published_layer_count_{1};
+  std::atomic<bool> published_pool_full_{false};
 
   std::array<Command, kCmdQueueSize> cmd_queue_{};
   std::atomic<size_t> cmd_head_{0u};

@@ -23,7 +23,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <memory>
+#include <string>
 
 #ifndef WM_DPICHANGED
 #define WM_DPICHANGED 0x02E0
@@ -35,6 +37,34 @@ constexpr uint32_t kDefaultWinW = 1040;
 constexpr uint32_t kDefaultWinH = 624;
 constexpr UINT_PTR kMidiDrainTimerId = 101u;
 constexpr int kAppIconResId = 101;
+constexpr ULONG_PTR kDeepLinkCopyDataMagic = 0x4E535447u;  // 'NSTG'
+constexpr wchar_t kStandaloneWindowClass[] = L"NamStageStandaloneWindow";
+
+std::string wide_to_utf8(const wchar_t* ws) {
+  if (!ws || !*ws) return {};
+  const int needed = WideCharToMultiByte(CP_UTF8, 0, ws, -1, nullptr, 0, nullptr, nullptr);
+  if (needed <= 1) return {};
+  std::string out(static_cast<size_t>(needed - 1), '\0');
+  WideCharToMultiByte(CP_UTF8, 0, ws, -1, out.data(), needed, nullptr, nullptr);
+  return out;
+}
+
+std::string extract_deep_link_slug_from_cmdline() {
+  int argc = 0;
+  LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+  if (!argv) return {};
+  std::string found;
+  for (int i = 1; i < argc; ++i) {
+    const std::string utf8 = wide_to_utf8(argv[i]);
+    char slug[128]{};
+    if (rt_amp::parse_namstage_rig_deep_link(utf8.c_str(), slug, sizeof(slug))) {
+      found = slug;
+      break;
+    }
+  }
+  LocalFree(argv);
+  return found;
+}
 
 static void CLAP_ABI host_request_restart(const clap_host_t*) {}
 static void CLAP_ABI host_request_process(const clap_host_t*) {}
@@ -282,6 +312,22 @@ LRESULT CALLBACK standalone_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM 
       return 0;
     }
 
+    case WM_COPYDATA: {
+      if (app && app->plugin && lparam) {
+        const auto* cds = reinterpret_cast<const COPYDATASTRUCT*>(lparam);
+        if (cds->dwData == kDeepLinkCopyDataMagic && cds->lpData && cds->cbData > 1u &&
+            cds->cbData <= 128u) {
+          std::string slug(static_cast<const char*>(cds->lpData),
+                           strnlen(static_cast<const char*>(cds->lpData), cds->cbData));
+          if (IsIconic(hwnd)) ShowWindow(hwnd, SW_RESTORE);
+          SetForegroundWindow(hwnd);
+          rt_amp::open_community_rig_by_slug(app->plugin, slug.c_str());
+          return TRUE;
+        }
+      }
+      break;
+    }
+
     case WM_DROPFILES: {
       // Forward top-level drops if cursor dropped over chrome to child GUI view
       HWND child = GetWindow(hwnd, GW_CHILD);
@@ -335,6 +381,24 @@ LRESULT CALLBACK standalone_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM 
 
 int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, PWSTR /*pCmdLine*/, int nCmdShow) {
   enable_per_monitor_dpi_v2();
+  const std::string startup_slug = extract_deep_link_slug_from_cmdline();
+  if (!startup_slug.empty()) {
+    if (HWND existing = FindWindowW(kStandaloneWindowClass, nullptr)) {
+      DWORD existing_pid = 0;
+      GetWindowThreadProcessId(existing, &existing_pid);
+      if (existing_pid != 0) {
+        AllowSetForegroundWindow(existing_pid);
+      }
+      if (IsIconic(existing)) ShowWindow(existing, SW_RESTORE);
+      SetForegroundWindow(existing);
+      COPYDATASTRUCT cds{};
+      cds.dwData = kDeepLinkCopyDataMagic;
+      cds.cbData = static_cast<DWORD>(startup_slug.size() + 1u);
+      cds.lpData = const_cast<char*>(startup_slug.c_str());
+      SendMessageW(existing, WM_COPYDATA, 0, reinterpret_cast<LPARAM>(&cds));
+      return 0;
+    }
+  }
   CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
 
   StandaloneWinAppState app;
@@ -378,7 +442,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, PWSTR /*pC
   wc.hIconSm = wc.hIcon;
   wc.hCursor = LoadCursorW(nullptr, reinterpret_cast<LPCWSTR>(IDC_ARROW));
   wc.hbrBackground = CreateSolidBrush(RGB(0x1F, 0x1E, 0x1D));
-  wc.lpszClassName = L"NamStageStandaloneWindow";
+  wc.lpszClassName = kStandaloneWindowClass;
   RegisterClassExW(&wc);
 
   const DWORD style = WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN;
@@ -427,6 +491,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, PWSTR /*pC
   }
   enable_dark_titlebar(app.hwnd);
   DragAcceptFiles(app.hwnd, TRUE);
+  ChangeWindowMessageFilterEx(app.hwnd, WM_COPYDATA, MSGFLT_ALLOW, nullptr);
 
   const UINT win_dpi = query_window_dpi(app.hwnd);
   if (win_dpi != sys_dpi && app.gui) {
@@ -456,6 +521,10 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, PWSTR /*pC
   SetTimer(app.hwnd, kMidiDrainTimerId, 30u, nullptr);
   ShowWindow(app.hwnd, nCmdShow);
   UpdateWindow(app.hwnd);
+
+  if (!startup_slug.empty() && app.plugin) {
+    rt_amp::open_community_rig_by_slug(app.plugin, startup_slug.c_str());
+  }
 
   MSG msg{};
   while (GetMessageW(&msg, nullptr, 0, 0) > 0) {

@@ -1,4 +1,5 @@
 #include "plugin/rt_amp_plugin.h"
+#include "assets/CommunityClient.h"
 #include "assets/FactoryAssets.h"
 #include "assets/FactoryPresets.h"
 #include "assets/PresetManager.h"
@@ -25,6 +26,7 @@
 #include <clap/ext/note-ports.h>
 #include <thread>
 #include <clap/ext/preset-load.h>
+#include <clap/ext/render.h>
 #include <clap/factory/preset-discovery.h>
 #include <nlohmann/json.hpp>
 
@@ -314,6 +316,7 @@ class RtAmpPlugin final : public ui::UiHostBridge {
       pending_bg_redraw_.store(true, std::memory_order_release);
     };
     assets::Tone3000Client::load_session(tone3000_session_path(), t3k_session_);
+    assets::CommunityClient::load_session(community_session_path(), comm_session_);
     start_release_check_if_due();
   }
 
@@ -474,7 +477,7 @@ class RtAmpPlugin final : public ui::UiHostBridge {
               if (qb.bound) {
                 const double nv = ef->get_param_norm(qb.param_id);
                 qb.norm_val = nv;
-                qb.formatted_val = ef->format_param_value(qb.param_id, nv);
+                qb.formatted_val = ef->format_param_value(qb.param_id, qb.norm_val);
               }
             }
           }
@@ -484,6 +487,10 @@ class RtAmpPlugin final : public ui::UiHostBridge {
         auto it = slot_custom_path_by_uid_.find(out.chain.slots[i].uid);
         if (it != slot_custom_path_by_uid_.end()) {
           out.slot_custom_paths[i] = it->second;
+        }
+        auto lit = slot_custom_label_by_uid_.find(out.chain.slots[i].uid);
+        if (lit != slot_custom_label_by_uid_.end()) {
+          out.slot_custom_labels[i] = lit->second;
         }
         if (out.chain.slots[i].type == dsp::ModuleType::kExternalFx &&
             out.chain.slots[i].inst_idx < dsp::kMaxFxSlots) {
@@ -505,6 +512,60 @@ class RtAmpPlugin final : public ui::UiHostBridge {
         }
       }
       out.ext_fx_meta = extfx_meta_;
+      for (size_t i = 0; i < dsp::kMaxFxSlots; ++i) {
+        if (auto* ef = dsp_.modular_chain_b().ext_fx_slot(i)) {
+          if (ef->has_backend()) {
+            if (ef->consume_dirty_flag()) {
+              mark_rig_modified_locked();
+            }
+            if (ef->consume_latency_changed()) {
+              maybe_notify_latency_changed();
+            }
+            uint32_t lt_id = 0;
+            std::string lt_name;
+            if (ef->consume_last_touched_param(lt_id, lt_name)) {
+              extfx_meta_b_[i].last_touched_param_id = lt_id;
+              extfx_meta_b_[i].last_touched_param_name = lt_name;
+            }
+            extfx_meta_b_[i].latency_samples = ef->raw_plugin_latency_samples();
+            for (size_t qk = 0; qk < extfx::kMaxQuickKnobs; ++qk) {
+              auto& qb = extfx_meta_b_[i].quick_knobs[qk];
+              if (qb.bound) {
+                const double nv = ef->get_param_norm(qb.param_id);
+                qb.norm_val = nv;
+                qb.formatted_val = ef->format_param_value(qb.param_id, qb.norm_val);
+              }
+            }
+          }
+        }
+      }
+      for (uint8_t i = 0; i < chain_b_snap_.count && i < dsp::kMaxChainItems; ++i) {
+        if (chain_b_snap_.slots[i].type == dsp::ModuleType::kExternalFx &&
+            chain_b_snap_.slots[i].inst_idx < dsp::kMaxFxSlots) {
+          const uint8_t inst = chain_b_snap_.slots[i].inst_idx;
+          auto win_it = extfx_windows_.find(chain_b_snap_.slots[i].uid);
+          extfx_meta_b_[inst].editor_open =
+              (win_it != extfx_windows_.end() && win_it->second && win_it->second->is_open());
+          for (size_t qk = 0; qk < extfx::kMaxQuickKnobs; ++qk) {
+            if (extfx_meta_b_[inst].quick_knobs[qk].bound) {
+              const double pnorm = std::clamp(
+                  chain_b_snap_.slots[i].params[dsp::slot_param::kExtFxQuick0 + qk] / 100.0,
+                  0.0, 1.0);
+              if (auto* ef = dsp_.modular_chain_b().ext_fx_slot(inst)) {
+                ef->set_quick_knob_target(qk, true, extfx_meta_b_[inst].quick_knobs[qk].param_id,
+                                          pnorm);
+              }
+            }
+          }
+        }
+      }
+      out.missing_amp_nam_path = missing_amp_nam_path_;
+      out.missing_cab_a_ir_path = missing_cab_a_ir_path_;
+      out.missing_cab_b_ir_path = missing_cab_b_ir_path_;
+      out.missing_reverb_ir_path = missing_reverb_ir_path_;
+      out.slot_missing_paths = slot_missing_paths_;
+      out.slot_b_missing_paths = slot_b_missing_paths_;
+      out.ext_fx_meta_b = extfx_meta_b_;
       const uint64_t cat_rev = extfx_catalog_.revision();
       if (out.ext_fx_catalog_revision != cat_rev) {
         out.ext_fx_catalog = extfx_catalog_.entries();
@@ -521,6 +582,7 @@ class RtAmpPlugin final : public ui::UiHostBridge {
       out.ext_fx_scan_status = extfx_catalog_.scan_status_label();
       out.ext_fx_skipped_count = extfx_catalog_.skipped_count();
       out.active_preset_id = active_preset_id_;
+      out.preset_load_seq = preset_load_seq_.load(std::memory_order_relaxed);
       out.active_preset_name = active_preset_name_;
       out.active_preset_folder = active_preset_folder_;
       out.active_preset_tag = active_preset_tag_;
@@ -549,15 +611,21 @@ class RtAmpPlugin final : public ui::UiHostBridge {
       out.active_edit_chain = out.dual_enabled ? active_edit_chain_ : 0;
       out.chain_b = chain_b_snap_;
       out.slot_b_custom_paths.fill({});
+      out.slot_b_custom_labels.fill({});
       for (uint8_t i = 0; i < out.chain_b.count && i < dsp::kMaxChainItems; ++i) {
         auto bit = slot_b_custom_path_by_uid_.find(out.chain_b.slots[i].uid);
         if (bit != slot_b_custom_path_by_uid_.end()) {
           out.slot_b_custom_paths[i] = bit->second;
         }
+        auto bl = slot_b_custom_label_by_uid_.find(out.chain_b.slots[i].uid);
+        if (bl != slot_b_custom_label_by_uid_.end()) {
+          out.slot_b_custom_labels[i] = bl->second;
+        }
       }
       out.custom_b_amp_nam_name = basename_utf8(nam_b_model_path_);
       out.custom_b_cab_a_ir_name = basename_utf8(cab_b_a_ir_path_);
       out.custom_b_cab_b_ir_name = basename_utf8(cab_b_b_ir_path_);
+      out.custom_b_reverb_ir_name = basename_utf8(reverb_b_ir_path_);
       out.custom_b_amp_nam_path = nam_b_model_path_;
       out.custom_b_cab_a_ir_path = cab_b_a_ir_path_;
       out.custom_b_cab_b_ir_path = cab_b_b_ir_path_;
@@ -676,7 +744,19 @@ class RtAmpPlugin final : public ui::UiHostBridge {
         }
       }
       if (pending.has_value() && !pending->path.empty()) {
-        rescan_user_assets();
+        // Avoid synchronous full disk rescan if the newly loaded file is already indexed
+        bool already_indexed = false;
+        for (const auto& e : user_asset_library_.user_nams()) {
+          if (e.full_path == pending->path) { already_indexed = true; break; }
+        }
+        if (!already_indexed) {
+          for (const auto& e : user_asset_library_.user_irs()) {
+            if (e.full_path == pending->path) { already_indexed = true; break; }
+          }
+        }
+        if (!already_indexed) {
+          rescan_user_assets();
+        }
         uint8_t loaded_zone = 1u;
         int32_t loaded_uid = 0;
         const bool ok = apply_t3k_loaded_file(*pending, &loaded_zone, &loaded_uid);
@@ -699,6 +779,16 @@ class RtAmpPlugin final : public ui::UiHostBridge {
         out.user_nams = user_asset_library_.user_nams();
         out.user_irs = user_asset_library_.user_irs();
       }
+    }
+
+    // Drain any completed Community rig audition/save onto DSP & presets strictly on main/UI thread
+    if (drain_pending_community_apply_main_thread()) {
+      for (size_t i = 0; i < kParamCount; ++i) {
+        out.params[i] = param_values_[i].load(std::memory_order_relaxed);
+      }
+      populate_chain_and_preset_fields();
+      out.user_nams = user_asset_library_.user_nams();
+      out.user_irs = user_asset_library_.user_irs();
     }
 
     out.tone3000_configured = assets::Tone3000Client::is_configured();
@@ -827,9 +917,75 @@ class RtAmpPlugin final : public ui::UiHostBridge {
       out.t3k_last_loaded_zone = t3k_last_loaded_zone_;
       out.t3k_last_loaded_slot_uid = t3k_last_loaded_slot_uid_;
     }
+    {
+      std::lock_guard<std::mutex> lk(comm_mutex_);
+      out.community_open = comm_open_;
+      out.community_view = comm_view_;
+      out.community_modal = comm_modal_;
+      out.community_logged_in = comm_session_.is_authenticated();
+      out.community_auth_busy = comm_auth_busy_;
+      out.community_handle = comm_session_.handle;
+      out.community_display_name = comm_session_.display_name;
+      out.community_bio = comm_session_.bio;
+      out.community_website_url = comm_session_.website_url;
+      out.community_youtube_url = comm_session_.youtube_url;
+      out.community_instagram_url = comm_session_.instagram_url;
+      out.community_profile_saving = comm_profile_saving_;
+      out.community_profile_error = comm_profile_error_;
+      out.community_avatar_url = comm_session_.avatar_url;
+      out.community_avatar_paths = comm_avatar_paths_;
+      out.community_auth_error = comm_auth_error_;
+      out.community_query = comm_query_;
+      out.community_category = comm_category_;
+      out.community_sort = comm_sort_;
+      out.community_native_only = comm_native_only_;
+      out.community_fav_only = comm_fav_only_;
+      out.community_compat = comm_compat_;
+      out.community_rig_type = comm_rig_type_;
+      out.community_verified_only = comm_verified_only_;
+      out.community_featured_only = comm_featured_only_;
+      out.community_tags = comm_tags_;
+      out.community_profile_favorites = comm_profile_favorites_;
+      out.community_loading = comm_loading_;
+      out.community_loading_more = comm_loading_more_;
+      out.community_has_more = comm_has_more_;
+      out.community_page = comm_page_;
+      out.community_total = comm_total_;
+      out.community_error = comm_error_;
+      out.community_toast = comm_toast_;
+      if (out.community_items_revision != comm_items_rev_ ||
+          out.community_items.size() != comm_items_.size()) {
+        out.community_items = comm_items_;
+        out.community_items_revision = comm_items_rev_;
+      }
+      out.community_detail_rig = comm_detail_rig_;
+      out.community_detail_loading = comm_detail_loading_;
+      out.community_profile = comm_profile_;
+      out.community_profile_loading = comm_profile_loading_;
+      out.community_profile_tab = comm_profile_tab_;
+      out.community_auditioning = comm_auditioning_;
+      out.community_audition_rig_id = comm_audition_rig_id_;
+      out.community_audition_slug = comm_audition_slug_;
+      out.community_audition_title = comm_audition_title_;
+      out.community_audition_author = comm_audition_author_;
+      out.community_resolving_t3k = comm_resolving_t3k_;
+      out.community_resolving_label = comm_resolving_label_;
+      out.community_saved_ids = comm_saved_ids_;
+      out.community_publishing = comm_publishing_;
+      out.community_publish_error = comm_publish_error_;
+      out.community_publish_blocked_files = comm_publish_blocked_files_;
+      out.community_publish_t3k_refs = comm_publish_t3k_refs_;
+      out.community_publish_ext_plugins = comm_publish_ext_plugins_;
+      if (out.community_publish_preview_rev != comm_publish_preview_rev_) {
+        out.community_publish_preview_png = comm_publish_preview_png_;
+        out.community_publish_preview_rev = comm_publish_preview_rev_;
+      }
+      out.community_t3k_prompt_title = comm_t3k_prompt_title_;
+    }
     out.sidebar_open = sidebar_open_.load(std::memory_order_relaxed);
     out.sidebar_width_px = sidebar_width_px_.load(std::memory_order_relaxed);
     out.rail_height_offset = rail_height_offset_.load(std::memory_order_relaxed);
+    out.t3k_exp_grid_cols = t3k_exp_grid_cols_.load(std::memory_order_relaxed);
     out.looper_open = looper_open_.load(std::memory_order_relaxed);
     out.looper_height_px = looper_height_px_.load(std::memory_order_relaxed);
     looper_.copy_snapshot(out.looper,
@@ -1209,6 +1365,7 @@ class RtAmpPlugin final : public ui::UiHostBridge {
       }
       preset_dirty_.store(true, std::memory_order_relaxed);
       sync_preset_indices_locked();
+      refresh_missing_asset_paths_locked();
     }
     if (host_params_ && host_params_->rescan) {
       host_params_->rescan(host_, CLAP_PARAM_RESCAN_VALUES);
@@ -1263,6 +1420,7 @@ class RtAmpPlugin final : public ui::UiHostBridge {
       }
       dsp_.publish_chain_plan(chain_snap_);
       sync_preset_indices_locked();
+      refresh_missing_asset_paths_locked();
     }
     if (!active_.load(std::memory_order_acquire)) {
       dsp_.pull_published_plan_no_xfade();
@@ -1305,6 +1463,7 @@ class RtAmpPlugin final : public ui::UiHostBridge {
       if (!active_.load(std::memory_order_acquire)) dsp_.pull_published_plan_no_xfade();
       mark_rig_modified_locked();
       sync_preset_indices_locked();
+      refresh_missing_asset_paths_locked();
     }
     if (host_params_ && host_params_->rescan) {
       host_params_->rescan(host_, CLAP_PARAM_RESCAN_VALUES);
@@ -1346,6 +1505,7 @@ class RtAmpPlugin final : public ui::UiHostBridge {
       if (!active_.load(std::memory_order_acquire)) dsp_.pull_published_plan_no_xfade();
       mark_rig_modified_locked();
       sync_preset_indices_locked();
+      refresh_missing_asset_paths_locked();
     }
     if (host_params_ && host_params_->rescan) {
       host_params_->rescan(host_, CLAP_PARAM_RESCAN_VALUES);
@@ -1357,16 +1517,19 @@ class RtAmpPlugin final : public ui::UiHostBridge {
   }
 
   void select_preset_by_id(const std::string& preset_id) override {
+    clear_community_audition_state();
     if (preset_id.rfind("factory:", 0) == 0) {
       const int idx = assets::find_master_preset_by_key(preset_id.c_str() + 8);
       if (idx >= 0) {
         apply_master_preset(static_cast<size_t>(idx));
+        preset_load_seq_.fetch_add(1, std::memory_order_relaxed);
       }
       return;
     }
     const int factory_direct = assets::find_master_preset_by_key(preset_id.c_str());
     if (factory_direct >= 0) {
       apply_master_preset(static_cast<size_t>(factory_direct));
+      preset_load_seq_.fetch_add(1, std::memory_order_relaxed);
       return;
     }
 
@@ -1376,6 +1539,7 @@ class RtAmpPlugin final : public ui::UiHostBridge {
       return;
     }
     apply_state_json(j, /*respect_locks=*/true, /*from_preset_load=*/true, preset_id);
+    preset_load_seq_.fetch_add(1, std::memory_order_relaxed);
     dsp_.reset_input_coach();
   }
 
@@ -1403,7 +1567,12 @@ class RtAmpPlugin final : public ui::UiHostBridge {
 
   void set_tuner_mute(bool muted) override { dsp_.tuner().set_muted(muted); }
 
-  void set_tuner_ref_hz(float hz) override { dsp_.tuner().set_ref_hz(hz); }
+  void set_tuner_ref_hz(float hz) override {
+    const float clamped = std::clamp(hz, 415.0f, 466.0f);
+    tuner_ref_hz_.store(clamped, std::memory_order_relaxed);
+    dsp_.tuner().set_ref_hz(clamped);
+    save_ui_prefs();
+  }
 
   void set_tuner_live_bar(bool enabled) override {
     tuner_live_bar_enabled_.store(enabled, std::memory_order_relaxed);
@@ -1491,9 +1660,13 @@ class RtAmpPlugin final : public ui::UiHostBridge {
 
   void set_metronome_volume_db(float db) override { dsp_.metronome().set_volume_db(db); }
 
-  void set_metronome_pan(float pan) override { dsp_.metronome().set_pan(pan); }
+  void set_metronome_pan(float pan) override {
+    dsp_.metronome().set_pan(pan);
+    save_ui_prefs();
+  }
 
   void set_metronome_time_sig(int num, int den) override {
+    tempo_follow_host_.store(false, std::memory_order_relaxed);
     dsp_.metronome().set_time_sig(num, den);
     looper_.set_time_sig(dsp_.metronome().time_sig_num(), dsp_.metronome().time_sig_den());
     if (gui_view_) gui_view_->request_redraw();
@@ -1501,7 +1674,10 @@ class RtAmpPlugin final : public ui::UiHostBridge {
 
   void set_metronome_rhythm(int div) override { dsp_.metronome().set_rhythm(div); }
 
-  void set_metronome_sound(int sound) override { dsp_.metronome().set_sound(sound); }
+  void set_metronome_sound(int sound) override {
+    dsp_.metronome().set_sound(sound);
+    save_ui_prefs();
+  }
 
   void cycle_metronome_beat_state(int beat_idx) override {
     dsp_.metronome().cycle_beat_state(beat_idx);
@@ -1549,6 +1725,7 @@ class RtAmpPlugin final : public ui::UiHostBridge {
         active_preset_tag_ = e->tag;
       }
       sync_preset_indices_locked();
+      refresh_missing_asset_paths_locked();
     }
     preset_rev_.fetch_add(1, std::memory_order_relaxed);
     return true;
@@ -1558,31 +1735,14 @@ class RtAmpPlugin final : public ui::UiHostBridge {
                       const std::string& color_tag, std::string& out_error) override {
     std::string new_id;
     const std::string target_folder = folder.empty() ? std::string("Distortion") : folder;
-    preset_dirty_.store(false, std::memory_order_relaxed);
-    {
-      std::lock_guard<std::recursive_mutex> lk(asset_mutex_);
-      active_preset_name_ = name;
-      active_preset_folder_ = target_folder;
-      if (!color_tag.empty()) {
-        active_preset_tag_ = color_tag;
-      } else if (target_folder == "Distortion") {
-        active_preset_tag_ = "high";
-      } else if (target_folder == "Crunch") {
-        active_preset_tag_ = "amber";
-      } else if (target_folder == "Lead") {
-        active_preset_tag_ = "lead";
-      } else if (target_folder == "Clean") {
-        active_preset_tag_ = "emerald";
-      } else if (target_folder == "Special") {
-        active_preset_tag_ = "special";
-      } else {
-        active_preset_tag_ = "amber";
-      }
-    }
     nlohmann::json state_j = serialize_state_to_json();
-    if (!preset_manager_.save_user_preset(target_folder, name, color_tag, state_j, new_id, out_error)) {
+    // U15: Only mutate active metadata and clear dirty AFTER disk write succeeds
+    if (!preset_manager_.save_user_preset(target_folder, name, color_tag, state_j, new_id,
+                                          out_error, /*allow_overwrite=*/false)) {
       return false;
     }
+    preset_dirty_.store(false, std::memory_order_relaxed);
+    clear_community_audition_state();
     {
       std::lock_guard<std::recursive_mutex> lk(asset_mutex_);
       active_preset_id_ = new_id;
@@ -1590,8 +1750,13 @@ class RtAmpPlugin final : public ui::UiHostBridge {
         active_preset_name_ = e->name;
         active_preset_folder_ = e->folder;
         active_preset_tag_ = e->tag;
+      } else {
+        active_preset_name_ = name;
+        active_preset_folder_ = target_folder;
+        active_preset_tag_ = color_tag;
       }
       sync_preset_indices_locked();
+      refresh_missing_asset_paths_locked();
     }
     preset_rev_.fetch_add(1, std::memory_order_relaxed);
     return true;
@@ -1653,6 +1818,7 @@ class RtAmpPlugin final : public ui::UiHostBridge {
     {
       std::lock_guard<std::recursive_mutex> lk(asset_mutex_);
       sync_preset_indices_locked();
+      refresh_missing_asset_paths_locked();
     }
     preset_rev_.fetch_add(1, std::memory_order_relaxed);
     return true;
@@ -1689,6 +1855,9 @@ class RtAmpPlugin final : public ui::UiHostBridge {
     if (!preset_manager_.rename_any_preset(preset_id, new_name, factory_ptr, new_id, out_error)) {
       return false;
     }
+    if (const auto* ne = preset_manager_.find_by_id(new_id)) {
+      midi_map_.remap_preset_id(preset_id, new_id, ne->name, ne->folder);
+    }
     {
       std::lock_guard<std::recursive_mutex> lk(asset_mutex_);
       if (active_preset_id_ == preset_id) {
@@ -1700,6 +1869,7 @@ class RtAmpPlugin final : public ui::UiHostBridge {
         }
       }
       sync_preset_indices_locked();
+      refresh_missing_asset_paths_locked();
     }
     preset_rev_.fetch_add(1, std::memory_order_relaxed);
     return true;
@@ -1734,6 +1904,9 @@ class RtAmpPlugin final : public ui::UiHostBridge {
                                                 out_error)) {
       return false;
     }
+    if (const auto* ne = preset_manager_.find_by_id(new_id)) {
+      midi_map_.remap_preset_id(preset_id, new_id, ne->name, ne->folder);
+    }
     {
       std::lock_guard<std::recursive_mutex> lk(asset_mutex_);
       if (active_preset_id_ == preset_id) {
@@ -1745,6 +1918,7 @@ class RtAmpPlugin final : public ui::UiHostBridge {
         }
       }
       sync_preset_indices_locked();
+      refresh_missing_asset_paths_locked();
     }
     preset_rev_.fetch_add(1, std::memory_order_relaxed);
     return true;
@@ -1763,6 +1937,7 @@ class RtAmpPlugin final : public ui::UiHostBridge {
         }
       }
       sync_preset_indices_locked();
+      refresh_missing_asset_paths_locked();
     }
     preset_rev_.fetch_add(1, std::memory_order_relaxed);
     return true;
@@ -1865,6 +2040,27 @@ class RtAmpPlugin final : public ui::UiHostBridge {
         }
       } else {
         arr_pos = rail_gap_to_array_index_in_locked(snap, insert_index, only_local);
+      }
+      if (type == dsp::ModuleType::kNamPedal) {
+        std::array<bool, 6> used{};
+        int nam_count = 0;
+        for (uint8_t i = 0; i < snap.count && i < dsp::kMaxChainItems; ++i) {
+          if (snap.slots[i].type == dsp::ModuleType::kNamPedal) {
+            ++nam_count;
+            if (snap.slots[i].color_idx >= 1u && snap.slots[i].color_idx <= 6u) {
+              used[(snap.slots[i].color_idx - 1u) % 6u] = true;
+            } else {
+              used[0] = true;  // default brown-ish / palette 0
+            }
+          }
+        }
+        if (nam_count > 0) {
+          uint8_t next_col = static_cast<uint8_t>(nam_count % 6u);
+          for (uint8_t c = 0; c < 6u; ++c) {
+            if (!used[c]) { next_col = c; break; }
+          }
+          s.color_idx = static_cast<uint8_t>(next_col + 1u);
+        }
       }
       insert_chain_slot_in_locked(snap, s, arr_pos, split_core);
       if (only_local) {
@@ -2512,37 +2708,20 @@ class RtAmpPlugin final : public ui::UiHostBridge {
     auto& snap = is_b ? chain_b_snap_ : chain_snap_;
     auto& path_map = is_b ? slot_b_custom_path_by_uid_ : slot_custom_path_by_uid_;
     const auto old = snap.slots[static_cast<size_t>(idx)];
+    // U12: Reset only knobs/toggles/mode to defaults; preserve routing, color, label & loaded assets
     snap.slots[static_cast<size_t>(idx)] =
         dsp::make_default_slot(old.type, old.uid, old.inst_idx, old.enabled);
     snap.slots[static_cast<size_t>(idx)].asset_idx = old.asset_idx;
     snap.slots[static_cast<size_t>(idx)].asset_idx_b = old.asset_idx_b;
-    if (old.type == dsp::ModuleType::kDrive) {
-      if (is_b) {
-        dsp_.clear_chain_b_drive_embedded(old.inst_idx);
-        dsp_.clear_chain_b_drive_nam(old.inst_idx);
-      } else {
-        dsp_.clear_drive_embedded(old.inst_idx);
-        dsp_.clear_drive_nam(old.inst_idx);
-      }
-    } else if (old.type == dsp::ModuleType::kFuzz) {
-      if (is_b) {
-        dsp_.clear_chain_b_fuzz_embedded(old.inst_idx);
-        dsp_.clear_chain_b_fuzz_nam(old.inst_idx);
-      } else {
-        dsp_.clear_fuzz_embedded(old.inst_idx);
-        dsp_.clear_fuzz_nam(old.inst_idx);
-      }
-    } else if (old.type == dsp::ModuleType::kNamPedal) {
-      if (is_b) dsp_.clear_chain_b_nam_pedal(old.inst_idx);
-      else dsp_.clear_nam_pedal(old.inst_idx);
-    } else if (!is_b && old.type == dsp::ModuleType::kExternalFx && old.inst_idx < dsp::kMaxFxSlots) {
-      close_extfx_window_locked(uid);
-      if (auto* ef = dsp_.modular_chain().ext_fx_slot(old.inst_idx)) {
-        ef->clear_backend();
-      }
-      extfx_meta_[old.inst_idx] = extfx::ExternalSlotMeta{};
+    snap.slots[static_cast<size_t>(idx)].shared_bus = old.shared_bus;
+    snap.slots[static_cast<size_t>(idx)].color_idx = old.color_idx;
+    if (old.type == dsp::ModuleType::kExternalFx && old.inst_idx < dsp::kMaxFxSlots) {
+      // Keep plugin loaded, only reset bypass/in/mix/out/phase params
+      snap.slots[static_cast<size_t>(idx)].params[dsp::slot_param::kExtFxInputDb] = 0.0;
+      snap.slots[static_cast<size_t>(idx)].params[dsp::slot_param::kExtFxMixPct] = 100.0;
+      snap.slots[static_cast<size_t>(idx)].params[dsp::slot_param::kExtFxOutputDb] = 0.0;
     }
-    path_map.erase(uid);
+    (void)path_map;
     mark_rig_modified_locked();
     if (is_b) {
       publish_chain_b_locked();
@@ -2593,6 +2772,7 @@ class RtAmpPlugin final : public ui::UiHostBridge {
         drive_preset_id_ = p.id;
         sync_slot_into_legacy_params_locked(s, true);
         sync_preset_indices_locked();
+      refresh_missing_asset_paths_locked();
       }
       dsp_.publish_chain_plan(chain_snap_);
       if (!active_.load(std::memory_order_acquire)) dsp_.pull_published_plan_no_xfade();
@@ -2601,17 +2781,31 @@ class RtAmpPlugin final : public ui::UiHostBridge {
 
   bool delete_user_preset(const std::string& preset_id, std::string& out_error) override {
     std::string deleted_folder;
+    std::filesystem::path target_file;
     bool was_active = false;
     if (const auto* target = preset_manager_.find_by_id(preset_id)) {
       deleted_folder = target->folder;
+      target_file = target->file_path;
     }
     {
       std::lock_guard<std::recursive_mutex> lk(asset_mutex_);
       was_active = (active_preset_id_ == preset_id);
     }
-    if (!preset_manager_.delete_user_preset(preset_id, out_error)) {
+    // U15 + Q2=1: Route user preset deletion through native OS Trash when available
+    bool trashed_via_gui = false;
+    if (!target_file.empty() && gui_view_) {
+      std::error_code ec;
+      if (std::filesystem::exists(target_file, ec)) {
+        if (gui_view_->move_file_to_trash(target_file.string())) {
+          preset_manager_.rescan();
+          trashed_via_gui = true;
+        }
+      }
+    }
+    if (!trashed_via_gui && !preset_manager_.delete_user_preset(preset_id, out_error)) {
       return false;
     }
+    midi_map_.clear_preset(preset_id);
     if (was_active) {
       std::string next_id;
       const auto& remaining = preset_manager_.entries();
@@ -2633,10 +2827,12 @@ class RtAmpPlugin final : public ui::UiHostBridge {
         preset_dirty_.store(true, std::memory_order_relaxed);
         active_preset_id_.clear();
         sync_preset_indices_locked();
+      refresh_missing_asset_paths_locked();
       }
     } else {
       std::lock_guard<std::recursive_mutex> lk(asset_mutex_);
       sync_preset_indices_locked();
+      refresh_missing_asset_paths_locked();
     }
     preset_rev_.fetch_add(1, std::memory_order_relaxed);
     return true;
@@ -2655,6 +2851,7 @@ class RtAmpPlugin final : public ui::UiHostBridge {
     if (!preset_manager_.rename_folder(old_name, new_name, out_clean_name, out_error)) {
       return false;
     }
+    midi_map_.remap_folder_prefix(old_name, out_clean_name);
     {
       std::lock_guard<std::recursive_mutex> lk(asset_mutex_);
       const std::string old_prefix = "user:" + old_name + "/";
@@ -2663,6 +2860,7 @@ class RtAmpPlugin final : public ui::UiHostBridge {
         active_preset_folder_ = out_clean_name;
       }
       sync_preset_indices_locked();
+      refresh_missing_asset_paths_locked();
     }
     preset_rev_.fetch_add(1, std::memory_order_relaxed);
     return true;
@@ -2703,10 +2901,12 @@ class RtAmpPlugin final : public ui::UiHostBridge {
         preset_dirty_.store(true, std::memory_order_relaxed);
         active_preset_id_.clear();
         sync_preset_indices_locked();
+      refresh_missing_asset_paths_locked();
       }
     } else {
       std::lock_guard<std::recursive_mutex> lk(asset_mutex_);
       sync_preset_indices_locked();
+      refresh_missing_asset_paths_locked();
     }
     preset_rev_.fetch_add(1, std::memory_order_relaxed);
     return true;
@@ -2905,6 +3105,7 @@ class RtAmpPlugin final : public ui::UiHostBridge {
 
   // v0.8 Extensions
   void load_new_blank_rig() override {
+    clear_community_audition_state();
     auto set_unless_locked = [&](clap_id pid, double v) {
       if (!is_param_locked(pid)) {
         set_param_atomic(pid, v);
@@ -2991,6 +3192,8 @@ class RtAmpPlugin final : public ui::UiHostBridge {
       cab_b_ir_path_.clear();
       reverb_ir_path_.clear();
       slot_custom_path_by_uid_.clear();
+      slot_custom_label_by_uid_.clear();
+      slot_b_custom_label_by_uid_.clear();
       ext_path_active_mask_.store(0, std::memory_order_release);
       asset_dirty_mask_.store(0, std::memory_order_release);
 
@@ -3005,6 +3208,10 @@ class RtAmpPlugin final : public ui::UiHostBridge {
           ef->clear_backend();
         }
         extfx_meta_[i] = extfx::ExternalSlotMeta{};
+        if (auto* efb = dsp_.modular_chain_b().ext_fx_slot(i)) {
+          efb->clear_backend();
+        }
+        extfx_meta_b_[i] = extfx::ExternalSlotMeta{};
       }
       close_all_extfx_windows_locked();
       if (dsp_.load_nam_embedded(static_cast<size_t>(amp_i))) {
@@ -3030,6 +3237,7 @@ class RtAmpPlugin final : public ui::UiHostBridge {
       blank.next_uid = 3;
       chain_snap_ = blank;
       sync_preset_indices_locked();
+      refresh_missing_asset_paths_locked();
       dsp_.publish_chain_plan(chain_snap_);
     }
 
@@ -3077,6 +3285,7 @@ class RtAmpPlugin final : public ui::UiHostBridge {
       }
       if (presets_changed) {
         sync_preset_indices_locked();
+      refresh_missing_asset_paths_locked();
       }
     }
     if (presets_changed) {
@@ -3271,6 +3480,13 @@ class RtAmpPlugin final : public ui::UiHostBridge {
     }
   }
 
+  void set_t3k_exp_grid_cols(int cols) override {
+    const int clamped = std::clamp(cols, 2, 5);
+    if (t3k_exp_grid_cols_.exchange(clamped, std::memory_order_relaxed) != clamped) {
+      save_ui_prefs();
+    }
+  }
+
   void set_rail_height_offset(float offset_px) override {
     const float clamped = std::clamp(std::round(offset_px), -24.0f, 28.0f);
     if (std::abs(rail_height_offset_.exchange(clamped, std::memory_order_relaxed) - clamped) >
@@ -3399,6 +3615,7 @@ class RtAmpPlugin final : public ui::UiHostBridge {
   }
 
   void looper_set_time_sig(int num, int den) override {
+    tempo_follow_host_.store(false, std::memory_order_relaxed);
     dsp_.metronome().set_time_sig(num, den);
     looper_.set_time_sig(num, den);
     if (gui_view_) gui_view_->request_redraw();
@@ -3526,6 +3743,16 @@ class RtAmpPlugin final : public ui::UiHostBridge {
     if (gui_view_) gui_view_->request_redraw();
   }
 
+  void looper_clear_layer(int layer_idx) override {
+    looper_.clear_layer(layer_idx);
+    if (gui_view_) gui_view_->request_redraw();
+  }
+
+  void looper_crop_to_active_take(int layer_idx) override {
+    looper_.crop_to_active_take(layer_idx);
+    if (gui_view_) gui_view_->request_redraw();
+  }
+
   void looper_set_viewport(uint64_t start_sample, uint64_t end_sample) override {
     looper_view_start_.store(start_sample, std::memory_order_relaxed);
     looper_view_end_.store(end_sample, std::memory_order_relaxed);
@@ -3537,19 +3764,39 @@ class RtAmpPlugin final : public ui::UiHostBridge {
       out_message = "No window available";
       return false;
     }
+    const bool trim_to_sel = looper_.loop_enabled();
     const int bpm_int = static_cast<int>(std::lround(looper_.bpm()));
+    auto format_err = [](dsp::LooperExportStatus st) -> std::string {
+      switch (st) {
+        case dsp::LooperExportStatus::Recording:
+          return "Stop recording before exporting";
+        case dsp::LooperExportStatus::OutsideSelection:
+          return "No audio inside the time selection";
+        case dsp::LooperExportStatus::AllMuted:
+          return "All recorded layers are muted";
+        case dsp::LooperExportStatus::WriteFailed:
+          return "Failed to write WAV file";
+        case dsp::LooperExportStatus::Empty:
+        default:
+          return "Nothing recorded to export";
+      }
+    };
     if (stems) {
       std::string dir;
       if (!gui_view_->open_directory_dialog("Export Looper Stems (24-bit WAV)", dir) || dir.empty()) {
         return false;
       }
-      const auto written = looper_.export_stems_wav(std::filesystem::path(dir), true);
-      if (written.empty()) {
-        out_message = "Nothing recorded to export";
+      dsp::LooperExportResult res{};
+      const auto written = looper_.export_stems_wav(std::filesystem::path(dir), trim_to_sel, &res);
+      if (res.status != dsp::LooperExportStatus::Ok || written.empty()) {
+        out_message = format_err(res.status);
         return false;
       }
       out_message = "Exported " + std::to_string(written.size()) +
                     (written.size() == 1u ? " WAV stem" : " WAV stems");
+      if (res.peak_linear > 1.0f) {
+        out_message += " (clipped - lower layer volumes)";
+      }
       return true;
     }
     char def_name[64]{};
@@ -3558,11 +3805,14 @@ class RtAmpPlugin final : public ui::UiHostBridge {
     if (!gui_view_->save_wav_dialog(def_name, chosen) || chosen.empty()) {
       return false;
     }
-    if (!looper_.export_mix_wav(std::filesystem::path(chosen), true)) {
-      out_message = "Nothing recorded to export";
+    dsp::LooperExportResult res{};
+    if (!looper_.export_mix_wav(std::filesystem::path(chosen), trim_to_sel, &res)) {
+      out_message = format_err(res.status);
       return false;
     }
-    out_message = "Exported Loop Mix WAV";
+    out_message = (res.peak_linear > 1.0f)
+                      ? "Exported WAV (clipped - lower layer volumes)"
+                      : "Exported Loop Mix WAV";
     return true;
   }
 
@@ -3710,7 +3960,10 @@ class RtAmpPlugin final : public ui::UiHostBridge {
 
       std::string new_id;
       std::string err;
-      if (preset_manager_.save_user_preset(folder, preset_name, color_tag, state_j, new_id, err)) {
+      // U15: Auto-suffix on collision when batch-creating presets from dropped NAMs
+      const std::string unique_name = preset_manager_.unique_preset_name(folder, preset_name);
+      if (preset_manager_.save_user_preset(folder, unique_name, color_tag, state_j, new_id, err,
+                                           /*allow_overwrite=*/false)) {
         if (out_first_preset_id.empty()) {
           out_first_preset_id = new_id;
         }
@@ -3744,9 +3997,28 @@ class RtAmpPlugin final : public ui::UiHostBridge {
     update_if_match(comp_nam_path_);
     update_if_match(drive_nam_path_);
     update_if_match(reverb_ir_path_);
+    update_if_match(nam_b_model_path_);
+    update_if_match(cab_b_a_ir_path_);
+    update_if_match(cab_b_b_ir_path_);
+    update_if_match(comp_b_nam_path_);
+    update_if_match(drive_b_nam_path_);
+    update_if_match(reverb_b_ir_path_);
     for (auto& kv : slot_custom_path_by_uid_) {
       update_if_match(kv.second);
     }
+    for (auto& kv : slot_b_custom_path_by_uid_) {
+      update_if_match(kv.second);
+    }
+    // U19: Also update custom paths stored inside all 8 Scenes
+    for (auto& sc : scenes_) {
+      for (auto& ss : sc.slots) {
+        update_if_match(ss.custom_path);
+      }
+      for (auto& ss : sc.slots_b) {
+        update_if_match(ss.custom_path);
+      }
+    }
+    refresh_missing_asset_paths_locked();
     return true;
   }
 
@@ -4018,6 +4290,19 @@ class RtAmpPlugin final : public ui::UiHostBridge {
     preset_dirty_.store(true, std::memory_order_relaxed);
     dsp_.publish_chain_plan(chain_snap_);
     if (!active_.load(std::memory_order_acquire)) dsp_.pull_published_plan_no_xfade();
+  }
+
+  void restore_preset_meta(const std::string& id, const std::string& name,
+                           const std::string& folder, const std::string& tag,
+                           bool dirty) override {
+    std::lock_guard<std::recursive_mutex> lk(asset_mutex_);
+    active_preset_id_ = id;
+    active_preset_name_ = name;
+    active_preset_folder_ = folder;
+    active_preset_tag_ = tag;
+    preset_dirty_.store(dirty, std::memory_order_relaxed);
+    sync_preset_indices_locked();
+    preset_rev_.fetch_add(1, std::memory_order_relaxed);
   }
 
   void restore_chain_core_assets(
@@ -4730,13 +5015,22 @@ class RtAmpPlugin final : public ui::UiHostBridge {
         custom_path = pit->second;
         src_paths.erase(pit);
       }
-      if (!from_b && src_slot.type == dsp::ModuleType::kExternalFx &&
-          src_slot.inst_idx < dsp::kMaxFxSlots) {
+      extfx::ExternalSlotMeta moved_extfx_meta{};
+      bool had_moved_extfx = false;
+      if (src_slot.type == dsp::ModuleType::kExternalFx && src_slot.inst_idx < dsp::kMaxFxSlots) {
+        auto& src_meta_arr = from_b ? extfx_meta_b_ : extfx_meta_;
+        auto& src_mc = from_b ? dsp_.modular_chain_b() : dsp_.modular_chain();
         close_extfx_window_locked(uid);
-        if (auto* ef = dsp_.modular_chain().ext_fx_slot(src_slot.inst_idx)) {
+        moved_extfx_meta = src_meta_arr[src_slot.inst_idx];
+        moved_extfx_meta.editor_open = false;
+        if (auto* ef = src_mc.ext_fx_slot(src_slot.inst_idx)) {
+          if (ef->has_backend()) {
+            moved_extfx_meta.state_b64 = ef->save_state_base64();
+          }
           ef->clear_backend();
         }
-        extfx_meta_[src_slot.inst_idx] = extfx::ExternalSlotMeta{};
+        src_meta_arr[src_slot.inst_idx] = extfx::ExternalSlotMeta{};
+        had_moved_extfx = (moved_extfx_meta.format != extfx::ExternalPluginFormat::kNone);
       }
       for (int i = idx; i + 1 < static_cast<int>(src_snap.count); ++i) {
         src_snap.slots[static_cast<size_t>(i)] = src_snap.slots[static_cast<size_t>(i + 1)];
@@ -4754,6 +5048,13 @@ class RtAmpPlugin final : public ui::UiHostBridge {
       dst_slot.shared_bus = dst_is_b ? 0u : target_bus;
       if (!custom_path.empty()) {
         dst_paths[dst_slot.uid] = custom_path;
+      }
+      if (had_moved_extfx && dst_slot.inst_idx < dsp::kMaxFxSlots) {
+        auto& dst_meta_arr = dst_is_b ? extfx_meta_b_ : extfx_meta_;
+        auto& dst_mc = dst_is_b ? dsp_.modular_chain_b() : dsp_.modular_chain();
+        dst_meta_arr[dst_slot.inst_idx] = std::move(moved_extfx_meta);
+        dst_mc.ensure_slot_prepared(dsp::ModuleType::kExternalFx, dst_slot.inst_idx);
+        restore_extfx_slot_from_meta_locked(dst_slot.inst_idx, dst_is_b);
       }
 
       int arr_pos = static_cast<int>(dst_snap.count);
@@ -4943,10 +5244,11 @@ class RtAmpPlugin final : public ui::UiHostBridge {
     }
     std::lock_guard<std::recursive_mutex> lk(asset_mutex_);
     if (scene_idx == active_scene_) {
-      // Resetting the active scene sets all chain slots back to factory defaults (gapless: assets preserved).
+      // U10: Resetting the active scene restores defaults with non-core FX disabled
       for (uint8_t i = 0; i < chain_snap_.count && i < dsp::kMaxChainItems; ++i) {
         auto& s = chain_snap_.slots[i];
-        const dsp::ChainSlotState def = dsp::make_default_slot(s.type, s.uid, s.inst_idx, true);
+        const bool def_on = dsp::is_core_module(s.type);
+        const dsp::ChainSlotState def = dsp::make_default_slot(s.type, s.uid, s.inst_idx, def_on);
         s.enabled = def.enabled;
         s.mode = def.mode;
         s.seg = def.seg;
@@ -5017,8 +5319,16 @@ class RtAmpPlugin final : public ui::UiHostBridge {
   }
 
   void set_input_coach_suppressed(bool suppressed) override {
-    dsp_.set_input_coach_suppressed(suppressed);
-    if (input_coach_disabled_.exchange(suppressed, std::memory_order_relaxed) != suppressed) {
+    input_coach_temp_suppressed_.store(suppressed, std::memory_order_relaxed);
+    const bool perm = input_coach_disabled_.load(std::memory_order_relaxed);
+    dsp_.set_input_coach_suppressed(perm || suppressed);
+  }
+
+  void set_input_coach_disabled_permanently(bool disabled) override {
+    const bool changed = (input_coach_disabled_.exchange(disabled, std::memory_order_relaxed) != disabled);
+    const bool temp = input_coach_temp_suppressed_.load(std::memory_order_relaxed);
+    dsp_.set_input_coach_suppressed(disabled || temp);
+    if (changed) {
       save_ui_prefs();
     }
   }
@@ -6206,14 +6516,15 @@ class RtAmpPlugin final : public ui::UiHostBridge {
 
     const std::string target_folder =
         res.preset_json.value("active_preset_folder", std::string("Clean"));
-    const std::string pname =
+    const std::string pname_base =
         res.preset_name.empty() ? std::filesystem::path(bundle_path).stem().string()
                                 : res.preset_name;
+    const std::string pname = preset_manager_.unique_preset_name(target_folder, pname_base);
     const std::string ptag = res.preset_json.value("active_preset_tag", std::string{});
     std::string new_id;
     std::string save_err;
     if (!preset_manager_.save_user_preset(target_folder, pname, ptag, res.preset_json, new_id,
-                                          save_err)) {
+                                          save_err, /*allow_overwrite=*/false)) {
       new_id.clear();
     } else {
       res.preset_json["active_preset_id"] = new_id;
@@ -6227,6 +6538,7 @@ class RtAmpPlugin final : public ui::UiHostBridge {
       out_error = "Failed to apply imported rig state.";
       return false;
     }
+    clear_community_audition_state();
 
     {
       std::lock_guard<std::recursive_mutex> lk(asset_mutex_);
@@ -6248,6 +6560,50 @@ class RtAmpPlugin final : public ui::UiHostBridge {
     return true;
   }
 
+  bool export_rig_bundle_for_preset(const std::string& preset_id,
+                                    const std::string& bundle_path,
+                                    std::string& out_error) override {
+    if (preset_id.empty()) return export_rig_bundle(bundle_path, out_error);
+    {
+      std::lock_guard<std::recursive_mutex> lk(asset_mutex_);
+      if (preset_id == active_preset_id_) {
+        return export_rig_bundle(bundle_path, out_error);
+      }
+    }
+    const auto* e = preset_manager_.find_by_id(preset_id);
+    if (!e) {
+      out_error = "Preset not found.";
+      return false;
+    }
+    nlohmann::json state_j;
+    if (e->is_factory) {
+      if (e->factory_index < 0) {
+        out_error = "Invalid factory preset.";
+        return false;
+      }
+      state_j = serialize_master_preset_to_json(static_cast<size_t>(e->factory_index));
+    } else {
+      if (!preset_manager_.load_user_preset_json(preset_id, state_j, out_error)) {
+        return false;
+      }
+    }
+    std::vector<assets::BundleExternalPluginRef> ext_refs;
+    if (state_j.contains("chain") && state_j["chain"].is_array()) {
+      for (const auto& item : state_j["chain"]) {
+        if (!item.is_object() || !item.contains("ext_fx") || !item["ext_fx"].is_object()) continue;
+        const auto& ef = item["ext_fx"];
+        assets::BundleExternalPluginRef r{};
+        r.format = ef.value("format", std::string());
+        r.name = ef.value("name", std::string());
+        r.vendor = ef.value("vendor", std::string());
+        r.uid = ef.value("uid", std::string());
+        if (!r.name.empty()) ext_refs.push_back(std::move(r));
+      }
+    }
+    return assets::export_rig_bundle_to_file(std::filesystem::path(bundle_path), state_j, e->name,
+                                             {}, ext_refs, out_error);
+  }
+
   bool request_export_rig_bundle_dialog(std::string& out_bundle_name,
                                         std::string& out_error) override {
     out_bundle_name.clear();
@@ -6263,6 +6619,30 @@ class RtAmpPlugin final : public ui::UiHostBridge {
       return false;
     }
     if (!export_rig_bundle(chosen, out_error)) {
+      return false;
+    }
+    out_bundle_name = std::filesystem::path(chosen).filename().string();
+    return true;
+  }
+
+  bool request_export_rig_bundle_dialog_for_preset(const std::string& preset_id,
+                                                   std::string& out_bundle_name,
+                                                   std::string& out_error) override {
+    out_bundle_name.clear();
+    out_error.clear();
+    if (!gui_view_) return false;
+    std::string def_name = "Preset";
+    {
+      std::lock_guard<std::recursive_mutex> lk(asset_mutex_);
+      if (const auto* e = preset_manager_.find_by_id(preset_id)) {
+        def_name = assets::PresetManager::sanitize_filename(e->name);
+      }
+    }
+    std::string chosen;
+    if (!gui_view_->save_bundle_dialog(def_name, chosen) || chosen.empty()) {
+      return false;
+    }
+    if (!export_rig_bundle_for_preset(preset_id, chosen, out_error)) {
       return false;
     }
     out_bundle_name = std::filesystem::path(chosen).filename().string();
@@ -6378,6 +6758,7 @@ class RtAmpPlugin final : public ui::UiHostBridge {
   void trigger_midi_note_from_ui(int midi_note) override {
     if (midi_note < 0 || midi_note > 127) return;
     midi_map_.push_midi_bytes(0x90u, static_cast<uint8_t>(midi_note), 100u);
+    midi_map_.push_midi_bytes(0x80u, static_cast<uint8_t>(midi_note), 0u);
     drain_midi_events_main_thread();
     if (gui_view_) gui_view_->request_redraw();
   }
@@ -6440,6 +6821,7 @@ class RtAmpPlugin final : public ui::UiHostBridge {
  public:
   void attach_standalone_audio_bridge_ptr(ui::StandaloneAudioBridge* audio_bridge) noexcept {
     standalone_audio_bridge_ = audio_bridge;
+    dsp_.set_feedback_risk(audio_bridge != nullptr);
   }
 
   void set_standalone_resize_cb(void (*cb)(void* ctx, uint32_t w, uint32_t h), void* ctx) noexcept {
@@ -6454,18 +6836,36 @@ class RtAmpPlugin final : public ui::UiHostBridge {
   void drain_midi_events_main_thread() {
     auto resolve_slot_uid = [this](int32_t uid, uint8_t mod_type, bool& out_cur_en) -> int32_t {
       std::lock_guard<std::recursive_mutex> lk(asset_mutex_);
-      int idx = (uid != 0) ? chain_snap_.find_index_by_uid(uid) : -1;
-      if (idx < 0 && mod_type != 0xFFu) {
-        idx = chain_snap_.find_first_index(static_cast<dsp::ModuleType>(mod_type));
-      }
-      if (idx >= 0) {
-        out_cur_en = chain_snap_.slots[static_cast<size_t>(idx)].enabled;
-        return chain_snap_.slots[static_cast<size_t>(idx)].uid;
+      auto find_in = [&](const dsp::ModularChainSnapshot& ch) -> int32_t {
+        if (uid == 0) return 0;
+        const int idx = ch.find_index_by_uid(uid);
+        if (idx >= 0 && (mod_type == 0xFFu ||
+                         ch.slots[static_cast<size_t>(idx)].type ==
+                             static_cast<dsp::ModuleType>(mod_type))) {
+          out_cur_en = ch.slots[static_cast<size_t>(idx)].enabled;
+          return ch.slots[static_cast<size_t>(idx)].uid;
+        }
+        return 0;
+      };
+      if (const int32_t found_a = find_in(chain_snap_)) return found_a;
+      if (const int32_t found_b = find_in(chain_b_snap_)) return found_b;
+      if (mod_type != 0xFFu) {
+        const int idx_a = chain_snap_.find_first_index(static_cast<dsp::ModuleType>(mod_type));
+        if (idx_a >= 0) {
+          out_cur_en = chain_snap_.slots[static_cast<size_t>(idx_a)].enabled;
+          return chain_snap_.slots[static_cast<size_t>(idx_a)].uid;
+        }
+        const int idx_b = chain_b_snap_.find_first_index(static_cast<dsp::ModuleType>(mod_type));
+        if (idx_b >= 0) {
+          out_cur_en = chain_b_snap_.slots[static_cast<size_t>(idx_b)].enabled;
+          return chain_b_snap_.slots[static_cast<size_t>(idx_b)].uid;
+        }
       }
       return 0;
     };
 
     const bool any = midi_map_.drain_and_dispatch([&](const midi::MidiMapping& m, uint8_t raw_val) {
+      midi_cb_pending_.store(false, std::memory_order_relaxed);
       switch (m.target_kind) {
         case midi::MidiTargetKind::kPreset:
           if (!m.preset_id.empty()) {
@@ -6482,7 +6882,11 @@ class RtAmpPlugin final : public ui::UiHostBridge {
           bool cur_en = true;
           const int32_t target_uid = resolve_slot_uid(m.slot_uid, m.slot_module_type, cur_en);
           if (target_uid != 0) {
-            set_slot_enabled(target_uid, !cur_en);
+            const bool next_en = (m.msg_kind == midi::MidiMsgKind::kCc &&
+                                  m.cc_switch_mode == midi::MidiCcSwitchMode::kLatchingState)
+                                     ? (raw_val >= 64u)
+                                     : !cur_en;
+            set_slot_enabled(target_uid, next_en);
           }
           break;
         }
@@ -6560,16 +6964,47 @@ class RtAmpPlugin final : public ui::UiHostBridge {
               (gidx >= 0)
                   ? (param_values_[static_cast<size_t>(gidx)].load(std::memory_order_relaxed) >= 0.5)
                   : true;
-          set_param_from_ui(kParamGateEnable, cur_on ? 0.0 : 1.0);
+          const bool next_on = (m.msg_kind == midi::MidiMsgKind::kCc &&
+                                m.cc_switch_mode == midi::MidiCcSwitchMode::kLatchingState)
+                                   ? (raw_val >= 64u)
+                                   : !cur_on;
+          set_param_from_ui(kParamGateEnable, next_on ? 1.0 : 0.0);
+          break;
+        }
+        case midi::MidiTargetKind::kTapTempo: {
+          tap_tempo();
+          break;
+        }
+        case midi::MidiTargetKind::kMetronomeToggle: {
+          set_metronome_enabled(!dsp_.metronome().is_enabled());
           break;
         }
         case midi::MidiTargetKind::kParamControl: {
           const double norm = std::clamp(static_cast<double>(raw_val) / 127.0, 0.0, 1.0);
-          const double val = m.param_min + norm * (m.param_max - m.param_min);
+          double val = m.param_min + norm * (m.param_max - m.param_min);
           if (m.slot_param_idx >= 0) {
             bool dummy_en = true;
             const int32_t target_uid = resolve_slot_uid(m.slot_uid, m.slot_module_type, dummy_en);
             if (target_uid != 0) {
+              bool use_log = false;
+              {
+                std::lock_guard<std::recursive_mutex> lk(asset_mutex_);
+                auto check_log = [&](const dsp::ModularChainSnapshot& ch) {
+                  const int sidx = ch.find_index_by_uid(target_uid);
+                  if (sidx >= 0) {
+                    const auto& desc = dsp::module_desc(ch.slots[static_cast<size_t>(sidx)].type);
+                    if (m.slot_param_idx < static_cast<int>(desc.params.size()) &&
+                        desc.params[static_cast<size_t>(m.slot_param_idx)].log_taper) {
+                      use_log = true;
+                    }
+                  }
+                };
+                check_log(chain_snap_);
+                if (!use_log) check_log(chain_b_snap_);
+              }
+              if (use_log && m.param_min > 0.0 && m.param_max > 0.0) {
+                val = m.param_min * std::pow(m.param_max / m.param_min, norm);
+              }
               set_slot_param(target_uid, static_cast<size_t>(m.slot_param_idx), val);
             }
           } else if (m.param_id != 0xFFFFFFFFu) {
@@ -6741,6 +7176,14 @@ class RtAmpPlugin final : public ui::UiHostBridge {
       }
       if (ok && !t3k_shutdown_.load(std::memory_order_acquire)) {
         t3k_refresh_catalog();
+        bool resume_comm = false;
+        {
+          std::lock_guard<std::mutex> clk(comm_mutex_);
+          resume_comm = comm_pending_t3k_rig_.has_value();
+        }
+        if (resume_comm) {
+          community_resume_pending_t3k(false);
+        }
       }
       request_ui_redraw();
     });
@@ -6828,6 +7271,7 @@ class RtAmpPlugin final : public ui::UiHostBridge {
       std::lock_guard<std::mutex> lk(t3k_browser_mutex_);
       t3k_page_ = 1;
       t3k_browse_error_.clear();
+      t3k_browse_cache_.clear();
     }
     start_t3k_fetch(false);
   }
@@ -6950,6 +7394,21 @@ class RtAmpPlugin final : public ui::UiHostBridge {
               break;
             }
           }
+          for (auto& [ck, ce] : t3k_browse_cache_) {
+            for (auto& cit : ce.items) {
+              if (cit.id == tone_id) {
+                for (const auto& it : t3k_items_) {
+                  if (it.id == tone_id) {
+                    cit.models = it.models;
+                    cit.models_count = it.models_count;
+                    cit.is_a2 = it.is_a2;
+                    break;
+                  }
+                }
+                break;
+              }
+            }
+          }
           ++t3k_items_rev_;
         }
       }
@@ -7010,6 +7469,31 @@ class RtAmpPlugin final : public ui::UiHostBridge {
       std::string err;
       auto models = assets::Tone3000Client::fetch_tone_models(
           ep, sess.access_token, tone_id, &err, cancel.get());
+      if (models.empty() && err.find("401") != std::string::npos &&
+          !cancel->load(std::memory_order_acquire)) {
+        bool refreshed = false;
+        if (!sess.refresh_token.empty() &&
+            assets::Tone3000Client::refresh_access_token(
+                ep, assets::Tone3000Client::default_client_id(), sess, nullptr, cancel.get())) {
+          refreshed = true;
+          assets::Tone3000Client::save_session(tone3000_session_path(), sess);
+          {
+            std::lock_guard<std::mutex> lk(t3k_browser_mutex_);
+            t3k_session_ = sess;
+          }
+          err.clear();
+          models = assets::Tone3000Client::fetch_tone_models(
+              ep, sess.access_token, tone_id, &err, cancel.get());
+        }
+        if (!refreshed || err.find("401") != std::string::npos) {
+          assets::Tone3000Client::clear_session(tone3000_session_path());
+          {
+            std::lock_guard<std::mutex> lk(t3k_browser_mutex_);
+            t3k_session_ = {};
+          }
+          err = "Session expired · Sign in to TONE3000";
+        }
+      }
       if (t3k_shutdown_.load(std::memory_order_acquire) || cancel->load(std::memory_order_acquire) ||
           gen != t3k_models_gen_.load(std::memory_order_acquire)) {
         return;
@@ -7022,10 +7506,19 @@ class RtAmpPlugin final : public ui::UiHostBridge {
           t3k_browse_error_.clear();
           for (auto& it : t3k_items_) {
             if (it.id == tone_id) {
-              it.models = std::move(models);
+              it.models = models;
               it.models_count = static_cast<int>(it.models.size());
               first_model_id = it.models.front().id;
               break;
+            }
+          }
+          for (auto& [ck, ce] : t3k_browse_cache_) {
+            for (auto& cit : ce.items) {
+              if (cit.id == tone_id) {
+                cit.models = models;
+                cit.models_count = static_cast<int>(cit.models.size());
+                break;
+              }
             }
           }
           ++t3k_items_rev_;
@@ -7123,6 +7616,31 @@ class RtAmpPlugin final : public ui::UiHostBridge {
         std::string merr;
         auto fetched = assets::Tone3000Client::fetch_tone_models(
             ep, sess.access_token, tone.id, &merr, cancel.get());
+        if (fetched.empty() && merr.find("401") != std::string::npos &&
+            !cancel->load(std::memory_order_acquire)) {
+          bool refreshed = false;
+          if (!sess.refresh_token.empty() &&
+              assets::Tone3000Client::refresh_access_token(
+                  ep, assets::Tone3000Client::default_client_id(), sess, nullptr, cancel.get())) {
+            refreshed = true;
+            assets::Tone3000Client::save_session(tone3000_session_path(), sess);
+            {
+              std::lock_guard<std::mutex> lk(t3k_browser_mutex_);
+              t3k_session_ = sess;
+            }
+            merr.clear();
+            fetched = assets::Tone3000Client::fetch_tone_models(
+                ep, sess.access_token, tone.id, &merr, cancel.get());
+          }
+          if (!refreshed || merr.find("401") != std::string::npos) {
+            assets::Tone3000Client::clear_session(tone3000_session_path());
+            {
+              std::lock_guard<std::mutex> lk(t3k_browser_mutex_);
+              t3k_session_ = {};
+            }
+            merr = "Session expired · Sign in to TONE3000";
+          }
+        }
         if (t3k_shutdown_.load(std::memory_order_acquire) || cancel->load(std::memory_order_acquire) ||
             dl_gen != t3k_dl_gen_.load(std::memory_order_acquire)) {
           return;
@@ -7141,7 +7659,17 @@ class RtAmpPlugin final : public ui::UiHostBridge {
           for (auto& it : t3k_items_) {
             if (it.id == tone.id) {
               it.models = fetched;
+              it.models_count = static_cast<int>(fetched.size());
               break;
+            }
+          }
+          for (auto& [ck, ce] : t3k_browse_cache_) {
+            for (auto& cit : ce.items) {
+              if (cit.id == tone.id) {
+                cit.models = fetched;
+                cit.models_count = static_cast<int>(fetched.size());
+                break;
+              }
             }
           }
           t3k_downloading_model_id_ = variant.id;
@@ -7197,6 +7725,14 @@ class RtAmpPlugin final : public ui::UiHostBridge {
           break;
         }
       }
+      for (auto& [ck, ce] : t3k_browse_cache_) {
+        for (auto& cit : ce.items) {
+          if (cit.id == tone_id) {
+            cit.is_favorited = favorite;
+            break;
+          }
+        }
+      }
       ++t3k_items_rev_;
     }
     if (!local_path.empty()) {
@@ -7235,14 +7771,44 @@ class RtAmpPlugin final : public ui::UiHostBridge {
       const auto ep = assets::Tone3000Client::default_endpoints();
       ensure_valid_t3k_token(ep, sess, cancel.get());
       std::string err;
-      const bool ok = assets::Tone3000Client::set_tone_favorite(
+      bool ok = assets::Tone3000Client::set_tone_favorite(
           ep, sess.access_token, tone_id, favorite, &err, cancel.get());
+      if (!ok && err.find("401") != std::string::npos &&
+          !cancel->load(std::memory_order_acquire)) {
+        if (!sess.refresh_token.empty() &&
+            assets::Tone3000Client::refresh_access_token(
+                ep, assets::Tone3000Client::default_client_id(), sess, nullptr, cancel.get())) {
+          assets::Tone3000Client::save_session(tone3000_session_path(), sess);
+          {
+            std::lock_guard<std::mutex> lk(t3k_browser_mutex_);
+            t3k_session_ = sess;
+          }
+          err.clear();
+          ok = assets::Tone3000Client::set_tone_favorite(
+              ep, sess.access_token, tone_id, favorite, &err, cancel.get());
+        } else {
+          assets::Tone3000Client::clear_session(tone3000_session_path());
+          {
+            std::lock_guard<std::mutex> lk(t3k_browser_mutex_);
+            t3k_session_ = {};
+          }
+          err = "Session expired · Sign in to TONE3000";
+        }
+      }
       if (!ok && !t3k_shutdown_.load(std::memory_order_acquire)) {
         std::lock_guard<std::mutex> lk(t3k_browser_mutex_);
         for (auto& it : t3k_items_) {
           if (it.id == tone_id) {
             it.is_favorited = !favorite;
             break;
+          }
+        }
+        for (auto& [ck, ce] : t3k_browse_cache_) {
+          for (auto& cit : ce.items) {
+            if (cit.id == tone_id) {
+              cit.is_favorited = !favorite;
+              break;
+            }
           }
         }
         t3k_browse_error_ = err.empty() ? "Could not update favorite" : err;
@@ -7292,6 +7858,1338 @@ class RtAmpPlugin final : public ui::UiHostBridge {
   bool t3k_copy_tone_link(const std::string& tone_id) override {
     if (tone_id.empty()) return false;
     return assets::detail::platform_copy_to_clipboard("https://www.tone3000.com/tones/" + tone_id);
+  }
+
+  void t3k_open_tone_by_id(const std::string& tone_id,
+                           const std::string& active_model_id) override {
+    if (tone_id.empty()) return;
+    bool found_in_items = false;
+    bool has_models = false;
+    assets::Tone3000ToneItem cached_item{};
+    bool found_in_cache = false;
+    bool authed = false;
+    {
+      std::lock_guard<std::mutex> lk(t3k_browser_mutex_);
+      authed = t3k_session_.is_authenticated();
+      if (!active_model_id.empty()) t3k_active_model_id_ = active_model_id;
+      for (const auto& it : t3k_items_) {
+        if (it.id == tone_id) {
+          found_in_items = true;
+          has_models = !it.models.empty();
+          break;
+        }
+      }
+      if (!found_in_items) {
+        for (const auto& [ck, ce] : t3k_browse_cache_) {
+          for (const auto& cit : ce.items) {
+            if (cit.id == tone_id) {
+              cached_item = cit;
+              found_in_cache = true;
+              has_models = !cit.models.empty();
+              break;
+            }
+          }
+          if (found_in_cache) break;
+        }
+        if (found_in_cache) {
+          t3k_items_.insert(t3k_items_.begin(), cached_item);
+          ++t3k_items_rev_;
+        }
+      }
+      t3k_selected_tone_id_ = tone_id;
+      t3k_browse_error_.clear();
+    }
+    request_ui_redraw();
+    if (!found_in_items && !found_in_cache) {
+      // Synthesize a minimal entry so the inspector/list can display it while fetching models
+      assets::Tone3000ToneItem synth{};
+      synth.id = tone_id;
+      synth.title = "TONE3000 Capture";
+      synth.gear = "pedal";
+      synth.format = "nam";
+      {
+        std::lock_guard<std::mutex> lk(t3k_browser_mutex_);
+        t3k_items_.insert(t3k_items_.begin(), synth);
+        ++t3k_items_rev_;
+      }
+    }
+    if (authed && !has_models) {
+      t3k_select_tone(tone_id, false);
+    }
+  }
+
+  void t3k_cancel_download() override {
+    ++t3k_dl_gen_;
+    std::lock_guard<std::mutex> lk(t3k_browser_mutex_);
+    t3k_downloading_model_id_.clear();
+    t3k_download_progress_ = 0.0f;
+    t3k_pending_load_.reset();
+    request_ui_redraw();
+  }
+
+  void t3k_clear_error() override {
+    std::lock_guard<std::mutex> lk(t3k_browser_mutex_);
+    t3k_browse_error_.clear();
+    request_ui_redraw();
+  }
+
+  void t3k_set_selected_slot_uid(int32_t slot_uid) override {
+    t3k_selected_slot_uid_.store(slot_uid, std::memory_order_release);
+  }
+
+  void t3k_step_slot_variation(int32_t slot_uid, int delta) override {
+    if (delta == 0) return;
+    std::string path;
+    uint8_t target_kind = 0xFFu;
+    {
+      std::lock_guard<std::recursive_mutex> lk(asset_mutex_);
+      const bool is_b = (is_dual_enabled_atomic() && active_edit_chain_ == 1);
+      const auto& snap = is_b ? chain_b_snap_ : chain_snap_;
+      const int idx = snap.find_index_by_uid(slot_uid);
+      if (idx < 0) return;
+      const auto& sl = snap.slots[static_cast<size_t>(idx)];
+      if (sl.type == dsp::ModuleType::kReverb) {
+        path = is_b ? reverb_b_ir_path_ : reverb_ir_path_;
+        target_kind = 9u;
+      } else if (sl.type == dsp::ModuleType::kAmp) {
+        path = is_b ? nam_b_model_path_ : nam_model_path_;
+        target_kind = 0u;
+      } else if (sl.type == dsp::ModuleType::kCab) {
+        path = is_b ? cab_b_a_ir_path_ : cab_a_ir_path_;
+        target_kind = 1u;
+      } else {
+        auto& pmap = is_b ? slot_b_custom_path_by_uid_ : slot_custom_path_by_uid_;
+        auto it = pmap.find(slot_uid);
+        if (it != pmap.end()) path = it->second;
+        target_kind = 3u;
+      }
+    }
+    if (path.empty()) return;
+    std::string tone_id, model_id, title, gear, format, thumb_url;
+    {
+      std::error_code ec;
+      std::filesystem::path mp(path);
+      mp += ".t3kmeta";
+      if (!std::filesystem::exists(mp, ec)) return;
+      std::ifstream mfs(mp, std::ios::binary);
+      const auto mj = nlohmann::json::parse(mfs, nullptr, false);
+      if (!mj.is_object()) return;
+      tone_id = mj.value("tone_id", std::string());
+      model_id = mj.value("model_id", mj.value("variant_id", std::string()));
+      title = mj.value("title", std::string());
+      gear = mj.value("gear", std::string());
+      format = mj.value("format", std::string());
+      thumb_url = mj.value("thumbnail_url", std::string());
+    }
+    if (tone_id.empty()) return;
+    // Ensure tone exists in items/cache
+    bool has_models = false;
+    std::vector<assets::Tone3000ModelVariant> models;
+    bool authed = false;
+    {
+      std::lock_guard<std::mutex> lk(t3k_browser_mutex_);
+      authed = t3k_session_.is_authenticated();
+      for (const auto& it : t3k_items_) {
+        if (it.id == tone_id && !it.models.empty()) {
+          models = it.models;
+          has_models = true;
+          break;
+        }
+      }
+      if (!has_models) {
+        for (const auto& [ck, ce] : t3k_browse_cache_) {
+          for (const auto& cit : ce.items) {
+            if (cit.id == tone_id && !cit.models.empty()) {
+              models = cit.models;
+              has_models = true;
+              break;
+            }
+          }
+          if (has_models) break;
+        }
+      }
+    }
+    auto pick_and_load = [&](const std::vector<assets::Tone3000ModelVariant>& mlist) {
+      if (mlist.size() < 2u) return;
+      int cur = 0;
+      for (size_t i = 0; i < mlist.size(); ++i) {
+        if (mlist[i].id == model_id) { cur = static_cast<int>(i); break; }
+      }
+      const int n = static_cast<int>(mlist.size());
+      const int next = ((cur + delta) % n + n) % n;
+      t3k_load_variant(tone_id, mlist[static_cast<size_t>(next)].id, target_kind, slot_uid);
+    };
+    if (has_models) {
+      pick_and_load(models);
+      return;
+    }
+    if (!authed) return;
+    const uint64_t gen = ++t3k_models_gen_;
+    spawn_t3k_worker(2, [this, gen, tone_id, model_id, title, gear, format, thumb_url,
+                         delta, target_kind, slot_uid](
+                            const std::shared_ptr<std::atomic<bool>>& cancel) {
+      assets::Tone3000AuthSession sess{};
+      {
+        std::lock_guard<std::mutex> lk(t3k_browser_mutex_);
+        sess = t3k_session_;
+      }
+      const auto ep = assets::Tone3000Client::default_endpoints();
+      ensure_valid_t3k_token(ep, sess, cancel.get());
+      std::string err;
+      auto fetched = assets::Tone3000Client::fetch_tone_models(
+          ep, sess.access_token, tone_id, &err, cancel.get());
+      if (t3k_shutdown_.load(std::memory_order_acquire) || cancel->load(std::memory_order_acquire) ||
+          gen != t3k_models_gen_.load(std::memory_order_acquire) || fetched.size() < 2u) {
+        return;
+      }
+      {
+        std::lock_guard<std::mutex> lk(t3k_browser_mutex_);
+        bool found = false;
+        for (auto& it : t3k_items_) {
+          if (it.id == tone_id) {
+            it.models = fetched;
+            it.models_count = static_cast<int>(fetched.size());
+            found = true;
+            break;
+          }
+        }
+        if (!found) {
+          assets::Tone3000ToneItem synth{};
+          synth.id = tone_id;
+          synth.title = title;
+          synth.gear = gear;
+          synth.format = format;
+          synth.thumbnail_url = thumb_url;
+          synth.models = fetched;
+          synth.models_count = static_cast<int>(fetched.size());
+          t3k_items_.insert(t3k_items_.begin(), std::move(synth));
+        }
+        ++t3k_items_rev_;
+      }
+      int cur = 0;
+      for (size_t i = 0; i < fetched.size(); ++i) {
+        if (fetched[i].id == model_id) { cur = static_cast<int>(i); break; }
+      }
+      const int n = static_cast<int>(fetched.size());
+      const int next = ((cur + delta) % n + n) % n;
+      t3k_load_variant(tone_id, fetched[static_cast<size_t>(next)].id, target_kind, slot_uid);
+    });
+  }
+
+  void set_slot_color(int32_t slot_uid, uint8_t color_idx) override {
+    std::lock_guard<std::recursive_mutex> lk(asset_mutex_);
+    // U13: Resolve slot_uid across both Chain A and Chain B
+    bool is_b = false;
+    int idx = chain_snap_.find_index_by_uid(slot_uid);
+    if (idx < 0) {
+      idx = chain_b_snap_.find_index_by_uid(slot_uid);
+      is_b = (idx >= 0);
+    }
+    if (idx < 0) return;
+    auto& snap = is_b ? chain_b_snap_ : chain_snap_;
+    snap.slots[static_cast<size_t>(idx)].color_idx = static_cast<uint8_t>(std::min<uint8_t>(color_idx, 6u));
+    preset_dirty_.store(true, std::memory_order_relaxed);
+    if (is_b) publish_chain_b_locked();
+    else dsp_.publish_chain_plan(chain_snap_);
+    request_ui_redraw();
+  }
+
+  void set_slot_custom_label(int32_t slot_uid, const std::string& label) override {
+    std::lock_guard<std::recursive_mutex> lk(asset_mutex_);
+    // U13: Resolve slot_uid across both Chain A and Chain B
+    const bool is_b = (chain_snap_.find_index_by_uid(slot_uid) < 0 &&
+                       chain_b_snap_.find_index_by_uid(slot_uid) >= 0);
+    auto& lmap = is_b ? slot_b_custom_label_by_uid_ : slot_custom_label_by_uid_;
+    std::string trimmed = label;
+    while (!trimmed.empty() && (trimmed.back() == ' ' || trimmed.back() == '\t')) trimmed.pop_back();
+    size_t start = 0;
+    while (start < trimmed.size() && (trimmed[start] == ' ' || trimmed[start] == '\t')) ++start;
+    if (start > 0) trimmed.erase(0, start);
+    if (trimmed.size() > 36u) trimmed.resize(36u);
+    if (trimmed.empty()) lmap.erase(slot_uid);
+    else lmap[slot_uid] = trimmed;
+    preset_dirty_.store(true, std::memory_order_relaxed);
+    request_ui_redraw();
+  }
+
+  // v2.0 Community Rigs
+  void community_set_open(bool open) override {
+    bool should_fetch = false;
+    std::string my_avatar;
+    {
+      std::lock_guard<std::mutex> lk(comm_mutex_);
+      comm_open_ = open;
+      if (!open) {
+        comm_modal_ = 0;
+      } else {
+        my_avatar = comm_session_.avatar_url;
+        if (comm_items_.empty() && !comm_loading_) {
+          should_fetch = true;
+        }
+      }
+    }
+    if (!my_avatar.empty()) {
+      prefetch_community_avatar(my_avatar);
+    }
+    if (should_fetch) {
+      community_refresh_feed();
+    }
+    request_ui_redraw();
+  }
+
+  void community_set_view(uint8_t view) override {
+    bool should_fetch = false;
+    {
+      std::lock_guard<std::mutex> lk(comm_mutex_);
+      comm_view_ = view;
+      if (view == 0u && comm_items_.empty() && !comm_loading_) {
+        should_fetch = true;
+      }
+    }
+    if (should_fetch) {
+      community_refresh_feed();
+    }
+    request_ui_redraw();
+  }
+
+  void community_set_modal(uint8_t modal) override {
+    {
+      std::lock_guard<std::mutex> lk(comm_mutex_);
+      comm_modal_ = modal;
+      if (modal == 0) {
+        comm_publish_error_.clear();
+        comm_auth_error_.clear();
+        comm_profile_error_.clear();
+        comm_pending_t3k_rig_.reset();
+        comm_pending_t3k_save_ = false;
+      }
+    }
+    request_ui_redraw();
+  }
+
+  void community_set_toast(const std::string& msg) override {
+    {
+      std::lock_guard<std::mutex> lk(comm_mutex_);
+      comm_toast_ = msg;
+    }
+    request_ui_redraw();
+  }
+
+  void community_set_publish_board_png(const std::vector<uint8_t>& png_bytes) override {
+    if (png_bytes.size() < 45 || png_bytes.size() > assets::kCommunityMaxBoardPngBytes) return;
+    {
+      std::lock_guard<std::mutex> lk(comm_mutex_);
+      comm_publish_preview_png_ = png_bytes;
+      ++comm_publish_preview_rev_;
+    }
+    request_ui_redraw();
+  }
+
+  void community_upload_avatar() override {
+    if (!gui_view_) return;
+    std::string chosen;
+    if (!gui_view_->open_image_dialog(chosen) || chosen.empty()) return;
+
+    std::string handle_copy;
+    uint64_t auth_gen = 0;
+    {
+      std::lock_guard<std::mutex> lk(comm_mutex_);
+      if (!comm_session_.is_authenticated()) {
+        comm_modal_ = 2;
+        request_ui_redraw();
+        return;
+      }
+      handle_copy = comm_session_.handle;
+      auth_gen = comm_auth_gen_;
+      comm_toast_ = "Uploading avatar...";
+    }
+    request_ui_redraw();
+
+    spawn_t3k_worker(110, [this, chosen, handle_copy, auth_gen](
+                              const std::shared_ptr<std::atomic<bool>>& cancel) {
+      // Load image via Blend2D, square center-crop & scale to 256x256 PNG
+      BLImage src;
+      std::string err;
+      if (src.read_from_file(chosen.c_str()) != BL_SUCCESS || src.width() <= 0 || src.height() <= 0) {
+        std::lock_guard<std::mutex> lk(comm_mutex_);
+        comm_toast_ = "Could not read image file.";
+        request_ui_redraw();
+        return;
+      }
+      const int sw = src.width();
+      const int sh = src.height();
+      const int side = std::min(sw, sh);
+      const int sx = (sw - side) / 2;
+      const int sy = (sh - side) / 2;
+      BLImage dst(256, 256, BL_FORMAT_PRGB32);
+      {
+        BLContext ctx(dst);
+        ctx.clear_all();
+        ctx.blit_image(BLRect(0, 0, 256, 256), src, BLRectI(sx, sy, side, side));
+        ctx.end();
+      }
+      BLImageCodec codec;
+      BLArray<uint8_t> encoded;
+      if (codec.find_by_name("PNG") != BL_SUCCESS ||
+          dst.write_to_data(encoded, codec) != BL_SUCCESS || encoded.size() == 0) {
+        std::lock_guard<std::mutex> lk(comm_mutex_);
+        comm_toast_ = "Could not encode avatar PNG.";
+        request_ui_redraw();
+        return;
+      }
+      std::vector<uint8_t> png_bytes(encoded.data(), encoded.data() + encoded.size());
+      std::string token;
+      if (!ensure_fresh_community_token(token, auth_gen, cancel.get(), /*open_signin_on_expire=*/true)) {
+        return;
+      }
+      std::string new_url;
+      int status_code = 0;
+      bool ok = assets::CommunityClient::upload_avatar_png(
+          assets::CommunityClient::default_endpoints(), token, png_bytes, new_url, &err,
+          cancel.get(), {}, &status_code);
+      if (!ok && status_code == 401 &&
+          refresh_community_token_on_401(token, auth_gen, cancel.get(), /*open_signin_on_expire=*/true)) {
+        err.clear();
+        ok = assets::CommunityClient::upload_avatar_png(
+            assets::CommunityClient::default_endpoints(), token, png_bytes, new_url, &err,
+            cancel.get(), {}, &status_code);
+      }
+      if (cancel->load(std::memory_order_acquire)) return;
+      if (ok && !new_url.empty()) {
+        std::filesystem::path av_cached;
+        assets::CommunityClient::download_avatar_to_cache(
+            new_url, community_avatar_cache_dir(), av_cached, cancel.get());
+        assets::CommunityAuthSession saved_sess{};
+        bool still_same_auth = false;
+        {
+          std::lock_guard<std::mutex> lk(comm_mutex_);
+          if (comm_auth_gen_ == auth_gen && comm_session_.is_authenticated()) {
+            comm_session_.avatar_url = new_url;
+            saved_sess = comm_session_;
+            still_same_auth = true;
+          }
+          if (!av_cached.empty()) {
+            comm_avatar_paths_[new_url] = av_cached.string();
+          }
+          if (comm_profile_.handle == handle_copy) {
+            comm_profile_.avatar_url = new_url;
+          }
+          for (auto& it : comm_items_) {
+            if (it.author.handle == handle_copy) it.author.avatar_url = new_url;
+          }
+          ++comm_items_rev_;
+          comm_toast_ = "Profile photo updated";
+        }
+        if (still_same_auth) {
+          assets::CommunityClient::save_session(community_session_path(), saved_sess);
+        }
+      } else {
+        std::lock_guard<std::mutex> lk(comm_mutex_);
+        if (comm_auth_gen_ == auth_gen) {
+          comm_toast_ = err.empty() ? "Could not upload photo." : err;
+        }
+      }
+      request_ui_redraw();
+    });
+  }
+
+  void community_sign_in() override {
+    {
+      std::lock_guard<std::mutex> lk(comm_mutex_);
+      if (comm_auth_busy_) return;
+      comm_auth_busy_ = true;
+      comm_auth_error_.clear();
+    }
+    request_ui_redraw();
+    spawn_t3k_worker(100, [this](const std::shared_ptr<std::atomic<bool>>& cancel) {
+      assets::CommunityAuthSession next_sess{};
+      std::string err;
+      const bool ok = assets::CommunityClient::run_oauth_login(
+          assets::CommunityClient::default_endpoints(), community_session_path(), next_sess, &err,
+          cancel.get(), {}, 300);
+      std::string avatar_url_copy;
+      {
+        std::lock_guard<std::mutex> lk(comm_mutex_);
+        comm_auth_busy_ = false;
+        if (ok) {
+          ++comm_auth_gen_;
+          comm_session_ = std::move(next_sess);
+          avatar_url_copy = comm_session_.avatar_url;
+          comm_auth_error_.clear();
+          if (comm_modal_ == 2) comm_modal_ = 0;
+          comm_toast_ = "Signed in as @" + comm_session_.handle;
+        } else if (!err.empty() && err != "Sign-in canceled") {
+          comm_auth_error_ = err;
+        }
+      }
+      if (ok && !t3k_shutdown_.load(std::memory_order_acquire)) {
+        prefetch_community_avatar(avatar_url_copy);
+        community_refresh_feed();
+      }
+      request_ui_redraw();
+    });
+  }
+
+  void community_cancel_sign_in() override {
+    std::lock_guard<std::mutex> lk(t3k_workers_mutex_);
+    for (auto& w : t3k_workers_) {
+      if (w.kind == 100 && w.cancel) w.cancel->store(true, std::memory_order_release);
+    }
+    std::lock_guard<std::mutex> clk(comm_mutex_);
+    comm_auth_busy_ = false;
+    request_ui_redraw();
+  }
+
+  void community_sign_out() override {
+    std::string rt;
+    bool was_fav_only = false;
+    {
+      std::lock_guard<std::mutex> lk(comm_mutex_);
+      ++comm_auth_gen_;
+      rt = comm_session_.refresh_token;
+      comm_session_ = assets::CommunityAuthSession{};
+      was_fav_only = comm_fav_only_;
+      comm_fav_only_ = false;
+      comm_profile_favorites_.clear();
+      for (auto& r : comm_items_) r.favorited_by_me = false;
+      comm_detail_rig_.favorited_by_me = false;
+      for (auto& r : comm_profile_.rigs.items) r.favorited_by_me = false;
+      ++comm_items_rev_;
+      comm_toast_ = "Signed out";
+    }
+    {
+      std::lock_guard<std::mutex> wlk(t3k_workers_mutex_);
+      for (auto& w : t3k_workers_) {
+        if ((w.kind == 100 || w.kind == 107 || w.kind == 109 || w.kind == 110 ||
+             w.kind == 111 || w.kind == 112) &&
+            w.cancel) {
+          w.cancel->store(true, std::memory_order_release);
+        }
+      }
+    }
+    assets::CommunityClient::clear_session(community_session_path());
+    if (!rt.empty()) {
+      spawn_t3k_worker(101, [rt](const std::shared_ptr<std::atomic<bool>>& cancel) {
+        assets::CommunityClient::logout(assets::CommunityClient::default_endpoints(), rt,
+                                        cancel.get());
+      });
+    }
+    if (was_fav_only) {
+      community_refresh_feed();
+    }
+    request_ui_redraw();
+  }
+
+  void community_set_filters(const std::string& query, const std::string& category,
+                             const std::string& sort, bool native_only) override {
+    {
+      std::lock_guard<std::mutex> lk(comm_mutex_);
+      comm_query_ = query;
+      comm_category_ = category;
+      comm_sort_ = sort.empty() ? "popular" : sort;
+      comm_native_only_ = native_only;
+      comm_page_ = 1;
+    }
+    community_refresh_feed();
+  }
+
+  void community_set_extended_filters(
+      const std::string& query, const std::string& category, const std::string& sort,
+      bool fav_only, const std::string& compat, const std::string& rig_type, bool verified_only,
+      bool featured_only, const std::vector<std::string>& tags) override {
+    {
+      std::lock_guard<std::mutex> lk(comm_mutex_);
+      comm_query_ = query;
+      comm_category_ = category;
+      comm_sort_ = sort.empty() ? "popular" : sort;
+      comm_fav_only_ = fav_only;
+      comm_compat_ = compat;
+      comm_native_only_ = (compat == "native");
+      comm_rig_type_ = rig_type;
+      comm_verified_only_ = verified_only;
+      comm_featured_only_ = featured_only;
+      comm_tags_ = tags;
+      comm_page_ = 1;
+    }
+    community_refresh_feed();
+  }
+
+  void community_set_publish_tags(const std::vector<std::string>& tags) override {
+    std::lock_guard<std::mutex> lk(comm_mutex_);
+    comm_publish_tags_ = tags;
+  }
+
+  void community_fetch_profile_favorites() override {
+    uint64_t auth_gen = 0;
+    {
+      std::lock_guard<std::mutex> lk(comm_mutex_);
+      if (!comm_session_.is_authenticated()) return;
+      auth_gen = comm_auth_gen_;
+    }
+    spawn_t3k_worker(111, [this, auth_gen](const std::shared_ptr<std::atomic<bool>>& cancel) {
+      std::string token;
+      if (!ensure_fresh_community_token(token, auth_gen, cancel.get(), /*open_signin_on_expire=*/false)) {
+        return;
+      }
+      assets::CommunityFeedQuery q{};
+      q.fav_only = true;
+      q.sort = "latest";
+      q.page = 1;
+      q.page_size = 24;
+      auto pg = assets::CommunityClient::fetch_rigs(
+          assets::CommunityClient::default_endpoints(), token, q, cancel.get());
+      if (pg.status_code == 401 &&
+          refresh_community_token_on_401(token, auth_gen, cancel.get(), /*open_signin_on_expire=*/false)) {
+        pg = assets::CommunityClient::fetch_rigs(
+            assets::CommunityClient::default_endpoints(), token, q, cancel.get());
+      }
+      if (cancel->load(std::memory_order_acquire)) return;
+      if (pg.error.empty()) {
+        for (auto& item : pg.items) {
+          if (cancel->load(std::memory_order_acquire)) break;
+          if (!item.board_image_url.empty()) {
+            std::filesystem::path cached;
+            if (assets::CommunityClient::download_board_png_to_cache(
+                    item.board_image_url, item.id, community_board_cache_dir(), cached,
+                    cancel.get())) {
+              item.local_board_png_path = cached.string();
+            }
+          }
+        }
+        if (cancel->load(std::memory_order_acquire)) return;
+        std::lock_guard<std::mutex> lk(comm_mutex_);
+        if (comm_auth_gen_ == auth_gen) {
+          comm_profile_favorites_ = std::move(pg.items);
+          ++comm_items_rev_;
+        }
+        request_ui_redraw();
+      }
+    });
+  }
+
+  void community_refresh_feed() override {
+    fetch_community_feed_page(1, false);
+  }
+
+  void community_load_more() override {
+    int next_page = 1;
+    {
+      std::lock_guard<std::mutex> lk(comm_mutex_);
+      if (comm_loading_ || comm_loading_more_ || !comm_has_more_) return;
+      next_page = comm_page_ + 1;
+    }
+    fetch_community_feed_page(next_page, true);
+  }
+
+  void community_open_detail(const std::string& id_or_slug) override {
+    if (id_or_slug.empty()) return;
+    uint64_t detail_gen = 0;
+    uint64_t auth_gen = 0;
+    {
+      std::lock_guard<std::mutex> lk(comm_mutex_);
+      comm_open_ = true;
+      comm_view_ = 1;
+      comm_detail_loading_ = true;
+      comm_error_.clear();
+      detail_gen = ++comm_detail_gen_;
+      auth_gen = comm_auth_gen_;
+      auto try_match = [&](const std::vector<assets::CommunityRigItem>& list) {
+        for (const auto& item : list) {
+          if (item.id == id_or_slug || item.slug == id_or_slug) {
+            comm_detail_rig_ = item;
+            return true;
+          }
+        }
+        return false;
+      };
+      if (!try_match(comm_items_) && !try_match(comm_profile_.rigs.items) &&
+          !try_match(comm_profile_favorites_)) {
+        if (comm_detail_rig_.id != id_or_slug && comm_detail_rig_.slug != id_or_slug) {
+          comm_detail_rig_ = assets::CommunityRigItem{};
+        }
+      }
+      if (comm_detail_rig_.local_board_png_path.empty() &&
+          assets::CommunityClient::is_valid_rig_id(comm_detail_rig_.id)) {
+        const auto p = community_board_cache_dir() / (comm_detail_rig_.id + ".png");
+        std::error_code ec;
+        if (std::filesystem::exists(p, ec) && std::filesystem::file_size(p, ec) > 32) {
+          comm_detail_rig_.local_board_png_path = p.string();
+        }
+      }
+    }
+    request_ui_redraw();
+    spawn_t3k_worker(103, [this, id_or_slug, detail_gen, auth_gen](
+                              const std::shared_ptr<std::atomic<bool>>& cancel) {
+      std::string token;
+      ensure_fresh_community_token(token, auth_gen, cancel.get(), /*open_signin_on_expire=*/false);
+      assets::CommunityRigItem rig{};
+      std::string err;
+      int status_code = 0;
+      const bool ok = assets::CommunityClient::fetch_rig_detail(
+          assets::CommunityClient::default_endpoints(), token, id_or_slug, rig, &err, cancel.get(),
+          {}, &status_code);
+      if (cancel->load(std::memory_order_acquire)) return;
+      if (ok && !rig.board_image_url.empty()) {
+        std::filesystem::path cached;
+        if (assets::CommunityClient::download_board_png_to_cache(
+                rig.board_image_url, rig.id, community_board_cache_dir(), cached, cancel.get())) {
+          rig.local_board_png_path = cached.string();
+        }
+      }
+      if (ok && !rig.author.avatar_url.empty()) {
+        std::filesystem::path av_cached;
+        if (assets::CommunityClient::download_avatar_to_cache(
+                rig.author.avatar_url, community_avatar_cache_dir(), av_cached, cancel.get())) {
+          std::lock_guard<std::mutex> alk(comm_mutex_);
+          comm_avatar_paths_[rig.author.avatar_url] = av_cached.string();
+        }
+      }
+      if (cancel->load(std::memory_order_acquire)) return;
+      {
+        std::lock_guard<std::mutex> lk(comm_mutex_);
+        if (detail_gen != comm_detail_gen_) return;
+        comm_detail_loading_ = false;
+        if (ok) {
+          comm_detail_rig_ = std::move(rig);
+        } else if (!err.empty()) {
+          comm_error_ = err;
+        }
+      }
+      request_ui_redraw();
+    });
+  }
+
+  void community_open_profile(const std::string& handle) override {
+    if (handle.empty()) return;
+    uint64_t prof_gen = 0;
+    uint64_t auth_gen = 0;
+    bool is_own_profile = false;
+    {
+      std::lock_guard<std::mutex> lk(comm_mutex_);
+      comm_open_ = true;
+      comm_view_ = 2;
+      comm_profile_loading_ = true;
+      comm_profile_tab_ = 0;
+      comm_error_.clear();
+      prof_gen = ++comm_profile_gen_;
+      auth_gen = comm_auth_gen_;
+      is_own_profile = comm_session_.is_authenticated() && handle == comm_session_.handle;
+      if (comm_profile_.handle != handle) {
+        comm_profile_ = assets::CommunityUserProfile{};
+        comm_profile_.handle = handle;
+        if (is_own_profile) {
+          comm_profile_.id = comm_session_.user_id;
+          comm_profile_.display_name = comm_session_.display_name;
+          comm_profile_.avatar_url = comm_session_.avatar_url;
+          comm_profile_.bio = comm_session_.bio;
+          comm_profile_.website_url = comm_session_.website_url;
+          comm_profile_.youtube_url = comm_session_.youtube_url;
+          comm_profile_.instagram_url = comm_session_.instagram_url;
+        }
+      }
+    }
+    if (is_own_profile) {
+      community_fetch_profile_favorites();
+    }
+    request_ui_redraw();
+    spawn_t3k_worker(105, [this, handle, prof_gen, auth_gen](
+                              const std::shared_ptr<std::atomic<bool>>& cancel) {
+      std::string token;
+      ensure_fresh_community_token(token, auth_gen, cancel.get(), /*open_signin_on_expire=*/false);
+      assets::CommunityUserProfile prof{};
+      std::string err;
+      int status_code = 0;
+      const bool ok = assets::CommunityClient::fetch_user_profile(
+          assets::CommunityClient::default_endpoints(), token, handle, 1, 24, prof, &err,
+          cancel.get(), {}, &status_code);
+      if (cancel->load(std::memory_order_acquire)) return;
+      if (ok) {
+        if (!prof.avatar_url.empty()) {
+          std::filesystem::path av_cached;
+          if (assets::CommunityClient::download_avatar_to_cache(
+                  prof.avatar_url, community_avatar_cache_dir(), av_cached, cancel.get())) {
+            std::lock_guard<std::mutex> alk(comm_mutex_);
+            comm_avatar_paths_[prof.avatar_url] = av_cached.string();
+          }
+        }
+        for (auto& r : prof.rigs.items) {
+          if (cancel->load(std::memory_order_acquire)) break;
+          if (!r.board_image_url.empty()) {
+            std::filesystem::path cached;
+            if (assets::CommunityClient::download_board_png_to_cache(
+                    r.board_image_url, r.id, community_board_cache_dir(), cached, cancel.get())) {
+              r.local_board_png_path = cached.string();
+            }
+          }
+        }
+      }
+      if (cancel->load(std::memory_order_acquire)) return;
+      {
+        std::lock_guard<std::mutex> lk(comm_mutex_);
+        if (prof_gen != comm_profile_gen_) return;
+        comm_profile_loading_ = false;
+        if (ok) {
+          comm_profile_ = std::move(prof);
+        } else if (!err.empty()) {
+          comm_error_ = err;
+        }
+      }
+      request_ui_redraw();
+    });
+  }
+
+  void community_audition_rig(const std::string& id_or_slug,
+                              bool allow_without_t3k = false) override {
+    start_or_save_community_rig(id_or_slug, /*for_save=*/false, allow_without_t3k);
+  }
+
+  void community_save_rig_to_presets(const std::string& id_or_slug,
+                                     bool allow_without_t3k = false) override {
+    start_or_save_community_rig(id_or_slug, /*for_save=*/true, allow_without_t3k);
+  }
+
+  void community_resume_pending_t3k(bool load_without_amp) override {
+    std::optional<assets::CommunityRigItem> rig_opt;
+    bool for_save = false;
+    {
+      std::lock_guard<std::mutex> lk(comm_mutex_);
+      rig_opt = std::move(comm_pending_t3k_rig_);
+      comm_pending_t3k_rig_.reset();
+      for_save = comm_pending_t3k_save_;
+      if (comm_modal_ == 3) comm_modal_ = 0;
+    }
+    if (rig_opt.has_value()) {
+      resolve_and_apply_community_rig(*rig_opt, for_save, load_without_amp, /*on_main_thread=*/true);
+    }
+    request_ui_redraw();
+  }
+
+  void community_exit_audition() override {
+    std::optional<nlohmann::json> restore_j;
+    std::string pid, pname, pfolder, ptag;
+    bool pdirty = false;
+    {
+      std::lock_guard<std::mutex> lk(comm_mutex_);
+      if (!comm_auditioning_) return;
+      restore_j = std::move(pre_audition_state_json_);
+      pre_audition_state_json_.reset();
+      pid = pre_audition_preset_id_;
+      pname = pre_audition_preset_name_;
+      pfolder = pre_audition_preset_folder_;
+      ptag = pre_audition_preset_tag_;
+      pdirty = pre_audition_dirty_;
+      comm_auditioning_ = false;
+      comm_audition_rig_id_.clear();
+      comm_audition_slug_.clear();
+      comm_audition_title_.clear();
+      comm_audition_author_.clear();
+      comm_audition_category_.clear();
+    }
+    if (restore_j.has_value()) {
+      apply_state_json(*restore_j, /*respect_locks=*/false, /*from_preset_load=*/false, {});
+      std::lock_guard<std::recursive_mutex> lk(asset_mutex_);
+      active_preset_id_ = pid;
+      active_preset_name_ = pname;
+      active_preset_folder_ = pfolder;
+      active_preset_tag_ = ptag;
+      preset_dirty_.store(pdirty, std::memory_order_relaxed);
+      sync_preset_indices_locked();
+      refresh_missing_asset_paths_locked();
+    }
+    request_ui_redraw();
+  }
+
+  void community_toggle_favorite(const std::string& rig_id, bool favorite) override {
+    if (rig_id.empty()) return;
+    uint64_t auth_gen = 0;
+    std::optional<assets::CommunityRigItem> removed_fav_backup;
+    auto apply_fav_delta = [&](bool fav_val, int explicit_cnt) {
+      auto upd_vec = [&](std::vector<assets::CommunityRigItem>& vec) {
+        for (auto& r : vec) {
+          if (r.id == rig_id) {
+            if (explicit_cnt >= 0) {
+              r.favorited_by_me = fav_val;
+              r.favorites_count = explicit_cnt;
+            } else if (r.favorited_by_me != fav_val) {
+              r.favorited_by_me = fav_val;
+              r.favorites_count = std::max(0, r.favorites_count + (fav_val ? 1 : -1));
+            }
+          }
+        }
+      };
+      upd_vec(comm_items_);
+      upd_vec(comm_profile_.rigs.items);
+      if (comm_detail_rig_.id == rig_id) {
+        if (explicit_cnt >= 0) {
+          comm_detail_rig_.favorited_by_me = fav_val;
+          comm_detail_rig_.favorites_count = explicit_cnt;
+        } else if (comm_detail_rig_.favorited_by_me != fav_val) {
+          comm_detail_rig_.favorited_by_me = fav_val;
+          comm_detail_rig_.favorites_count =
+              std::max(0, comm_detail_rig_.favorites_count + (fav_val ? 1 : -1));
+        }
+      }
+      if (!fav_val) {
+        for (auto it = comm_profile_favorites_.begin(); it != comm_profile_favorites_.end(); ++it) {
+          if (it->id == rig_id) {
+            if (!removed_fav_backup.has_value()) removed_fav_backup = *it;
+            comm_profile_favorites_.erase(it);
+            break;
+          }
+        }
+      } else {
+        upd_vec(comm_profile_favorites_);
+      }
+      ++comm_items_rev_;
+    };
+    {
+      std::lock_guard<std::mutex> lk(comm_mutex_);
+      if (!comm_session_.is_authenticated()) {
+        comm_modal_ = 2;
+        request_ui_redraw();
+        return;
+      }
+      auth_gen = comm_auth_gen_;
+      // Optimistic instant update (TASTE-CORE C13)
+      apply_fav_delta(favorite, -1);
+    }
+    request_ui_redraw();
+    spawn_t3k_worker(107, [this, rig_id, favorite, auth_gen, removed_fav_backup](
+                              const std::shared_ptr<std::atomic<bool>>& cancel) mutable {
+      std::string token;
+      if (!ensure_fresh_community_token(token, auth_gen, cancel.get(), /*open_signin_on_expire=*/true)) {
+        std::lock_guard<std::mutex> lk(comm_mutex_);
+        if (comm_auth_gen_ == auth_gen) {
+          // Roll back optimistic toggle
+          for (auto& r : comm_items_) {
+            if (r.id == rig_id && r.favorited_by_me == favorite) {
+              r.favorited_by_me = !favorite;
+              r.favorites_count = std::max(0, r.favorites_count + (favorite ? -1 : 1));
+            }
+          }
+          for (auto& r : comm_profile_.rigs.items) {
+            if (r.id == rig_id && r.favorited_by_me == favorite) {
+              r.favorited_by_me = !favorite;
+              r.favorites_count = std::max(0, r.favorites_count + (favorite ? -1 : 1));
+            }
+          }
+          if (comm_detail_rig_.id == rig_id && comm_detail_rig_.favorited_by_me == favorite) {
+            comm_detail_rig_.favorited_by_me = !favorite;
+            comm_detail_rig_.favorites_count =
+                std::max(0, comm_detail_rig_.favorites_count + (favorite ? -1 : 1));
+          }
+          if (!favorite && removed_fav_backup.has_value()) {
+            comm_profile_favorites_.push_back(*removed_fav_backup);
+          }
+          ++comm_items_rev_;
+        }
+        request_ui_redraw();
+        return;
+      }
+      int new_cnt = 0;
+      std::string err;
+      int status_code = 0;
+      bool ok = assets::CommunityClient::set_favorite(
+          assets::CommunityClient::default_endpoints(), token, rig_id, favorite, &new_cnt, &err,
+          cancel.get(), {}, &status_code);
+      if (!ok && status_code == 401 &&
+          refresh_community_token_on_401(token, auth_gen, cancel.get(), /*open_signin_on_expire=*/true)) {
+        err.clear();
+        ok = assets::CommunityClient::set_favorite(
+            assets::CommunityClient::default_endpoints(), token, rig_id, favorite, &new_cnt, &err,
+            cancel.get(), {}, &status_code);
+      }
+      if (cancel->load(std::memory_order_acquire)) return;
+      {
+        std::lock_guard<std::mutex> lk(comm_mutex_);
+        if (comm_auth_gen_ != auth_gen) return;
+        if (ok) {
+          for (auto& r : comm_items_) {
+            if (r.id == rig_id) {
+              r.favorited_by_me = favorite;
+              r.favorites_count = new_cnt;
+            }
+          }
+          for (auto& r : comm_profile_.rigs.items) {
+            if (r.id == rig_id) {
+              r.favorited_by_me = favorite;
+              r.favorites_count = new_cnt;
+            }
+          }
+          if (comm_detail_rig_.id == rig_id) {
+            comm_detail_rig_.favorited_by_me = favorite;
+            comm_detail_rig_.favorites_count = new_cnt;
+          }
+          for (auto& r : comm_profile_favorites_) {
+            if (r.id == rig_id) {
+              r.favorited_by_me = favorite;
+              r.favorites_count = new_cnt;
+            }
+          }
+          ++comm_items_rev_;
+        } else {
+          // Roll back optimistic favorite state and inform user
+          for (auto& r : comm_items_) {
+            if (r.id == rig_id && r.favorited_by_me == favorite) {
+              r.favorited_by_me = !favorite;
+              r.favorites_count = std::max(0, r.favorites_count + (favorite ? -1 : 1));
+            }
+          }
+          for (auto& r : comm_profile_.rigs.items) {
+            if (r.id == rig_id && r.favorited_by_me == favorite) {
+              r.favorited_by_me = !favorite;
+              r.favorites_count = std::max(0, r.favorites_count + (favorite ? -1 : 1));
+            }
+          }
+          if (comm_detail_rig_.id == rig_id && comm_detail_rig_.favorited_by_me == favorite) {
+            comm_detail_rig_.favorited_by_me = !favorite;
+            comm_detail_rig_.favorites_count =
+                std::max(0, comm_detail_rig_.favorites_count + (favorite ? -1 : 1));
+          }
+          if (!favorite && removed_fav_backup.has_value()) {
+            comm_profile_favorites_.push_back(*removed_fav_backup);
+          }
+          ++comm_items_rev_;
+          comm_toast_ = err.empty() ? "Could not update favorite" : err;
+        }
+      }
+      request_ui_redraw();
+    });
+  }
+
+  void community_report_rig(const std::string& rig_id, const std::string& reason) override {
+    if (rig_id.empty() || reason.empty()) return;
+    uint64_t auth_gen = 0;
+    {
+      std::lock_guard<std::mutex> lk(comm_mutex_);
+      if (!comm_session_.is_authenticated()) {
+        comm_modal_ = 1;
+        comm_toast_ = "Sign in to report a rig.";
+        request_ui_redraw();
+        return;
+      }
+      auth_gen = comm_auth_gen_;
+    }
+    spawn_t3k_worker(108, [this, rig_id, reason, auth_gen](
+                              const std::shared_ptr<std::atomic<bool>>& cancel) {
+      std::string token;
+      ensure_fresh_community_token(token, auth_gen, cancel.get(), /*open_signin_on_expire=*/true);
+      if (token.empty()) {
+        if (!cancel->load(std::memory_order_acquire)) {
+          std::lock_guard<std::mutex> lk(comm_mutex_);
+          comm_modal_ = 1;
+          comm_toast_ = "Sign in to report a rig.";
+          request_ui_redraw();
+        }
+        return;
+      }
+      std::string err;
+      int status_code = 0;
+      bool ok = assets::CommunityClient::report_rig(
+          assets::CommunityClient::default_endpoints(), token, rig_id, reason, &err, cancel.get(),
+          {}, &status_code);
+      if (!ok && status_code == 401 &&
+          refresh_community_token_on_401(token, auth_gen, cancel.get(), /*open_signin_on_expire=*/true)) {
+        err.clear();
+        ok = assets::CommunityClient::report_rig(
+            assets::CommunityClient::default_endpoints(), token, rig_id, reason, &err, cancel.get(),
+            {}, &status_code);
+      }
+      if (cancel->load(std::memory_order_acquire)) return;
+      {
+        std::lock_guard<std::mutex> lk(comm_mutex_);
+        if (!ok && status_code == 401) {
+          comm_modal_ = 1;
+          comm_toast_ = "Sign in to report a rig.";
+        } else {
+          comm_modal_ = 0;
+          comm_toast_ = ok ? "Report submitted for review" : (err.empty() ? "Could not report" : err);
+        }
+      }
+      request_ui_redraw();
+    });
+  }
+
+  void community_open_publish_modal() override {
+    {
+      std::lock_guard<std::mutex> lk(comm_mutex_);
+      if (comm_auditioning_) {
+        comm_toast_ = "Exit Live Audition before publishing your rig.";
+        request_ui_redraw();
+        return;
+      }
+    }
+    const nlohmann::json cur = serialize_state_to_json();
+    assets::PublishInspectionResult insp = assets::CommunityClient::inspect_rig_for_publish(cur);
+    std::string name_copy, folder_copy;
+    {
+      std::lock_guard<std::recursive_mutex> lk(asset_mutex_);
+      name_copy = active_preset_name_;
+      folder_copy = active_preset_folder_;
+    }
+    std::vector<uint8_t> png_bytes;
+    assets::CommunityClient::render_rig_board_png(
+        insp.sanitized_preset_json, name_copy,
+        assets::CommunityClient::folder_to_category(folder_copy), png_bytes);
+    {
+      std::lock_guard<std::mutex> lk(comm_mutex_);
+      comm_publish_inspection_ = std::move(insp);
+      comm_publish_blocked_files_ = comm_publish_inspection_.blocked_custom_files;
+      comm_publish_t3k_refs_ = comm_publish_inspection_.tone3000_refs;
+      comm_publish_ext_plugins_ = comm_publish_inspection_.external_plugins;
+      comm_publish_preview_png_ = std::move(png_bytes);
+      ++comm_publish_preview_rev_;
+      comm_publish_error_.clear();
+      if (!comm_session_.is_authenticated()) {
+        comm_modal_ = 2;
+      } else {
+        comm_modal_ = 1;
+      }
+    }
+    request_ui_redraw();
+  }
+
+  void community_publish_current_rig(const std::string& title, const std::string& category,
+                                     const std::string& note,
+                                     const std::string& gear_meta) override {
+    assets::CommunityPublishRequest req{};
+    uint64_t auth_gen = 0;
+    {
+      std::lock_guard<std::mutex> lk(comm_mutex_);
+      if (!comm_session_.is_authenticated()) {
+        comm_modal_ = 2;
+        request_ui_redraw();
+        return;
+      }
+      if (comm_auditioning_) {
+        comm_publish_error_ = "Exit Live Audition before publishing your own rig.";
+        request_ui_redraw();
+        return;
+      }
+      // Trim title and validate length locally before calling API
+      std::string trimmed_title = title;
+      while (!trimmed_title.empty() &&
+             std::isspace(static_cast<unsigned char>(trimmed_title.front()))) {
+        trimmed_title.erase(trimmed_title.begin());
+      }
+      while (!trimmed_title.empty() &&
+             std::isspace(static_cast<unsigned char>(trimmed_title.back()))) {
+        trimmed_title.pop_back();
+      }
+      if (trimmed_title.size() < 3u || trimmed_title.size() > 60u) {
+        comm_publish_error_ = "Title must be 3 to 60 characters.";
+        request_ui_redraw();
+        return;
+      }
+      if (!comm_publish_inspection_.can_publish()) {
+        comm_publish_error_ =
+            "For safety and copyright, replace or remove " +
+            comm_publish_inspection_.blocked_custom_files.front() + " to publish.";
+        request_ui_redraw();
+        return;
+      }
+      if (comm_publishing_) return;
+      comm_publishing_ = true;
+      comm_publish_error_.clear();
+      req.title = trimmed_title;
+      req.category = category.empty() ? "dist" : category;
+      req.note = note;
+      req.gear_meta = gear_meta;
+      req.tags = comm_publish_tags_;
+      req.namstage_min_version = "2.0.0";
+      req.inspection = comm_publish_inspection_;
+      req.board_png_bytes = comm_publish_preview_png_;
+      auth_gen = comm_auth_gen_;
+    }
+    request_ui_redraw();
+    spawn_t3k_worker(109, [this, req = std::move(req), auth_gen](
+                              const std::shared_ptr<std::atomic<bool>>& cancel) mutable {
+      std::string token;
+      if (!ensure_fresh_community_token(token, auth_gen, cancel.get(), /*open_signin_on_expire=*/true)) {
+        std::lock_guard<std::mutex> lk(comm_mutex_);
+        comm_publishing_ = false;
+        request_ui_redraw();
+        return;
+      }
+      assets::CommunityRigItem published{};
+      std::string err;
+      int status_code = 0;
+      bool ok = assets::CommunityClient::publish_rig(
+          assets::CommunityClient::default_endpoints(), token, req, published, &err, cancel.get(),
+          {}, &status_code);
+      if (!ok && status_code == 401 &&
+          refresh_community_token_on_401(token, auth_gen, cancel.get(), /*open_signin_on_expire=*/true)) {
+        err.clear();
+        ok = assets::CommunityClient::publish_rig(
+            assets::CommunityClient::default_endpoints(), token, req, published, &err, cancel.get(),
+            {}, &status_code);
+      }
+      if (ok && assets::CommunityClient::is_valid_rig_id(published.id)) {
+        if (req.board_png_bytes.size() > 32) {
+          std::error_code ec;
+          const auto cache_dir = community_board_cache_dir();
+          std::filesystem::create_directories(cache_dir, ec);
+          if (!ec) {
+            static std::atomic<uint64_t> pub_tmp_seq{0};
+            const auto tmp_p =
+                cache_dir / (published.id + ".png.tmp." +
+                             std::to_string(pub_tmp_seq.fetch_add(1u, std::memory_order_relaxed)));
+            const auto final_p = cache_dir / (published.id + ".png");
+            std::ofstream ofs(tmp_p, std::ios::binary | std::ios::trunc);
+            if (ofs) {
+              ofs.write(reinterpret_cast<const char*>(req.board_png_bytes.data()),
+                        static_cast<std::streamsize>(req.board_png_bytes.size()));
+              ofs.close();
+              std::filesystem::rename(tmp_p, final_p, ec);
+              if (!ec) {
+                published.local_board_png_path = final_p.string();
+              } else {
+                std::filesystem::remove(tmp_p, ec);
+              }
+            }
+          }
+        }
+        if (published.local_board_png_path.empty() && !published.board_image_url.empty()) {
+          std::filesystem::path cached;
+          if (assets::CommunityClient::download_board_png_to_cache(
+                  published.board_image_url, published.id, community_board_cache_dir(), cached,
+                  cancel.get())) {
+            published.local_board_png_path = cached.string();
+          }
+        }
+      }
+      std::string avatar_url_copy;
+      {
+        std::lock_guard<std::mutex> lk(comm_mutex_);
+        comm_publishing_ = false;
+        if (ok) {
+          comm_modal_ = 0;
+          comm_toast_ = "Published " + published.title;
+          comm_detail_rig_ = published;
+          comm_view_ = 1;
+          avatar_url_copy = comm_session_.avatar_url;
+        } else {
+          comm_publish_error_ = err.empty() ? "Could not publish rig." : err;
+        }
+      }
+      if (ok && !t3k_shutdown_.load(std::memory_order_acquire)) {
+        prefetch_community_avatar(avatar_url_copy);
+        community_refresh_feed();
+      }
+      request_ui_redraw();
+    });
+  }
+
+  bool community_copy_rig_link(const std::string& slug) override {
+    if (slug.empty()) return false;
+    const bool ok =
+        assets::detail::platform_copy_to_clipboard(assets::CommunityClient::build_rig_web_url(slug));
+    if (ok) {
+      std::lock_guard<std::mutex> lk(comm_mutex_);
+      comm_toast_ = "Link copied";
+      request_ui_redraw();
+    }
+    return ok;
+  }
+
+  bool community_copy_profile_link(const std::string& handle) override {
+    if (handle.empty()) return false;
+    const bool ok = assets::detail::platform_copy_to_clipboard(
+        assets::CommunityClient::build_profile_web_url(handle));
+    if (ok) {
+      std::lock_guard<std::mutex> lk(comm_mutex_);
+      comm_toast_ = "Profile link copied";
+      request_ui_redraw();
+    }
+    return ok;
+  }
+
+  void community_open_rig_in_browser(const std::string& slug) override {
+    if (slug.empty()) return;
+    assets::detail::platform_open_browser(assets::CommunityClient::build_rig_web_url(slug));
+  }
+
+  void community_open_external_url(const std::string& url) override {
+    if (url.rfind("https://", 0) != 0 && url.rfind("http://", 0) != 0) return;
+    assets::detail::platform_open_browser(url);
+  }
+
+  void community_update_profile(const std::string& display_name, const std::string& bio,
+                                const std::string& website_url, const std::string& youtube_url,
+                                const std::string& instagram_url) override {
+    assets::CommunityAuthSession sess_copy;
+    uint64_t auth_gen = 0;
+    {
+      std::lock_guard<std::mutex> lk(comm_mutex_);
+      if (!comm_session_.is_authenticated() || comm_profile_saving_) return;
+      comm_profile_saving_ = true;
+      comm_profile_error_.clear();
+      sess_copy = comm_session_;
+      auth_gen = comm_auth_gen_;
+    }
+    request_ui_redraw();
+    spawn_t3k_worker(112, [this, sess_copy, auth_gen, display_name, bio, website_url, youtube_url,
+                           instagram_url](const std::shared_ptr<std::atomic<bool>>& cancel) mutable {
+      std::string token;
+      if (!ensure_fresh_community_token(token, auth_gen, cancel.get(), /*open_signin_on_expire=*/true)) {
+        std::lock_guard<std::mutex> lk(comm_mutex_);
+        comm_profile_saving_ = false;
+        request_ui_redraw();
+        return;
+      }
+      {
+        std::lock_guard<std::mutex> lk(comm_mutex_);
+        if (comm_auth_gen_ == auth_gen) sess_copy = comm_session_;
+      }
+      std::string err;
+      int status_code = 0;
+      bool ok = assets::CommunityClient::update_profile(
+          assets::CommunityClient::default_endpoints(), token, display_name, bio,
+          website_url, youtube_url, instagram_url, sess_copy, &err, cancel.get(), {}, &status_code);
+      if (!ok && status_code == 401 &&
+          refresh_community_token_on_401(token, auth_gen, cancel.get(), /*open_signin_on_expire=*/true)) {
+        {
+          std::lock_guard<std::mutex> lk(comm_mutex_);
+          if (comm_auth_gen_ == auth_gen) sess_copy = comm_session_;
+        }
+        err.clear();
+        ok = assets::CommunityClient::update_profile(
+            assets::CommunityClient::default_endpoints(), token, display_name, bio, website_url,
+            youtube_url, instagram_url, sess_copy, &err, cancel.get(), {}, &status_code);
+      }
+      if (cancel->load(std::memory_order_acquire)) return;
+      bool should_save = false;
+      assets::CommunityAuthSession to_save{};
+      {
+        std::lock_guard<std::mutex> lk(comm_mutex_);
+        comm_profile_saving_ = false;
+        if (ok && comm_auth_gen_ == auth_gen) {
+          comm_session_.display_name = sess_copy.display_name;
+          comm_session_.bio = sess_copy.bio;
+          comm_session_.website_url = sess_copy.website_url;
+          comm_session_.youtube_url = sess_copy.youtube_url;
+          comm_session_.instagram_url = sess_copy.instagram_url;
+          to_save = comm_session_;
+          should_save = true;
+          if (comm_profile_.handle == comm_session_.handle) {
+            comm_profile_.display_name = comm_session_.display_name;
+            comm_profile_.bio = comm_session_.bio;
+            comm_profile_.website_url = comm_session_.website_url;
+            comm_profile_.youtube_url = comm_session_.youtube_url;
+            comm_profile_.instagram_url = comm_session_.instagram_url;
+          }
+          comm_modal_ = 0;
+          comm_profile_error_.clear();
+          comm_toast_ = "Profile updated";
+        } else if (!ok) {
+          comm_profile_error_ = err.empty() ? "Could not update profile." : err;
+        }
+      }
+      if (should_save) {
+        assets::CommunityClient::save_session(community_session_path(), to_save);
+      }
+      request_ui_redraw();
+    });
   }
 
   double gui_dpi_scale() const noexcept {
@@ -7361,7 +9259,8 @@ class RtAmpPlugin final : public ui::UiHostBridge {
   }
 
   bool is_param_locked(clap_id param_id) const noexcept {
-    if (param_id == kParamInputGainDb && lock_input_.load(std::memory_order_relaxed)) {
+    if ((param_id == kParamInputGainDb || param_id == kParamInputMode) &&
+        lock_input_.load(std::memory_order_relaxed)) {
       return true;
     }
     if (is_gate_param(param_id) && lock_gate_.load(std::memory_order_relaxed)) {
@@ -7580,6 +9479,7 @@ class RtAmpPlugin final : public ui::UiHostBridge {
     if (preset_idx >= assets::kMasterPresets.size()) {
       return false;
     }
+    clear_community_audition_state();
     const auto& p = assets::kMasterPresets[preset_idx];
     if (assets::kMasterPresetEmbeddedJson[preset_idx] != nullptr) {
       const nlohmann::json j =
@@ -7617,6 +9517,7 @@ class RtAmpPlugin final : public ui::UiHostBridge {
         }
         preset_dirty_.store(false, std::memory_order_relaxed);
         sync_preset_indices_locked();
+      refresh_missing_asset_paths_locked();
       }
       if (host_preset_load_ && host_preset_load_->loaded) {
         host_preset_load_->loaded(host_, CLAP_PRESET_DISCOVERY_LOCATION_PLUGIN, nullptr, p.load_key);
@@ -7771,6 +9672,8 @@ class RtAmpPlugin final : public ui::UiHostBridge {
       cab_b_ir_path_.clear();
       reverb_ir_path_.clear();
       slot_custom_path_by_uid_.clear();
+      slot_custom_label_by_uid_.clear();
+      slot_b_custom_label_by_uid_.clear();
       ext_path_active_mask_.store(0, std::memory_order_release);
       asset_dirty_mask_.store(0, std::memory_order_release);
 
@@ -7785,6 +9688,10 @@ class RtAmpPlugin final : public ui::UiHostBridge {
           ef->clear_backend();
         }
         extfx_meta_[i] = extfx::ExternalSlotMeta{};
+        if (auto* efb = dsp_.modular_chain_b().ext_fx_slot(i)) {
+          efb->clear_backend();
+        }
+        extfx_meta_b_[i] = extfx::ExternalSlotMeta{};
       }
       close_all_extfx_windows_locked();
       sync_drive_embedded_locked();
@@ -7798,6 +9705,7 @@ class RtAmpPlugin final : public ui::UiHostBridge {
         loaded_cab_b_idx_ = static_cast<size_t>(cab_b_idx);
       }
       sync_preset_indices_locked();
+      refresh_missing_asset_paths_locked();
       eq_listening_notch_ = -1;
       for (size_t i = 0; i < dsp::kMaxFxSlots; ++i) {
         dsp_.modular_chain().set_eq_listening_notch(i, -1);
@@ -7855,10 +9763,25 @@ class RtAmpPlugin final : public ui::UiHostBridge {
       if (ev->key >= 0 && ev->key <= 127) {
         midi_map_.push_midi_bytes(static_cast<uint8_t>(0x90u | ch),
                                   static_cast<uint8_t>(ev->key), vel);
+        if (host_ && host_->request_callback &&
+            !midi_cb_pending_.exchange(true, std::memory_order_acq_rel)) {
+          host_->request_callback(host_);
+        }
+      }
+    } else if (hdr->space_id == CLAP_CORE_EVENT_SPACE_ID && hdr->type == CLAP_EVENT_NOTE_OFF) {
+      const auto* ev = reinterpret_cast<const clap_event_note_t*>(hdr);
+      const uint8_t ch = static_cast<uint8_t>(std::clamp<int>(ev->channel, 0, 15));
+      if (ev->key >= 0 && ev->key <= 127) {
+        midi_map_.push_midi_bytes(static_cast<uint8_t>(0x80u | ch),
+                                  static_cast<uint8_t>(ev->key), 0u);
       }
     } else if (hdr->space_id == CLAP_CORE_EVENT_SPACE_ID && hdr->type == CLAP_EVENT_MIDI) {
       const auto* ev = reinterpret_cast<const clap_event_midi_t*>(hdr);
       midi_map_.push_midi_bytes(ev->data[0], ev->data[1], ev->data[2]);
+      if (host_ && host_->request_callback &&
+          !midi_cb_pending_.exchange(true, std::memory_order_acq_rel)) {
+        host_->request_callback(host_);
+      }
     }
   }
 
@@ -7890,6 +9813,7 @@ class RtAmpPlugin final : public ui::UiHostBridge {
   static void CLAP_ABI clap_destroy(const clap_plugin_t* plugin) {
     auto* self = from(plugin);
     if (self) {
+      self->shutdown_t3k_workers();
       {
         std::lock_guard<std::recursive_mutex> lk(self->asset_mutex_);
         self->close_all_extfx_windows_locked();
@@ -8150,6 +10074,9 @@ class RtAmpPlugin final : public ui::UiHostBridge {
     if (std::strcmp(id, CLAP_EXT_GUI) == 0) {
       return &kGuiExt;
     }
+    if (std::strcmp(id, CLAP_EXT_RENDER) == 0) {
+      return &kRenderExt;
+    }
     return nullptr;
   }
 
@@ -8157,8 +10084,26 @@ class RtAmpPlugin final : public ui::UiHostBridge {
     if (auto* self = from(plugin)) {
       self->sync_pending_embedded_assets(false);
       self->drain_pending_clap_scene();
+      self->drain_midi_events_main_thread();
+      self->drain_pending_community_apply_main_thread();
     }
   }
+
+  static bool CLAP_ABI render_has_hard_realtime_requirement(const clap_plugin_t* /*plugin*/) {
+    return false;
+  }
+
+  static bool CLAP_ABI render_set(const clap_plugin_t* plugin, clap_plugin_render_mode mode) {
+    if (auto* self = from(plugin)) {
+      self->dsp_.set_offline_render(mode == CLAP_RENDER_OFFLINE);
+    }
+    return true;
+  }
+
+  static inline constexpr clap_plugin_render_t kRenderExt = {
+      &RtAmpPlugin::render_has_hard_realtime_requirement,
+      &RtAmpPlugin::render_set,
+  };
 
   // ---------------------------------------------------------------------------
   // CLAP_EXT_AUDIO_PORTS
@@ -9582,6 +11527,9 @@ class RtAmpPlugin final : public ui::UiHostBridge {
     if (s.shared_bus != 0u && !dsp::is_core_module(s.type)) {
       obj["shared_bus"] = static_cast<int>(s.shared_bus);
     }
+    if (s.color_idx != 0u) {
+      obj["color_idx"] = static_cast<int>(s.color_idx);
+    }
     if (desc.toggle_count > 0) {
       nlohmann::json tog = nlohmann::json::array();
       for (uint8_t i = 0; i < desc.toggle_count && i < dsp::kMaxSlotToggles; ++i) {
@@ -9597,21 +11545,36 @@ class RtAmpPlugin final : public ui::UiHostBridge {
 
   nlohmann::json serialize_chain_json(
       const dsp::ModularChainSnapshot& snap,
-      const std::unordered_map<int32_t, std::string>* custom_paths_override = nullptr) const {
+      const std::unordered_map<int32_t, std::string>* custom_paths_override = nullptr,
+      const std::unordered_map<int32_t, std::string>* custom_labels_override = nullptr,
+      bool is_chain_b = false) const {
     nlohmann::json arr = nlohmann::json::array();
     const auto& path_map =
         custom_paths_override ? *custom_paths_override : slot_custom_path_by_uid_;
-    const bool allow_extfx = (custom_paths_override == nullptr);
+    const auto& label_map =
+        custom_labels_override ? *custom_labels_override : slot_custom_label_by_uid_;
+    const bool allow_extfx = (custom_paths_override == nullptr) || is_chain_b;
+    const auto& meta_arr = is_chain_b ? extfx_meta_b_ : extfx_meta_;
     auto find_p = [&](int32_t uid) -> std::string {
       auto it = path_map.find(uid);
       return (it != path_map.end()) ? it->second : std::string();
     };
+    auto append_label = [&](nlohmann::json obj, const dsp::ChainSlotState& s) {
+      auto it = label_map.find(s.uid);
+      if (it != label_map.end() && !it->second.empty()) {
+        obj["custom_label"] = it->second;
+      }
+      return obj;
+    };
     auto append_extfx = [&](nlohmann::json obj, const dsp::ChainSlotState& s) {
+      obj = append_label(std::move(obj), s);
       if (allow_extfx && s.type == dsp::ModuleType::kExternalFx && s.inst_idx < dsp::kMaxFxSlots) {
-        const auto& meta = extfx_meta_[s.inst_idx];
+        const auto& meta = meta_arr[s.inst_idx];
         if (meta.format != extfx::ExternalPluginFormat::kNone) {
           std::string state_b64 = meta.state_b64;
-          if (auto* ef = const_cast<dsp::DspChain&>(dsp_).modular_chain().ext_fx_slot(s.inst_idx)) {
+          auto& mc = is_chain_b ? const_cast<dsp::DspChain&>(dsp_).modular_chain_b()
+                                : const_cast<dsp::DspChain&>(dsp_).modular_chain();
+          if (auto* ef = mc.ext_fx_slot(s.inst_idx)) {
             if (ef->has_backend()) {
               state_b64 = ef->save_state_base64();
             }
@@ -9645,7 +11608,8 @@ class RtAmpPlugin final : public ui::UiHostBridge {
         arr.push_back({
             {"type", "core"},
             {"amp", serialize_slot_json(s, find_p(s.uid))},
-            {"cab", serialize_slot_json(snap.slots[i + 1], find_p(snap.slots[i + 1].uid))},
+            {"cab", append_label(serialize_slot_json(snap.slots[i + 1], find_p(snap.slots[i + 1].uid)),
+                                 snap.slots[i + 1])},
         });
         ++i;
       } else {
@@ -9658,7 +11622,8 @@ class RtAmpPlugin final : public ui::UiHostBridge {
   static bool parse_slot_object(
       const nlohmann::json& obj, dsp::ModuleType t, dsp::ModularChainSnapshot& out,
       std::array<std::string, dsp::kMaxChainItems>* out_paths = nullptr,
-      std::array<extfx::ExternalSlotMeta, dsp::kMaxChainItems>* out_extfx = nullptr) {
+      std::array<extfx::ExternalSlotMeta, dsp::kMaxChainItems>* out_extfx = nullptr,
+      std::array<std::string, dsp::kMaxChainItems>* out_labels = nullptr) {
     if (!obj.is_object() || out.count >= dsp::kMaxChainItems) return false;
     if (!dsp::is_core_module(t) && out.fx_count() >= dsp::kMaxFxSlots) return false;
     dsp::ChainSlotState s =
@@ -9669,6 +11634,7 @@ class RtAmpPlugin final : public ui::UiHostBridge {
     s.shared_bus = dsp::is_core_module(t)
         ? 0u
         : static_cast<uint8_t>(std::clamp(obj.value("shared_bus", 0), 0, 2));
+    s.color_idx = static_cast<uint8_t>(std::clamp(obj.value("color_idx", 0), 0, 6));
     s.asset_idx = obj.value("asset_idx", s.asset_idx);
     s.asset_idx_b = obj.value("asset_idx_b", s.asset_idx_b);
     const auto& desc = dsp::module_desc(t);
@@ -9734,6 +11700,9 @@ class RtAmpPlugin final : public ui::UiHostBridge {
       }
       (*out_extfx)[out.count] = std::move(meta);
     }
+    if (out_labels && obj.contains("custom_label") && obj["custom_label"].is_string()) {
+      (*out_labels)[out.count] = obj["custom_label"].get<std::string>();
+    }
     out.slots[out.count++] = s;
     return true;
   }
@@ -9741,22 +11710,24 @@ class RtAmpPlugin final : public ui::UiHostBridge {
   static bool parse_chain_json(
       const nlohmann::json& arr, dsp::ModularChainSnapshot& out,
       std::array<std::string, dsp::kMaxChainItems>* out_paths = nullptr,
-      std::array<extfx::ExternalSlotMeta, dsp::kMaxChainItems>* out_extfx = nullptr) {
+      std::array<extfx::ExternalSlotMeta, dsp::kMaxChainItems>* out_extfx = nullptr,
+      std::array<std::string, dsp::kMaxChainItems>* out_labels = nullptr) {
     if (!arr.is_array()) return false;
     out = dsp::ModularChainSnapshot{};
     if (out_paths) out_paths->fill({});
     if (out_extfx) out_extfx->fill({});
+    if (out_labels) out_labels->fill({});
     out.next_uid = 1;
     for (const auto& item : arr) {
       if (!item.is_object() || !item.contains("type") || !item["type"].is_string()) continue;
       const std::string tstr = item["type"].get<std::string>();
       if (tstr == "core") {
-        if (item.contains("amp")) parse_slot_object(item["amp"], dsp::ModuleType::kAmp, out, out_paths, out_extfx);
-        if (item.contains("cab")) parse_slot_object(item["cab"], dsp::ModuleType::kCab, out, out_paths, out_extfx);
+        if (item.contains("amp")) parse_slot_object(item["amp"], dsp::ModuleType::kAmp, out, out_paths, out_extfx, out_labels);
+        if (item.contains("cab")) parse_slot_object(item["cab"], dsp::ModuleType::kCab, out, out_paths, out_extfx, out_labels);
       } else {
         const int ti = dsp::module_type_from_json(tstr);
         if (ti >= 0) {
-          parse_slot_object(item, static_cast<dsp::ModuleType>(ti), out, out_paths, out_extfx);
+          parse_slot_object(item, static_cast<dsp::ModuleType>(ti), out, out_paths, out_extfx, out_labels);
         }
       }
     }
@@ -9905,6 +11876,14 @@ class RtAmpPlugin final : public ui::UiHostBridge {
 
     nlohmann::json j = {
         {"version", 4},
+        {"master_bpm", static_cast<double>(dsp_.metronome().bpm())},
+        {"tempo_follow_host", tempo_follow_host_.load(std::memory_order_relaxed)},
+        {"time_sig_num", dsp_.metronome().time_sig_num()},
+        {"time_sig_den", dsp_.metronome().time_sig_den()},
+        {"metronome_rhythm", dsp_.metronome().rhythm()},
+        {"metronome_beat_states", dsp_.metronome().beat_states()},
+        {"output_mono_check", dsp_.output_mono_check()},
+        {"output_dim_12db", dsp_.output_dim_12db()},
         {"schema_version", 2},
         {"active_preset_id", active_preset_id_},
         {"active_preset_name", active_preset_name_},
@@ -9961,7 +11940,8 @@ class RtAmpPlugin final : public ui::UiHostBridge {
         j["cab_b_a_ir_id"] = assets::factory_ir(safe_ca).id;
         j["cab_b_b_ir_id"] = assets::factory_ir(safe_cb).id;
       }
-      j["chain_b"] = serialize_chain_json(chain_b_snap_, &slot_b_custom_path_by_uid_);
+      j["chain_b"] = serialize_chain_json(chain_b_snap_, &slot_b_custom_path_by_uid_,
+                                          &slot_b_custom_label_by_uid_, true);
       j["comp_b_nam_path"] = comp_b_nam_path_;
       j["drive_b_nam_path"] = drive_b_nam_path_;
       j["nam_b_model_path"] = nam_b_model_path_;
@@ -9989,9 +11969,11 @@ class RtAmpPlugin final : public ui::UiHostBridge {
           {"params", std::move(params_arr)},
       };
       if (ss.shared_bus != 0u) sobj["shared_bus"] = static_cast<int>(ss.shared_bus);
+      if (ss.color_idx != 0u) sobj["color_idx"] = static_cast<int>(ss.color_idx);
       if (ss.asset_idx != 0) sobj["asset_idx"] = ss.asset_idx;
       if (ss.asset_idx_b != 0) sobj["asset_idx_b"] = ss.asset_idx_b;
       if (!ss.custom_path.empty()) sobj["custom_path"] = ss.custom_path;
+      if (!ss.ext_fx_state_b64.empty()) sobj["ext_fx_state_b64"] = ss.ext_fx_state_b64;
       slots_arr.push_back(std::move(sobj));
     }
     return slots_arr;
@@ -10016,7 +11998,9 @@ class RtAmpPlugin final : public ui::UiHostBridge {
       ss.asset_idx = js.value("asset_idx", 0);
       ss.asset_idx_b = js.value("asset_idx_b", 0);
       ss.custom_path = js.value("custom_path", std::string());
+      ss.ext_fx_state_b64 = js.value("ext_fx_state_b64", std::string());
       ss.shared_bus = static_cast<uint8_t>(std::clamp(js.value("shared_bus", 0), 0, 2));
+      ss.color_idx = static_cast<uint8_t>(std::clamp(js.value("color_idx", 0), 0, 6));
       if (js.contains("toggles") && js["toggles"].is_array()) {
         const auto& tarr = js["toggles"];
         if (ss.type == static_cast<uint8_t>(dsp::ModuleType::kReverb) && tarr.size() >= 3) {
@@ -10047,6 +12031,11 @@ class RtAmpPlugin final : public ui::UiHostBridge {
         {"gate_enable", sc.gate_enable},
         {"gate_threshold_db", sc.gate_threshold_db},
         {"gate_response", sc.gate_response},
+        {"gate_release_ms", sc.gate_release_ms},
+        {"gate_range_db", sc.gate_range_db},
+        {"doubler_on", sc.doubler_on},
+        {"doubler_spread_ms", sc.doubler_spread_ms},
+        {"input_mode", sc.input_mode},
         {"input_gain_db", sc.input_gain_db},
         {"out_gain_db", sc.out_gain_db},
         {"transpose_st", sc.transpose_st},
@@ -10096,6 +12085,11 @@ class RtAmpPlugin final : public ui::UiHostBridge {
     out.gate_enable = sj.value("gate_enable", true);
     out.gate_threshold_db = sj.value("gate_threshold_db", -56.0);
     out.gate_response = sj.value("gate_response", 1.0);
+    out.gate_release_ms = sj.value("gate_release_ms", 55.0);
+    out.gate_range_db = sj.value("gate_range_db", -85.0);
+    out.doubler_on = sj.value("doubler_on", false);
+    out.doubler_spread_ms = sj.value("doubler_spread_ms", 12.0);
+    out.input_mode = std::clamp(sj.value("input_mode", 0), 0, 1);
     out.input_gain_db = sj.value("input_gain_db", 0.0);
     out.out_gain_db = sj.value("out_gain_db", 0.0);
     out.transpose_st = sj.value("transpose_st", 0.0);
@@ -10219,6 +12213,11 @@ class RtAmpPlugin final : public ui::UiHostBridge {
     sc.gate_enable = (pval(kParamGateEnable) >= 0.5);
     sc.gate_threshold_db = pval(kParamGateThresholdDb);
     sc.gate_response = pval(kParamGateResponse);
+    sc.gate_release_ms = pval(kParamGateReleaseMs);
+    sc.gate_range_db = pval(kParamGateRangeDb);
+    sc.doubler_on = (pval(kParamDoublerOn) >= 0.5);
+    sc.doubler_spread_ms = pval(kParamDoublerSpreadMs);
+    sc.input_mode = std::clamp(static_cast<int>(std::lround(pval(kParamInputMode))), 0, 1);
     sc.input_gain_db = pval(kParamInputGainDb);
     sc.out_gain_db = pval(kParamOutGainDb);
     sc.transpose_st = pval(kParamTransposeSt);
@@ -10267,12 +12266,17 @@ class RtAmpPlugin final : public ui::UiHostBridge {
         ss.seg = s.seg;
         ss.asset_idx = s.asset_idx;
         ss.asset_idx_b = s.asset_idx_b;
+        ss.color_idx = s.color_idx;
         auto cit = custom_map.find(s.uid);
         if (cit != custom_map.end()) ss.custom_path = cit->second;
         if (s.type == dsp::ModuleType::kExternalFx && s.inst_idx < dsp::kMaxFxSlots) {
           if (auto* ef = const_cast<dsp::DspChain&>(dsp_).modular_chain().ext_fx_slot(s.inst_idx)) {
             if (ef->has_backend()) {
               ss.ext_fx_state_b64 = ef->save_state_base64();
+              // U20: Keep cached meta state in sync so returning to Scene 1 never skips restore
+              if (&snap == &chain_snap_) {
+                extfx_meta_[s.inst_idx].state_b64 = ss.ext_fx_state_b64;
+              }
             }
           }
         }
@@ -10305,9 +12309,14 @@ class RtAmpPlugin final : public ui::UiHostBridge {
       ui_queue_.push({UiEvent::Kind::kValue, pid, clamped});
     };
     apply_global(kParamInputGainDb, sc.input_gain_db, true);
+    apply_global(kParamInputMode, static_cast<double>(sc.input_mode), true);
     apply_global(kParamGateEnable, sc.gate_enable ? 1.0 : 0.0, true);
     apply_global(kParamGateThresholdDb, sc.gate_threshold_db, true);
     apply_global(kParamGateResponse, sc.gate_response, true);
+    apply_global(kParamGateReleaseMs, sc.gate_release_ms, true);
+    apply_global(kParamGateRangeDb, sc.gate_range_db, true);
+    apply_global(kParamDoublerOn, sc.doubler_on ? 1.0 : 0.0, true);
+    apply_global(kParamDoublerSpreadMs, sc.doubler_spread_ms, true);
     apply_global(kParamOutGainDb, sc.out_gain_db, true);
     apply_global(kParamTransposeSt, sc.transpose_st, true);
 
@@ -10361,7 +12370,13 @@ class RtAmpPlugin final : public ui::UiHostBridge {
     for (uint8_t ci = 0; ci < chain_snap_.count && ci < dsp::kMaxChainItems; ++ci) {
       auto& s = chain_snap_.slots[ci];
       const ui::SceneSlotSnapshot* match = match_scene_slot(chain_snap_, sc.slots, ci);
-      if (!match) continue;
+      if (!match) {
+        // U10: A non-core FX pedal added in another Scene should be bypassed in this populated Scene
+        if (!dsp::is_core_module(s.type)) {
+          s.enabled = false;
+        }
+        continue;
+      }
       const int32_t prev_mode = s.mode;
       s.enabled = match->enabled;
       s.mode = match->mode;
@@ -10377,10 +12392,21 @@ class RtAmpPlugin final : public ui::UiHostBridge {
             load_slot_custom_nam_internal_locked(s.type, s.inst_idx, match->custom_path);
           } else {
             slot_custom_path_by_uid_.erase(s.uid);
-            if (s.type == dsp::ModuleType::kFuzz && s.mode >= 4 && s.mode <= 6) {
-              dsp_.load_fuzz_embedded(static_cast<size_t>(s.mode - 4), s.inst_idx);
-            } else if (s.type == dsp::ModuleType::kDrive && s.mode >= 5) {
-              dsp_.load_drive_embedded(static_cast<size_t>(s.mode - 5), s.inst_idx);
+            // U10: Explicitly clear stale DSP NAM audio when switching back to empty path
+            if (s.type == dsp::ModuleType::kNamPedal) {
+              dsp_.clear_nam_pedal(s.inst_idx);
+            } else if (s.type == dsp::ModuleType::kComp) {
+              dsp_.clear_comp_nam(s.inst_idx);
+            } else if (s.type == dsp::ModuleType::kFuzz) {
+              dsp_.clear_fuzz_nam(s.inst_idx);
+              if (s.mode >= 4 && s.mode <= 6) {
+                dsp_.load_fuzz_embedded(static_cast<size_t>(s.mode - 4), s.inst_idx);
+              }
+            } else if (s.type == dsp::ModuleType::kDrive) {
+              dsp_.clear_drive_nam(s.inst_idx);
+              if (s.mode >= 5) {
+                dsp_.load_drive_embedded(static_cast<size_t>(s.mode - 5), s.inst_idx);
+              }
             }
           }
           any_slot_asset_reloaded = true;
@@ -10412,7 +12438,7 @@ class RtAmpPlugin final : public ui::UiHostBridge {
                     s.params[dsp::slot_param::kExtFxQuick0 + qk] / 100.0, 0.0, 1.0);
                 qb.norm_val = nv;
                 ef->set_quick_knob_target(qk, true, qb.param_id, nv);
-                qb.formatted_val = ef->format_param_value(qb.param_id, nv);
+                qb.formatted_val = ef->format_param_value(qb.param_id, qb.norm_val);
               }
             }
           }
@@ -10507,6 +12533,12 @@ class RtAmpPlugin final : public ui::UiHostBridge {
     capture_live_scene_locked(active_scene_);
     nlohmann::json out = serialize_core_state_to_json_locked();
     out["active_scene"] = active_scene_;
+    out["master_bpm"] = static_cast<double>(dsp_.metronome().bpm());
+    out["tempo_follow_host"] = tempo_follow_host_.load(std::memory_order_relaxed);
+    out["time_sig_num"] = dsp_.metronome().time_sig_num();
+    out["time_sig_den"] = dsp_.metronome().time_sig_den();
+    out["output_mono_check"] = dsp_.output_mono_check();
+    out["output_dim_12db"] = dsp_.output_dim_12db();
     nlohmann::json scenes_arr = nlohmann::json::array();
     for (int si = 0; si < ui::kNumScenes; ++si) {
       scenes_arr.push_back(serialize_scene_json(scenes_[static_cast<size_t>(si)]));
@@ -10525,6 +12557,31 @@ class RtAmpPlugin final : public ui::UiHostBridge {
     }
     std::lock_guard<std::recursive_mutex> lk(asset_mutex_);
     pending_clap_scene_.store(-1, std::memory_order_release);
+    if (!respect_locks) {
+      if (j.contains("master_bpm") && j["master_bpm"].is_number()) {
+        const float bpm = static_cast<float>(j["master_bpm"].get<double>());
+        if (std::isfinite(bpm) && bpm >= 30.0f && bpm <= 300.0f) {
+          apply_master_bpm(bpm, true);
+        }
+      }
+      if (j.contains("tempo_follow_host") && j["tempo_follow_host"].is_boolean()) {
+        tempo_follow_host_.store(j["tempo_follow_host"].get<bool>(), std::memory_order_relaxed);
+      }
+      if (j.contains("time_sig_num") && j["time_sig_num"].is_number_integer() &&
+          j.contains("time_sig_den") && j["time_sig_den"].is_number_integer()) {
+        const int tn = std::clamp(j["time_sig_num"].get<int>(), 1, 16);
+        const int td = j["time_sig_den"].get<int>();
+        if (td == 2 || td == 4 || td == 8 || td == 16) {
+          dsp_.metronome().set_time_sig(tn, td);
+        }
+      }
+      if (j.contains("output_mono_check") && j["output_mono_check"].is_boolean()) {
+        dsp_.set_output_mono_check(j["output_mono_check"].get<bool>());
+      }
+      if (j.contains("output_dim_12db") && j["output_dim_12db"].is_boolean()) {
+        dsp_.set_output_dim_12db(j["output_dim_12db"].get<bool>());
+      }
+    }
     if (j.contains("scenes") && j["scenes"].is_array() && !j["scenes"].empty()) {
       reset_scenes_locked();
       for (size_t si = 0; si < j["scenes"].size() && si < static_cast<size_t>(ui::kNumScenes); ++si) {
@@ -10625,6 +12682,7 @@ class RtAmpPlugin final : public ui::UiHostBridge {
         dsp_.publish_chain_plan(chain_snap_);
         reset_chain_b_to_single_locked();
         sync_preset_indices_locked();
+      refresh_missing_asset_paths_locked();
       }
       lock_input_.store(false, std::memory_order_relaxed);
       lock_gate_.store(false, std::memory_order_relaxed);
@@ -10633,6 +12691,46 @@ class RtAmpPlugin final : public ui::UiHostBridge {
       lock_doubler_.store(false, std::memory_order_relaxed);
       preset_dirty_.store(true, std::memory_order_relaxed);
     } else if (version == 2 || version == 3 || version == 4) {
+      // U22 + R3: Restore BPM, tempo follow, time signature, metronome rhythm/beats from .rtamp & DAW state
+      if (from_preset_load || !respect_locks) {
+        if (j.contains("master_bpm") && j["master_bpm"].is_number()) {
+          const float bpm = static_cast<float>(j["master_bpm"].get<double>());
+          if (std::isfinite(bpm) && bpm >= 30.0f && bpm <= 300.0f) {
+            apply_master_bpm(bpm, true);
+          }
+        }
+        if (j.contains("tempo_follow_host") && j["tempo_follow_host"].is_boolean()) {
+          tempo_follow_host_.store(j["tempo_follow_host"].get<bool>(), std::memory_order_relaxed);
+        }
+      }
+      if (!respect_locks) {
+        if (j.contains("time_sig_num") && j["time_sig_num"].is_number_integer() &&
+            j.contains("time_sig_den") && j["time_sig_den"].is_number_integer()) {
+          const int tn = std::clamp(j["time_sig_num"].get<int>(), 1, 16);
+          const int td = j["time_sig_den"].get<int>();
+          if (td == 2 || td == 4 || td == 8 || td == 16) {
+            dsp_.metronome().set_time_sig(tn, td);
+          }
+        }
+        if (j.contains("metronome_rhythm") && j["metronome_rhythm"].is_number_integer()) {
+          dsp_.metronome().set_rhythm(std::clamp(j["metronome_rhythm"].get<int>(), 0, 3));
+        }
+        if (j.contains("metronome_beat_states") && j["metronome_beat_states"].is_array()) {
+          const auto& arr = j["metronome_beat_states"];
+          for (size_t bi = 0; bi < std::min<size_t>(16u, arr.size()); ++bi) {
+            if (arr[bi].is_number_integer()) {
+              dsp_.metronome().set_beat_state(static_cast<int>(bi),
+                                              static_cast<uint8_t>(std::clamp(arr[bi].get<int>(), 0, 2)));
+            }
+          }
+        }
+        if (j.contains("output_mono_check") && j["output_mono_check"].is_boolean()) {
+          dsp_.set_output_mono_check(j["output_mono_check"].get<bool>());
+        }
+        if (j.contains("output_dim_12db") && j["output_dim_12db"].is_boolean()) {
+          dsp_.set_output_dim_12db(j["output_dim_12db"].get<bool>());
+        }
+      }
       if (!j.contains("params") || !j["params"].is_object()) {
         return false;
       }
@@ -10920,6 +13018,8 @@ class RtAmpPlugin final : public ui::UiHostBridge {
       std::array<std::string, dsp::kMaxChainItems> parsed_paths{};
       std::array<extfx::ExternalSlotMeta, dsp::kMaxChainItems> parsed_extfx{};
       slot_custom_path_by_uid_.clear();
+      slot_custom_label_by_uid_.clear();
+      slot_b_custom_label_by_uid_.clear();
       for (size_t i = 0; i < dsp::kMaxFxSlots; ++i) {
         dsp_.clear_fuzz_nam(i);
         dsp_.clear_fuzz_embedded(i);
@@ -10928,11 +13028,22 @@ class RtAmpPlugin final : public ui::UiHostBridge {
           ef->clear_backend();
         }
         extfx_meta_[i] = extfx::ExternalSlotMeta{};
+        if (auto* efb = dsp_.modular_chain_b().ext_fx_slot(i)) {
+          efb->clear_backend();
+        }
+        extfx_meta_b_[i] = extfx::ExternalSlotMeta{};
       }
       close_all_extfx_windows_locked();
+      std::array<std::string, dsp::kMaxChainItems> parsed_labels{};
       if (j.contains("chain") && j["chain"].is_array() &&
-          parse_chain_json(j["chain"], parsed_chain, &parsed_paths, &parsed_extfx)) {
+          parse_chain_json(j["chain"], parsed_chain, &parsed_paths, &parsed_extfx, &parsed_labels)) {
         chain_snap_ = parsed_chain;
+        slot_custom_label_by_uid_.clear();
+        for (uint8_t li = 0; li < chain_snap_.count; ++li) {
+          if (!parsed_labels[li].empty()) {
+            slot_custom_label_by_uid_[chain_snap_.slots[li].uid] = parsed_labels[li];
+          }
+        }
         std::array<bool, static_cast<size_t>(dsp::ModuleType::kCount)> synced_first{};
         for (uint8_t ci = 0; ci < chain_snap_.count; ++ci) {
           auto& cs = chain_snap_.slots[ci];
@@ -10958,8 +13069,13 @@ class RtAmpPlugin final : public ui::UiHostBridge {
               restore_extfx_slot_from_meta_locked(cs.inst_idx);
             }
           }
-          if (!parsed_paths[ci].empty() && std::filesystem::exists(parsed_paths[ci], ec)) {
-            if (load_slot_custom_nam_internal_locked(cs.type, cs.inst_idx, parsed_paths[ci])) {
+          if (!parsed_paths[ci].empty()) {
+            if (std::filesystem::exists(parsed_paths[ci], ec)) {
+              if (load_slot_custom_nam_internal_locked(cs.type, cs.inst_idx, parsed_paths[ci])) {
+                slot_custom_path_by_uid_[cs.uid] = parsed_paths[ci];
+              }
+            } else {
+              // U19: Preserve missing raw path so re-saving does not silently drop it
               slot_custom_path_by_uid_[cs.uid] = parsed_paths[ci];
             }
           }
@@ -10976,6 +13092,7 @@ class RtAmpPlugin final : public ui::UiHostBridge {
       }
       dsp_.publish_chain_plan(chain_snap_);
       sync_preset_indices_locked();
+      refresh_missing_asset_paths_locked();
 
       // Restore v1.7 Dual / Stereo Signal Chain state (backward-compatible Single fallback)
       const bool json_dual =
@@ -10991,14 +13108,28 @@ class RtAmpPlugin final : public ui::UiHostBridge {
 
       dsp::ModularChainSnapshot parsed_b{};
       std::array<std::string, dsp::kMaxChainItems> parsed_b_paths{};
+      std::array<extfx::ExternalSlotMeta, dsp::kMaxChainItems> parsed_b_extfx{};
+      std::array<std::string, dsp::kMaxChainItems> parsed_b_labels{};
       if (j.contains("chain_b") && j["chain_b"].is_array() &&
-          parse_chain_json(j["chain_b"], parsed_b, &parsed_b_paths, nullptr)) {
+          parse_chain_json(j["chain_b"], parsed_b, &parsed_b_paths, &parsed_b_extfx, &parsed_b_labels)) {
         chain_b_snap_ = parsed_b;
         slot_b_custom_path_by_uid_.clear();
+        slot_b_custom_label_by_uid_.clear();
         for (uint8_t ci = 0; ci < chain_b_snap_.count; ++ci) {
           chain_b_snap_.slots[ci].shared_bus = 0u;
           if (!parsed_b_paths[ci].empty()) {
             slot_b_custom_path_by_uid_[chain_b_snap_.slots[ci].uid] = parsed_b_paths[ci];
+          }
+          if (!parsed_b_labels[ci].empty()) {
+            slot_b_custom_label_by_uid_[chain_b_snap_.slots[ci].uid] = parsed_b_labels[ci];
+          }
+          if (chain_b_snap_.slots[ci].type == dsp::ModuleType::kExternalFx &&
+              chain_b_snap_.slots[ci].inst_idx < dsp::kMaxFxSlots &&
+              parsed_b_extfx[ci].format != extfx::ExternalPluginFormat::kNone) {
+            extfx_meta_b_[chain_b_snap_.slots[ci].inst_idx] = parsed_b_extfx[ci];
+            dsp_.modular_chain_b().ensure_slot_prepared(dsp::ModuleType::kExternalFx,
+                                                        chain_b_snap_.slots[ci].inst_idx);
+            restore_extfx_slot_from_meta_locked(chain_b_snap_.slots[ci].inst_idx, true);
           }
         }
         ensure_chain_b_uids_disjoint_locked();
@@ -11069,7 +13200,16 @@ class RtAmpPlugin final : public ui::UiHostBridge {
       return false;
     }
 
-    const nlohmann::json j = self->serialize_state_to_json();
+    nlohmann::json j;
+    {
+      std::lock_guard<std::mutex> clk(self->comm_mutex_);
+      if (self->comm_auditioning_ && self->pre_audition_state_json_.has_value()) {
+        j = *self->pre_audition_state_json_;
+      }
+    }
+    if (!j.is_object()) {
+      j = self->serialize_state_to_json();
+    }
     const std::string payload = j.dump();
     size_t written = 0;
     while (written < payload.size()) {
@@ -11109,6 +13249,7 @@ class RtAmpPlugin final : public ui::UiHostBridge {
     }
 
     const nlohmann::json j = nlohmann::json::parse(payload, nullptr, false);
+    self->clear_community_audition_state();
     return self->apply_state_json(j, /*respect_locks=*/false, /*from_preset_load=*/false, {});
   }
 
@@ -11223,6 +13364,10 @@ class RtAmpPlugin final : public ui::UiHostBridge {
         self->ui_zoom_prefs_dirty_ = false;
       }
       self->set_cpu_profile_enabled(false);
+      self->set_tuner_mute(false);
+      if (!self->tuner_live_bar_enabled_.load(std::memory_order_relaxed)) {
+        self->set_tuner_enabled(false);
+      }
       self->set_eq_analyzer_active(-1, false);
       self->set_mb_analyzer_active(-1, false);
       self->set_widener_scope_active(-1, false);
@@ -11390,6 +13535,10 @@ class RtAmpPlugin final : public ui::UiHostBridge {
         self->ui_zoom_prefs_dirty_ = false;
       }
       self->set_cpu_profile_enabled(false);
+      self->set_tuner_mute(false);
+      if (!self->tuner_live_bar_enabled_.load(std::memory_order_relaxed)) {
+        self->set_tuner_enabled(false);
+      }
       self->set_eq_analyzer_active(-1, false);
       self->set_mb_analyzer_active(-1, false);
       self->set_widener_scope_active(-1, false);
@@ -11788,6 +13937,18 @@ class RtAmpPlugin final : public ui::UiHostBridge {
                                 std::memory_order_relaxed);
       }
     }
+    if (j.is_object() && j.contains("tuner_ref_hz") && j["tuner_ref_hz"].is_number()) {
+      const float hz = static_cast<float>(j["tuner_ref_hz"].get<double>());
+      if (std::isfinite(hz) && hz >= 415.0f && hz <= 466.0f) {
+        tuner_ref_hz_.store(hz, std::memory_order_relaxed);
+        dsp_.tuner().set_ref_hz(hz);
+      }
+    }
+    if (j.is_object() && j.contains("t3k_exp_grid_cols") &&
+        j["t3k_exp_grid_cols"].is_number_integer()) {
+      t3k_exp_grid_cols_.store(std::clamp(j["t3k_exp_grid_cols"].get<int>(), 2, 5),
+                               std::memory_order_relaxed);
+    }
     if (j.is_object() && j.contains("rail_height_offset") &&
         j["rail_height_offset"].is_number()) {
       const float off = static_cast<float>(j["rail_height_offset"].get<double>());
@@ -11815,6 +13976,17 @@ class RtAmpPlugin final : public ui::UiHostBridge {
       const bool dis = j["input_coach_disabled"].get<bool>();
       input_coach_disabled_.store(dis, std::memory_order_relaxed);
       dsp_.set_input_coach_suppressed(dis);
+    }
+    if (j.is_object() && j.contains("metronome_sound") && j["metronome_sound"].is_number_integer()) {
+      dsp_.metronome().set_sound(std::clamp(j["metronome_sound"].get<int>(), 0, 3));
+    }
+    if (j.is_object() && j.contains("metronome_volume_db") && j["metronome_volume_db"].is_number()) {
+      const float vdb = static_cast<float>(j["metronome_volume_db"].get<double>());
+      if (std::isfinite(vdb)) dsp_.metronome().set_volume_db(vdb);
+    }
+    if (j.is_object() && j.contains("metronome_pan") && j["metronome_pan"].is_number()) {
+      const float pan = static_cast<float>(j["metronome_pan"].get<double>());
+      if (std::isfinite(pan)) dsp_.metronome().set_pan(pan);
     }
   }
 
@@ -11857,13 +14029,20 @@ class RtAmpPlugin final : public ui::UiHostBridge {
                          static_cast<double>(looper_height_px_.load(std::memory_order_relaxed))},
                         {"rail_height_offset",
                          static_cast<double>(rail_height_offset_.load(std::memory_order_relaxed))},
+                        {"t3k_exp_grid_cols",
+                         t3k_exp_grid_cols_.load(std::memory_order_relaxed)},
+                        {"tuner_ref_hz",
+                         static_cast<double>(tuner_ref_hz_.load(std::memory_order_relaxed))},
                         {"auto_check_updates",
                          auto_check_updates_.load(std::memory_order_relaxed)},
                         {"last_update_check_unix",
                          last_update_check_unix_.load(std::memory_order_relaxed)},
                         {"dismissed_update_version", dismissed_ver},
                         {"input_coach_disabled",
-                         input_coach_disabled_.load(std::memory_order_relaxed)}};
+                         input_coach_disabled_.load(std::memory_order_relaxed)},
+                        {"metronome_sound", dsp_.metronome().sound()},
+                        {"metronome_volume_db", static_cast<double>(dsp_.metronome().volume_db())},
+                        {"metronome_pan", static_cast<double>(dsp_.metronome().pan())}};
     {
       std::ofstream ofs(tmp, std::ios::binary | std::ios::trunc);
       if (!ofs) return;
@@ -11915,14 +14094,15 @@ class RtAmpPlugin final : public ui::UiHostBridge {
     }
   }
 
-  void restore_extfx_slot_from_meta_locked(uint8_t inst_idx) {
+  void restore_extfx_slot_from_meta_locked(uint8_t inst_idx, bool is_b = false) {
     if (inst_idx >= dsp::kMaxFxSlots) return;
-    auto& meta = extfx_meta_[inst_idx];
+    auto& meta = is_b ? extfx_meta_b_[inst_idx] : extfx_meta_[inst_idx];
     if (meta.format == extfx::ExternalPluginFormat::kNone) {
       meta.status = extfx::ExternalSlotStatus::kEmpty;
       return;
     }
-    auto* ef = dsp_.modular_chain().ext_fx_slot(inst_idx);
+    auto* ef = is_b ? dsp_.modular_chain_b().ext_fx_slot(inst_idx)
+                    : dsp_.modular_chain().ext_fx_slot(inst_idx);
     if (!ef) return;
     if (extfx::is_self_plugin(meta.name, meta.uid, meta.path)) {
       ef->clear_backend();
@@ -11999,6 +14179,7 @@ class RtAmpPlugin final : public ui::UiHostBridge {
 
   extfx::ExternalPluginCatalog extfx_catalog_;
   std::array<extfx::ExternalSlotMeta, dsp::kMaxFxSlots> extfx_meta_{};
+  std::array<extfx::ExternalSlotMeta, dsp::kMaxFxSlots> extfx_meta_b_{};
   std::unordered_map<int32_t, std::unique_ptr<ui::ExtFxEditorWindow>> extfx_windows_;
   mutable std::vector<extfx::SavedExternalPedal> saved_extfx_pedals_cache_{};
   mutable bool saved_extfx_pedals_loaded_ = false;
@@ -12112,13 +14293,650 @@ class RtAmpPlugin final : public ui::UiHostBridge {
     return user_asset_library_.root_dir() / "tone3000_session.json";
   }
 
+  std::filesystem::path community_session_path() const {
+    return user_asset_library_.root_dir() / "community_session.json";
+  }
+
+  std::filesystem::path community_board_cache_dir() const {
+    return user_asset_library_.root_dir() / "community_cache" / "boards";
+  }
+
+  std::filesystem::path community_avatar_cache_dir() const {
+    return user_asset_library_.root_dir() / "community_cache" / "avatars";
+  }
+
+  void clear_community_audition_state() {
+    std::lock_guard<std::mutex> lk(comm_mutex_);
+    comm_auditioning_ = false;
+    pre_audition_state_json_.reset();
+    comm_audition_rig_id_.clear();
+    comm_audition_slug_.clear();
+    comm_audition_title_.clear();
+    comm_audition_author_.clear();
+    comm_audition_category_.clear();
+  }
+
+  bool refresh_community_token_on_401(std::string& out_token, uint64_t auth_gen,
+                                      const std::atomic<bool>* cancel,
+                                      bool open_signin_on_expire) {
+    assets::CommunityAuthSession sess{};
+    {
+      std::lock_guard<std::mutex> lk(comm_mutex_);
+      if (comm_auth_gen_ != auth_gen || !comm_session_.is_authenticated()) return false;
+      sess = comm_session_;
+    }
+    // Check if another plugin instance already refreshed the token on disk
+    assets::CommunityAuthSession disk_sess{};
+    if (assets::CommunityClient::load_session(community_session_path(), disk_sess) &&
+        disk_sess.user_id == sess.user_id && !disk_sess.access_token.empty() &&
+        disk_sess.access_token != sess.access_token &&
+        disk_sess.expires_at_unix > sess.expires_at_unix) {
+      std::lock_guard<std::mutex> lk(comm_mutex_);
+      if (comm_auth_gen_ != auth_gen) return false;
+      comm_session_ = disk_sess;
+      out_token = comm_session_.access_token;
+      return true;
+    }
+    if (sess.refresh_token.empty()) {
+      if (open_signin_on_expire) {
+        std::lock_guard<std::mutex> lk(comm_mutex_);
+        if (comm_auth_gen_ == auth_gen) {
+          comm_session_ = assets::CommunityAuthSession{};
+          comm_modal_ = 2;
+          comm_toast_ = "Session expired. Please sign in again.";
+        }
+        assets::CommunityClient::clear_session(community_session_path());
+        request_ui_redraw();
+      }
+      return false;
+    }
+    int status_code = 0;
+    std::string ref_err;
+    const bool ok = assets::CommunityClient::refresh_access_token(
+        assets::CommunityClient::default_endpoints(), sess, &ref_err, cancel, {}, &status_code);
+    if (cancel && cancel->load(std::memory_order_acquire)) return false;
+    if (ok) {
+      // Persist rotated refresh_token immediately so a subsequent 400 never orphans the session
+      assets::CommunityAuthSession to_save{};
+      bool accepted = false;
+      {
+        std::lock_guard<std::mutex> lk(comm_mutex_);
+        if (comm_auth_gen_ == auth_gen) {
+          comm_session_ = sess;
+          to_save = comm_session_;
+          out_token = comm_session_.access_token;
+          accepted = true;
+        }
+      }
+      if (accepted) {
+        assets::CommunityClient::save_session(community_session_path(), to_save);
+      }
+      return accepted;
+    }
+    if (status_code == 400 || status_code == 401) {
+      // Refresh token is permanently invalid/revoked: clear dead session cleanly
+      bool cleared = false;
+      {
+        std::lock_guard<std::mutex> lk(comm_mutex_);
+        if (comm_auth_gen_ == auth_gen) {
+          ++comm_auth_gen_;
+          comm_session_ = assets::CommunityAuthSession{};
+          comm_fav_only_ = false;
+          comm_profile_favorites_.clear();
+          if (open_signin_on_expire) {
+            comm_modal_ = 2;
+            comm_toast_ = "Session expired. Please sign in again.";
+          }
+          cleared = true;
+        }
+      }
+      if (cleared) {
+        assets::CommunityClient::clear_session(community_session_path());
+        request_ui_redraw();
+      }
+    }
+    return false;
+  }
+
+  bool ensure_fresh_community_token(std::string& out_token, uint64_t auth_gen,
+                                    const std::atomic<bool>* cancel,
+                                    bool open_signin_on_expire) {
+    assets::CommunityAuthSession sess{};
+    {
+      std::lock_guard<std::mutex> lk(comm_mutex_);
+      if (comm_auth_gen_ != auth_gen) return false;
+      sess = comm_session_;
+    }
+    if (!sess.is_authenticated()) {
+      out_token.clear();
+      return !open_signin_on_expire;
+    }
+    const int64_t now_s = std::chrono::duration_cast<std::chrono::seconds>(
+                              std::chrono::system_clock::now().time_since_epoch())
+                              .count();
+    if (sess.expires_at_unix > 0 && now_s + 60 >= sess.expires_at_unix) {
+      if (refresh_community_token_on_401(out_token, auth_gen, cancel, open_signin_on_expire)) {
+        return true;
+      }
+      if (open_signin_on_expire) return false;
+    }
+    out_token = sess.access_token;
+    return true;
+  }
+
+  void prefetch_community_avatar(const std::string& url) {
+    if (url.empty()) return;
+    {
+      std::lock_guard<std::mutex> lk(comm_mutex_);
+      if (comm_avatar_paths_.count(url) > 0) return;
+    }
+    spawn_t3k_worker(113, [this, url](const std::shared_ptr<std::atomic<bool>>& cancel) {
+      std::filesystem::path cached;
+      if (assets::CommunityClient::download_avatar_to_cache(
+              url, community_avatar_cache_dir(), cached, cancel.get())) {
+        std::lock_guard<std::mutex> lk(comm_mutex_);
+        comm_avatar_paths_[url] = cached.string();
+        request_ui_redraw();
+      }
+    });
+  }
+
+  void fetch_community_feed_page(int page, bool append) {
+    assets::CommunityFeedQuery q{};
+    uint64_t feed_gen = 0;
+    uint64_t auth_gen = 0;
+    {
+      std::lock_guard<std::mutex> lk(comm_mutex_);
+      if (append) {
+        comm_loading_more_ = true;
+      } else {
+        comm_loading_ = true;
+        comm_error_.clear();
+      }
+      feed_gen = ++comm_feed_gen_;
+      auth_gen = comm_auth_gen_;
+      q.query = comm_query_;
+      q.category = comm_category_;
+      q.sort = comm_sort_;
+      q.native_only = comm_native_only_;
+      q.fav_only = comm_fav_only_;
+      q.compat = comm_compat_;
+      q.rig_type = comm_rig_type_;
+      q.verified_only = comm_verified_only_;
+      q.featured_only = comm_featured_only_;
+      q.tags = comm_tags_;
+      q.page = page;
+      q.page_size = 24;
+    }
+    request_ui_redraw();
+    spawn_t3k_worker(102, [this, q, append, feed_gen, auth_gen](
+                              const std::shared_ptr<std::atomic<bool>>& cancel) {
+      std::string token;
+      ensure_fresh_community_token(token, auth_gen, cancel.get(), /*open_signin_on_expire=*/false);
+      auto pg = assets::CommunityClient::fetch_rigs(
+          assets::CommunityClient::default_endpoints(), token, q, cancel.get());
+      if (pg.status_code == 401 &&
+          refresh_community_token_on_401(token, auth_gen, cancel.get(), /*open_signin_on_expire=*/false)) {
+        pg = assets::CommunityClient::fetch_rigs(
+            assets::CommunityClient::default_endpoints(), token, q, cancel.get());
+      }
+      if (cancel->load(std::memory_order_acquire)) return;
+      if (pg.error.empty()) {
+        for (auto& item : pg.items) {
+          if (cancel->load(std::memory_order_acquire)) break;
+          if (!item.board_image_url.empty()) {
+            std::filesystem::path cached;
+            if (assets::CommunityClient::download_board_png_to_cache(
+                    item.board_image_url, item.id, community_board_cache_dir(), cached,
+                    cancel.get())) {
+              item.local_board_png_path = cached.string();
+            }
+          }
+          if (!item.author.avatar_url.empty()) {
+            bool have_av = false;
+            {
+              std::lock_guard<std::mutex> alk(comm_mutex_);
+              have_av = comm_avatar_paths_.count(item.author.avatar_url) > 0;
+            }
+            if (!have_av) {
+              std::filesystem::path av_cached;
+              if (assets::CommunityClient::download_avatar_to_cache(
+                      item.author.avatar_url, community_avatar_cache_dir(), av_cached,
+                      cancel.get())) {
+                std::lock_guard<std::mutex> alk(comm_mutex_);
+                comm_avatar_paths_[item.author.avatar_url] = av_cached.string();
+              }
+            }
+          }
+        }
+      }
+      if (cancel->load(std::memory_order_acquire)) return;
+      {
+        std::lock_guard<std::mutex> lk(comm_mutex_);
+        if (feed_gen != comm_feed_gen_) return;
+        comm_loading_ = false;
+        comm_loading_more_ = false;
+        if (!pg.error.empty()) {
+          // Preserve cached rigs on error (TASTE-CORE C15).
+          comm_error_ = pg.error;
+        } else {
+          comm_error_.clear();
+          comm_page_ = pg.page;
+          comm_total_ = pg.total;
+          comm_has_more_ = pg.has_more;
+          if (append) {
+            for (auto& item : pg.items) {
+              const bool dup = std::any_of(comm_items_.begin(), comm_items_.end(),
+                                           [&](const auto& c) { return c.id == item.id; });
+              if (!dup) comm_items_.push_back(std::move(item));
+            }
+          } else {
+            comm_items_ = std::move(pg.items);
+          }
+          ++comm_items_rev_;
+        }
+      }
+      request_ui_redraw();
+    });
+  }
+
+  void start_or_save_community_rig(const std::string& id_or_slug, bool for_save,
+                                   bool allow_without_t3k) {
+    if (id_or_slug.empty()) return;
+    std::optional<assets::CommunityRigItem> cached;
+    std::optional<assets::CommunityRigItem> live_audition_save;
+    uint64_t auth_gen = 0;
+    {
+      std::lock_guard<std::mutex> lk(comm_mutex_);
+      auth_gen = comm_auth_gen_;
+      if (for_save &&
+          std::find(comm_saved_ids_.begin(), comm_saved_ids_.end(), id_or_slug) !=
+              comm_saved_ids_.end()) {
+        comm_toast_ = "Already saved in Presets";
+        request_ui_redraw();
+        return;
+      }
+      if (for_save && comm_auditioning_ &&
+          (comm_audition_rig_id_ == id_or_slug || comm_audition_slug_ == id_or_slug)) {
+        if (std::find(comm_saved_ids_.begin(), comm_saved_ids_.end(), comm_audition_rig_id_) !=
+            comm_saved_ids_.end()) {
+          comm_toast_ = "Already saved in Presets";
+          request_ui_redraw();
+          return;
+        }
+        assets::CommunityRigItem live_rig{};
+        live_rig.id = comm_audition_rig_id_;
+        live_rig.slug = comm_audition_slug_;
+        live_rig.title = comm_audition_title_;
+        live_rig.category = comm_audition_category_;
+        live_rig.author.handle = comm_audition_author_;
+        live_audition_save = std::move(live_rig);
+      } else if (comm_detail_rig_.has_preset_json &&
+                 (comm_detail_rig_.id == id_or_slug || comm_detail_rig_.slug == id_or_slug)) {
+        if (for_save &&
+            std::find(comm_saved_ids_.begin(), comm_saved_ids_.end(), comm_detail_rig_.id) !=
+                comm_saved_ids_.end()) {
+          comm_toast_ = "Already saved in Presets";
+          request_ui_redraw();
+          return;
+        }
+        cached = comm_detail_rig_;
+      }
+    }
+    if (live_audition_save.has_value()) {
+      apply_resolved_community_rig_main_thread(*live_audition_save, {}, /*for_save=*/true);
+      return;
+    }
+    if (cached.has_value()) {
+      resolve_and_apply_community_rig(*cached, for_save, allow_without_t3k, /*on_main_thread=*/true);
+      return;
+    }
+    uint64_t apply_gen = 0;
+    {
+      std::lock_guard<std::mutex> lk(comm_mutex_);
+      apply_gen = ++comm_apply_gen_;
+      comm_resolving_t3k_ = true;
+      comm_resolving_label_ = "Loading rig...";
+    }
+    request_ui_redraw();
+    const int worker_kind = for_save ? 114 : 104;
+    spawn_t3k_worker(worker_kind, [this, id_or_slug, for_save, allow_without_t3k, auth_gen,
+                                   apply_gen](const std::shared_ptr<std::atomic<bool>>& cancel) {
+      std::string token;
+      ensure_fresh_community_token(token, auth_gen, cancel.get(), /*open_signin_on_expire=*/false);
+      assets::CommunityRigItem rig{};
+      std::string err;
+      int status_code = 0;
+      const bool ok = assets::CommunityClient::fetch_rig_detail(
+          assets::CommunityClient::default_endpoints(), token, id_or_slug, rig, &err, cancel.get(),
+          {}, &status_code);
+      if (cancel->load(std::memory_order_acquire)) return;
+      {
+        std::lock_guard<std::mutex> lk(comm_mutex_);
+        if (apply_gen != comm_apply_gen_) return;
+        comm_resolving_t3k_ = false;
+        comm_resolving_label_.clear();
+        if (!ok) {
+          comm_error_ = err.empty() ? "Could not load rig" : err;
+        }
+      }
+      if (ok && !cancel->load(std::memory_order_acquire)) {
+        resolve_and_apply_community_rig(rig, for_save, allow_without_t3k, /*on_main_thread=*/false);
+      }
+      request_ui_redraw();
+    });
+  }
+
+  void queue_community_apply_for_main_thread(
+      assets::CommunityRigItem rig,
+      std::unordered_map<std::string, std::string> resolved_paths,
+      bool for_save) {
+    {
+      std::lock_guard<std::mutex> lk(comm_mutex_);
+      CommPendingApply pa{};
+      pa.rig = std::move(rig);
+      pa.resolved_paths = std::move(resolved_paths);
+      pa.for_save = for_save;
+      pa.gen = ++comm_apply_gen_;
+      comm_pending_apply_ = std::move(pa);
+    }
+    request_ui_redraw();
+    if (host_ && host_->request_callback) {
+      host_->request_callback(host_);
+    }
+  }
+
+  bool drain_pending_community_apply_main_thread() {
+    std::optional<CommPendingApply> pending;
+    {
+      std::lock_guard<std::mutex> lk(comm_mutex_);
+      if (!comm_pending_apply_.has_value()) return false;
+      pending = std::move(comm_pending_apply_);
+      comm_pending_apply_.reset();
+    }
+    apply_resolved_community_rig_main_thread(pending->rig, pending->resolved_paths,
+                                             pending->for_save);
+    return true;
+  }
+
+  void resolve_and_apply_community_rig(const assets::CommunityRigItem& rig, bool for_save,
+                                       bool allow_without_t3k, bool on_main_thread = false) {
+    const auto refs = assets::CommunityClient::collect_t3k_uris(rig.preset_json);
+    std::unordered_map<std::string, std::string> resolved_paths;
+    struct MissingT3kEntry {
+      assets::CommunityTone3000Ref ref;
+      std::string orig_key;
+    };
+    std::vector<MissingT3kEntry> missing;
+    for (const auto& ref : refs) {
+      const std::string local = assets::CommunityClient::find_local_t3k_asset(
+          user_asset_library_.root_dir(), ref.tone_id, ref.variant_id);
+      const std::string orig_key = ref.tone_id + "/" + ref.variant_id;
+      if (!local.empty()) {
+        resolved_paths[orig_key] = local;
+      } else {
+        auto enriched = ref;
+        for (const auto& tr : rig.tone3000_refs) {
+          if (tr.tone_id == ref.tone_id &&
+              (ref.variant_id.empty() || tr.variant_id == ref.variant_id)) {
+            enriched = tr;
+            break;
+          }
+        }
+        missing.push_back({std::move(enriched), orig_key});
+      }
+    }
+
+    if (!missing.empty() && !allow_without_t3k) {
+      assets::Tone3000AuthSession t3k_sess{};
+      {
+        std::lock_guard<std::mutex> lk(t3k_browser_mutex_);
+        t3k_sess = t3k_session_;
+      }
+      if (!t3k_sess.is_authenticated()) {
+        std::lock_guard<std::mutex> lk(comm_mutex_);
+        comm_pending_t3k_rig_ = rig;
+        comm_pending_t3k_save_ = for_save;
+        comm_t3k_prompt_title_ = missing.front().ref.title;
+        comm_modal_ = 3;
+        request_ui_redraw();
+        return;
+      }
+
+      {
+        std::lock_guard<std::mutex> lk(comm_mutex_);
+        comm_resolving_t3k_ = true;
+        comm_resolving_label_ = "Downloading " + missing.front().ref.title + "...";
+      }
+      request_ui_redraw();
+      const int worker_kind = for_save ? 114 : 104;
+      spawn_t3k_worker(worker_kind, [this, rig, for_save, missing = std::move(missing),
+                                     resolved_paths = std::move(resolved_paths), t3k_sess](
+                                        const std::shared_ptr<std::atomic<bool>>& cancel) mutable {
+        const auto ep = assets::Tone3000Client::default_endpoints();
+        const int64_t now_s = std::chrono::duration_cast<std::chrono::seconds>(
+                                  std::chrono::system_clock::now().time_since_epoch())
+                                  .count();
+        if (t3k_sess.expires_at_unix > 0 && now_s + 60 >= t3k_sess.expires_at_unix &&
+            !t3k_sess.refresh_token.empty()) {
+          if (assets::Tone3000Client::refresh_access_token(
+                  ep, assets::Tone3000Client::default_client_id(), t3k_sess, nullptr,
+                  cancel.get())) {
+            assets::Tone3000Client::save_session(tone3000_session_path(), t3k_sess);
+            std::lock_guard<std::mutex> blk(t3k_browser_mutex_);
+            t3k_session_ = t3k_sess;
+          }
+        }
+        bool all_ok = true;
+        std::string dl_err;
+        for (const auto& entry : missing) {
+          const auto& m = entry.ref;
+          if (cancel->load(std::memory_order_acquire)) {
+            all_ok = false;
+            break;
+          }
+          const auto models = assets::Tone3000Client::fetch_tone_models(
+              ep, t3k_sess.access_token, m.tone_id, &dl_err, cancel.get());
+          if (models.empty()) {
+            all_ok = false;
+            break;
+          }
+          assets::Tone3000ModelVariant chosen = models.front();
+          if (!m.variant_id.empty()) {
+            for (const auto& mv : models) {
+              if (mv.id == m.variant_id) {
+                chosen = mv;
+                break;
+              }
+            }
+          }
+          assets::Tone3000ToneItem item{};
+          item.id = m.tone_id;
+          item.title = m.title;
+          item.creator = m.creator;
+          item.gear = m.gear;
+          item.format = m.format;
+          std::filesystem::path saved;
+          if (!assets::Tone3000Client::download_model_variant(
+                  ep, t3k_sess.access_token, item, chosen, user_asset_library_.tone3000_dir(),
+                  saved, &dl_err, {}, cancel.get())) {
+            all_ok = false;
+            break;
+          }
+          resolved_paths[entry.orig_key] = saved.string();
+          resolved_paths[m.tone_id + "/" + m.variant_id] = saved.string();
+        }
+        if (all_ok) {
+          std::lock_guard<std::recursive_mutex> alk(asset_mutex_);
+          user_asset_library_.rescan();
+        }
+        {
+          std::lock_guard<std::mutex> lk(comm_mutex_);
+          comm_resolving_t3k_ = false;
+          comm_resolving_label_.clear();
+          if (!all_ok && !dl_err.empty() && !cancel->load(std::memory_order_acquire)) {
+            comm_error_ = dl_err;
+          }
+        }
+        if (all_ok && !cancel->load(std::memory_order_acquire)) {
+          queue_community_apply_for_main_thread(rig, std::move(resolved_paths), for_save);
+        }
+        request_ui_redraw();
+      });
+      return;
+    }
+
+    if (on_main_thread) {
+      apply_resolved_community_rig_main_thread(rig, resolved_paths, for_save);
+    } else {
+      queue_community_apply_for_main_thread(rig, std::move(resolved_paths), for_save);
+    }
+  }
+
+  void apply_resolved_community_rig_main_thread(
+      const assets::CommunityRigItem& rig,
+      const std::unordered_map<std::string, std::string>& resolved_paths,
+      bool for_save) {
+    const nlohmann::json resolved_json = assets::CommunityClient::remap_t3k_uris(
+        rig.preset_json, [&](const std::string& tid, const std::string& vid) -> std::string {
+          auto it = resolved_paths.find(tid + "/" + vid);
+          if (it != resolved_paths.end()) return it->second;
+          return std::string();
+        });
+
+    if (for_save) {
+      bool saving_live_audition = false;
+      {
+        std::lock_guard<std::mutex> lk(comm_mutex_);
+        saving_live_audition =
+            comm_auditioning_ && !rig.id.empty() && comm_audition_rig_id_ == rig.id;
+      }
+      const nlohmann::json save_json =
+          saving_live_audition ? serialize_state_to_json() : resolved_json;
+      const std::string folder = assets::CommunityClient::category_to_folder(rig.category);
+      const std::string unique_title = preset_manager_.unique_preset_name(folder, rig.title);
+      std::string new_id;
+      std::string err;
+      if (!preset_manager_.save_user_preset(folder, unique_title, {}, save_json, new_id, err,
+                                            /*allow_overwrite=*/false)) {
+        std::lock_guard<std::mutex> lk(comm_mutex_);
+        comm_error_ = err.empty() ? "Could not save preset." : err;
+        comm_toast_ = comm_error_;
+        request_ui_redraw();
+        return;
+      }
+      if (!saving_live_audition &&
+          !apply_state_json(save_json, /*respect_locks=*/true, /*from_preset_load=*/true,
+                            new_id)) {
+        std::lock_guard<std::mutex> lk(comm_mutex_);
+        comm_error_ = "Saved preset could not be loaded.";
+        comm_toast_ = comm_error_;
+        request_ui_redraw();
+        return;
+      }
+      {
+        std::lock_guard<std::recursive_mutex> lk(asset_mutex_);
+        active_preset_id_ = new_id;
+        if (const auto* entry = preset_manager_.find_by_id(new_id)) {
+          active_preset_name_ = entry->name;
+          active_preset_folder_ = entry->folder;
+          active_preset_tag_ = entry->tag;
+        } else {
+          active_preset_name_ = unique_title;
+          active_preset_folder_ = folder;
+        }
+        preset_dirty_.store(false, std::memory_order_relaxed);
+        sync_preset_indices_locked();
+        refresh_missing_asset_paths_locked();
+      }
+      preset_rev_.fetch_add(1u, std::memory_order_relaxed);
+      preset_load_seq_.fetch_add(1u, std::memory_order_relaxed);
+      uint64_t auth_gen = 0;
+      {
+        std::lock_guard<std::mutex> lk(comm_mutex_);
+        comm_auditioning_ = false;
+        pre_audition_state_json_.reset();
+        comm_audition_rig_id_.clear();
+        comm_audition_slug_.clear();
+        comm_audition_title_.clear();
+        comm_audition_author_.clear();
+        comm_audition_category_.clear();
+        if (std::find(comm_saved_ids_.begin(), comm_saved_ids_.end(), rig.id) ==
+            comm_saved_ids_.end()) {
+          comm_saved_ids_.push_back(rig.id);
+        }
+        comm_toast_ = "Saved to " + folder;
+        auth_gen = comm_auth_gen_;
+      }
+      spawn_t3k_worker(106, [this, rid = rig.id, auth_gen](
+                                const std::shared_ptr<std::atomic<bool>>& cancel) {
+        std::string token;
+        ensure_fresh_community_token(token, auth_gen, cancel.get(), /*open_signin_on_expire=*/false);
+        int new_dl = 0;
+        if (assets::CommunityClient::record_download(
+                assets::CommunityClient::default_endpoints(), token, rid, &new_dl, cancel.get())) {
+          std::lock_guard<std::mutex> lk(comm_mutex_);
+          for (auto& r : comm_items_) {
+            if (r.id == rid) r.downloads_count = new_dl;
+          }
+          if (comm_detail_rig_.id == rid) comm_detail_rig_.downloads_count = new_dl;
+          ++comm_items_rev_;
+        }
+        request_ui_redraw();
+      });
+      request_ui_redraw();
+      return;
+    }
+
+    // Zero-loss Live Audition snapshot (only capture on first entry!)
+    bool need_capture = false;
+    {
+      std::lock_guard<std::mutex> lk(comm_mutex_);
+      need_capture = !comm_auditioning_;
+    }
+    if (need_capture) {
+      nlohmann::json snap = serialize_state_to_json();
+      std::lock_guard<std::recursive_mutex> alk(asset_mutex_);
+      std::lock_guard<std::mutex> clk(comm_mutex_);
+      if (!comm_auditioning_) {
+        pre_audition_state_json_ = std::move(snap);
+        pre_audition_preset_id_ = active_preset_id_;
+        pre_audition_preset_name_ = active_preset_name_;
+        pre_audition_preset_folder_ = active_preset_folder_;
+        pre_audition_preset_tag_ = active_preset_tag_;
+        pre_audition_dirty_ = preset_dirty_.load(std::memory_order_relaxed);
+      }
+    }
+    if (!apply_state_json(resolved_json, /*respect_locks=*/true, /*from_preset_load=*/true,
+                          "community:" + rig.id)) {
+      std::lock_guard<std::mutex> clk(comm_mutex_);
+      if (need_capture) {
+        pre_audition_state_json_.reset();
+      }
+      comm_error_ = "Could not load Community rig.";
+      comm_toast_ = comm_error_;
+      request_ui_redraw();
+      return;
+    }
+    {
+      std::lock_guard<std::mutex> clk(comm_mutex_);
+      comm_auditioning_ = true;
+      comm_audition_rig_id_ = rig.id;
+      comm_audition_slug_ = rig.slug;
+      comm_audition_title_ = rig.title;
+      comm_audition_author_ = rig.author.handle;
+      comm_audition_category_ = rig.category;
+    }
+    request_ui_redraw();
+  }
+
   void request_ui_redraw() const {
     pending_bg_redraw_.store(true, std::memory_order_release);
   }
 
   void spawn_t3k_worker(int kind, std::function<void(const std::shared_ptr<std::atomic<bool>>&)> fn) {
-    if (t3k_shutdown_.load(std::memory_order_acquire)) return;
     std::lock_guard<std::mutex> lk(t3k_workers_mutex_);
+    if (t3k_shutdown_.load(std::memory_order_acquire)) return;
     for (auto it = t3k_workers_.begin(); it != t3k_workers_.end();) {
       if (it->done->load(std::memory_order_acquire)) {
         if (it->th.joinable()) it->th.join();
@@ -12143,16 +14961,20 @@ class RtAmpPlugin final : public ui::UiHostBridge {
     t3k_shutdown_.store(true, std::memory_order_release);
     assets::detail::platform_close_webview_modal();
     tone3000_client_.cancel();
-    std::vector<T3kWorkerEntry> local;
-    {
-      std::lock_guard<std::mutex> lk(t3k_workers_mutex_);
-      for (auto& w : t3k_workers_) {
-        w.cancel->store(true, std::memory_order_release);
+    for (;;) {
+      std::vector<T3kWorkerEntry> local;
+      {
+        std::lock_guard<std::mutex> lk(t3k_workers_mutex_);
+        if (t3k_workers_.empty()) break;
+        for (auto& w : t3k_workers_) {
+          w.cancel->store(true, std::memory_order_release);
+        }
+        local = std::move(t3k_workers_);
+        t3k_workers_.clear();
       }
-      local = std::move(t3k_workers_);
-    }
-    for (auto& w : local) {
-      if (w.th.joinable()) w.th.join();
+      for (auto& w : local) {
+        if (w.th.joinable()) w.th.join();
+      }
     }
   }
 
@@ -12177,11 +14999,21 @@ class RtAmpPlugin final : public ui::UiHostBridge {
                              int32_t* out_slot_uid = nullptr) {
     std::string ext = std::filesystem::path(pl.path).extension().string();
     for (char& ch : ext) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
-    const bool is_space = (pl.gear == "space" || pl.gear == "spaces");
-    const bool is_experimental = (pl.gear == "experimental");
-    const bool is_ir = (ext == ".wav") || (pl.format == "ir") ||
-                       (pl.gear == "cab" || pl.gear == "ir" || is_space);
-    const bool is_pedal = (pl.gear == "pedal" || pl.gear == "outboard" || (is_experimental && !is_ir));
+    std::string gear_lo = pl.gear;
+    for (char& ch : gear_lo) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    std::string fmt_lo = pl.format;
+    for (char& ch : fmt_lo) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    const bool is_space = (gear_lo == "space" || gear_lo == "spaces");
+    const bool is_experimental = (gear_lo == "experimental");
+    const bool is_full_rig = (gear_lo == "amp-cab" || gear_lo == "amp_cab" || gear_lo == "full-rig");
+    const bool is_amp_only = (gear_lo == "amp");
+    const bool is_ir = (ext == ".wav") || (fmt_lo == "ir") ||
+                       (gear_lo == "cab" || gear_lo == "ir" || is_space);
+    // T8/T9: IR pedals/outboard/spaces/experimental route to Reverb (Custom IR) so they never overwrite Cab A
+    const bool is_reverb_ir =
+        is_ir && (is_space || is_experimental || gear_lo == "pedal" || gear_lo == "outboard");
+    const bool is_pedal =
+        !is_ir && (gear_lo == "pedal" || gear_lo == "outboard" || is_experimental);
 
     auto finish_meta = [&](uint8_t zone, int32_t uid) {
       if (out_zone) *out_zone = zone;
@@ -12200,6 +15032,21 @@ class RtAmpPlugin final : public ui::UiHostBridge {
         if (added > 0) uid = added;
       }
       return uid;
+    };
+    auto load_into_reverb_ir = [&]() -> bool {
+      const int32_t rev_uid = ensure_core_present(dsp::ModuleType::kReverb);
+      const bool ok = load_custom_file(ui::CustomSlot::kReverbIr, pl.path);
+      if (ok) {
+        if (rev_uid > 0) {
+          set_slot_mode(rev_uid, 7);
+          set_slot_enabled(rev_uid, true);
+        }
+        if (!is_dual_enabled_atomic() || active_edit_chain_ == 0) {
+          set_param_from_ui(kParamReverbMode, 7.0);
+        }
+        finish_meta(2u, rev_uid);
+      }
+      return ok;
     };
 
     // Optional Chain A (-2) / Chain B (-3) targeting when Dual Split is active
@@ -12239,6 +15086,18 @@ class RtAmpPlugin final : public ui::UiHostBridge {
       return ok;
     }
     if (pl.target_kind == 5u) {
+      // T8: If user clicks '+' on an IR tone, route it to Reverb instead of creating an empty NAM Pedal
+      if (is_ir) {
+        return is_reverb_ir ? load_into_reverb_ir() : [&]() {
+          const int32_t cab_uid = ensure_core_present(dsp::ModuleType::kCab);
+          const bool ok = load_custom_file(ui::CustomSlot::kCabAIr, pl.path);
+          if (ok) {
+            if (cab_uid > 0) set_slot_enabled(cab_uid, true);
+            finish_meta(3u, cab_uid);
+          }
+          return ok;
+        }();
+      }
       const int32_t uid = add_chain_module(dsp::ModuleType::kNamPedal, eff_slot_uid);
       const bool ok = (uid > 0) ? set_slot_custom_nam(uid, pl.path) : false;
       if (ok) finish_meta(0u, uid);
@@ -12265,9 +15124,13 @@ class RtAmpPlugin final : public ui::UiHostBridge {
       const bool ok = load_custom_file(ui::CustomSlot::kAmpNam, pl.path);
       if (ok) {
         const int32_t amp_uid = ensure_core_present(dsp::ModuleType::kAmp);
-        if (pl.target_kind == 6u) {
+        // T9: Respect Amp+Cab auto-bypass even when loaded from Inspector (target_kind 6u / 0u)
+        if (pl.target_kind == 6u || is_full_rig || is_amp_only) {
           const int32_t cab_uid = ensure_core_present(dsp::ModuleType::kCab);
-          if (cab_uid > 0) set_slot_enabled(cab_uid, true);
+          if (cab_uid > 0) {
+            if (is_full_rig) set_slot_enabled(cab_uid, false);
+            else if (pl.target_kind == 6u || is_amp_only) set_slot_enabled(cab_uid, true);
+          }
         }
         finish_meta(1u, amp_uid);
       }
@@ -12275,36 +15138,12 @@ class RtAmpPlugin final : public ui::UiHostBridge {
     }
 
     if (pl.target_kind == 9u) {
-      const int32_t rev_uid = ensure_core_present(dsp::ModuleType::kReverb);
-      const bool ok = load_custom_file(ui::CustomSlot::kReverbIr, pl.path);
-      if (ok) {
-        if (rev_uid > 0) {
-          set_slot_mode(rev_uid, 7);
-          set_slot_enabled(rev_uid, true);
-        }
-        if (!is_dual_enabled_atomic() || active_edit_chain_ == 0) {
-          set_param_from_ui(kParamReverbMode, 7.0);
-        }
-        finish_meta(2u, rev_uid);
-      }
-      return ok;
+      return load_into_reverb_ir();
     }
 
     // Auto-route (0xFF or fallthrough after Blank Rig 7u)
-    if (is_ir && (is_space || is_experimental)) {
-      const int32_t rev_uid = ensure_core_present(dsp::ModuleType::kReverb);
-      const bool ok = load_custom_file(ui::CustomSlot::kReverbIr, pl.path);
-      if (ok) {
-        if (rev_uid > 0) {
-          set_slot_mode(rev_uid, 7);
-          set_slot_enabled(rev_uid, true);
-        }
-        if (!is_dual_enabled_atomic() || active_edit_chain_ == 0) {
-          set_param_from_ui(kParamReverbMode, 7.0);
-        }
-        finish_meta(2u, rev_uid);
-      }
-      return ok;
+    if (is_reverb_ir) {
+      return load_into_reverb_ir();
     }
     if (is_ir) {
       const int32_t cab_uid = ensure_core_present(dsp::ModuleType::kCab);
@@ -12316,13 +15155,20 @@ class RtAmpPlugin final : public ui::UiHostBridge {
       return ok;
     }
     if (is_pedal) {
+      // T6 + Q1 (recommended): Replace ONLY if the currently selected slot is a NAM Pedal.
+      // Otherwise add a new NAM Pedal instead of silently overwriting Pedal #1.
+      const int32_t pref_uid = t3k_selected_slot_uid_.load(std::memory_order_acquire);
       int32_t target_uid = -1;
       {
         std::lock_guard<std::recursive_mutex> lk(asset_mutex_);
         const auto& active_snap =
             (is_dual_enabled_atomic() && active_edit_chain_ == 1) ? chain_b_snap_ : chain_snap_;
-        const int idx = active_snap.find_first_index(dsp::ModuleType::kNamPedal);
-        if (idx >= 0) target_uid = active_snap.slots[static_cast<size_t>(idx)].uid;
+        if (pref_uid > 0) {
+          const int pidx = active_snap.find_index_by_uid(pref_uid);
+          if (pidx >= 0 && active_snap.slots[static_cast<size_t>(pidx)].type == dsp::ModuleType::kNamPedal) {
+            target_uid = pref_uid;
+          }
+        }
       }
       if (target_uid < 0) {
         target_uid = add_chain_module(dsp::ModuleType::kNamPedal, -1);
@@ -12336,8 +15182,6 @@ class RtAmpPlugin final : public ui::UiHostBridge {
     const bool ok = load_custom_file(ui::CustomSlot::kAmpNam, pl.path);
     if (ok) {
       const int32_t amp_uid = ensure_core_present(dsp::ModuleType::kAmp);
-      const bool is_full_rig = (pl.gear == "amp-cab" || pl.gear == "amp_cab" || pl.gear == "full-rig");
-      const bool is_amp_only = (pl.gear == "amp");
       if (is_full_rig || is_amp_only) {
         int32_t cab_uid = 0;
         {
@@ -12410,10 +15254,16 @@ class RtAmpPlugin final : public ui::UiHostBridge {
             const std::string c = mj.value("creator", std::string());
             const std::string g = mj.value("gear", std::string());
             const std::string lic = mj.value("license", std::string());
+            const std::string tid = mj.value("tone_id", std::string());
+            const std::string thumb = mj.value("thumbnail_url", std::string());
+            const int mc = mj.value("models_count", 0);
             if (!t.empty()) item.title = t;
             if (!c.empty()) item.creator = c;
             if (!g.empty()) item.gear = g;
             if (!lic.empty()) item.license = lic;
+            if (!tid.empty()) item.id = tid;
+            if (!thumb.empty()) item.thumbnail_url = thumb;
+            if (mc > 0) item.models_count = mc;
           }
         }
 
@@ -12425,6 +15275,9 @@ class RtAmpPlugin final : public ui::UiHostBridge {
         if (gf == assets::Tone3000GearFilter::kPedal &&
             item.gear != "pedal" && item.gear != "outboard") return;
         if (gf == assets::Tone3000GearFilter::kIr && item.format != "ir" && item.gear != "cab") return;
+        if (gear == 5u && item.gear != "outboard") return;
+        if (gear == 6u && item.gear != "space" && item.gear != "spaces") return;
+        if (gear == 7u && item.gear != "experimental") return;
         if (!ci_contains(item.title, query) && !ci_contains(item.creator, query) &&
             !ci_contains(item.gear, query)) {
           return;
@@ -12752,15 +15605,96 @@ class RtAmpPlugin final : public ui::UiHostBridge {
   uint64_t t3k_last_loaded_seq_ = 0;
   uint8_t t3k_last_loaded_zone_ = 1u;
   int32_t t3k_last_loaded_slot_uid_ = 0;
+  std::atomic<int32_t> t3k_selected_slot_uid_{0};
+
+  // v2.0 Community Rigs state
+  struct CommPendingApply {
+    assets::CommunityRigItem rig{};
+    std::unordered_map<std::string, std::string> resolved_paths;
+    bool for_save = false;
+    uint64_t gen = 0;
+  };
+  mutable std::mutex comm_mutex_;
+  uint64_t comm_auth_gen_ = 0;
+  uint64_t comm_feed_gen_ = 0;
+  uint64_t comm_detail_gen_ = 0;
+  uint64_t comm_profile_gen_ = 0;
+  uint64_t comm_apply_gen_ = 0;
+  std::optional<CommPendingApply> comm_pending_apply_;
+  assets::CommunityAuthSession comm_session_{};
+  bool comm_open_ = false;
+  uint8_t comm_view_ = 0;
+  uint8_t comm_modal_ = 0;
+  bool comm_auth_busy_ = false;
+  std::string comm_auth_error_;
+  std::string comm_query_;
+  std::string comm_category_;
+  std::string comm_sort_ = "popular";
+  bool comm_native_only_ = false;
+  bool comm_fav_only_ = false;
+  std::string comm_compat_;
+  std::string comm_rig_type_;
+  bool comm_verified_only_ = false;
+  bool comm_featured_only_ = false;
+  std::vector<std::string> comm_tags_;
+  std::vector<std::string> comm_publish_tags_;
+  std::vector<assets::CommunityRigItem> comm_profile_favorites_;
+  bool comm_loading_ = false;
+  bool comm_loading_more_ = false;
+  bool comm_has_more_ = false;
+  int comm_page_ = 1;
+  int comm_total_ = 0;
+  std::string comm_error_;
+  std::string comm_toast_;
+  std::vector<assets::CommunityRigItem> comm_items_;
+  uint64_t comm_items_rev_ = 0;
+  assets::CommunityRigItem comm_detail_rig_{};
+  bool comm_detail_loading_ = false;
+  assets::CommunityUserProfile comm_profile_{};
+  bool comm_profile_loading_ = false;
+  bool comm_profile_saving_ = false;
+  std::string comm_profile_error_;
+  uint8_t comm_profile_tab_ = 0;
+  bool comm_auditioning_ = false;
+  std::string comm_audition_rig_id_;
+  std::string comm_audition_slug_;
+  std::string comm_audition_title_;
+  std::string comm_audition_author_;
+  std::string comm_audition_category_;
+  std::optional<nlohmann::json> pre_audition_state_json_;
+  std::string pre_audition_preset_id_;
+  std::string pre_audition_preset_name_;
+  std::string pre_audition_preset_folder_;
+  std::string pre_audition_preset_tag_;
+  bool pre_audition_dirty_ = false;
+  bool comm_resolving_t3k_ = false;
+  std::string comm_resolving_label_;
+  std::optional<assets::CommunityRigItem> comm_pending_t3k_rig_;
+  bool comm_pending_t3k_save_ = false;
+  std::string comm_t3k_prompt_title_;
+  std::vector<std::string> comm_saved_ids_;
+  assets::PublishInspectionResult comm_publish_inspection_{};
+  bool comm_publishing_ = false;
+  std::string comm_publish_error_;
+  std::vector<std::string> comm_publish_blocked_files_;
+  std::vector<assets::CommunityTone3000Ref> comm_publish_t3k_refs_;
+  std::vector<assets::CommunityExternalPluginRef> comm_publish_ext_plugins_;
+  std::vector<uint8_t> comm_publish_preview_png_;
+  uint64_t comm_publish_preview_rev_ = 0;
+  std::unordered_map<std::string, std::string> comm_avatar_paths_;
   std::atomic<bool> sidebar_open_{true};
   std::atomic<float> sidebar_width_px_{ui::kSidebarDefaultW};
   std::atomic<float> rail_height_offset_{0.0f};
+  std::atomic<int> t3k_exp_grid_cols_{3};
+  std::atomic<float> tuner_ref_hz_{440.0f};
   std::atomic<bool> looper_open_{false};
   std::atomic<float> looper_height_px_{ui::kLooperCompactH};
   std::atomic<uint64_t> looper_view_start_{0};
   std::atomic<uint64_t> looper_view_end_{0};
   dsp::LooperEngine looper_;
   std::unordered_map<int32_t, std::string> slot_custom_path_by_uid_;
+  std::unordered_map<int32_t, std::string> slot_custom_label_by_uid_;
+  std::unordered_map<int32_t, std::string> slot_b_custom_label_by_uid_;
   bool all_fx_temp_bypass_ = false;
   std::array<bool, dsp::kMaxChainItems> pre_temp_bypass_en_{};
   std::string active_preset_id_;
@@ -12803,6 +15737,8 @@ class RtAmpPlugin final : public ui::UiHostBridge {
   std::atomic<bool> cpu_profile_enabled_{false};
   std::atomic<bool> auto_check_updates_{true};
   std::atomic<bool> input_coach_disabled_{false};
+  std::atomic<bool> input_coach_temp_suppressed_{false};
+  std::atomic<bool> midi_cb_pending_{false};
   std::atomic<int64_t> last_update_check_unix_{0};
   std::atomic<uint64_t> update_check_seq_{0};
   mutable std::mutex update_prefs_mutex_;
@@ -12824,6 +15760,7 @@ class RtAmpPlugin final : public ui::UiHostBridge {
   std::atomic<int> last_host_ts_num_{4};
   std::atomic<int> last_host_ts_den_{4};
   std::atomic<uint64_t> preset_rev_{1};
+  std::atomic<uint64_t> preset_load_seq_{0};
   [[maybe_unused]] double gui_scale_ = 1.0;
   std::unique_ptr<ui::UiPlatformView> gui_view_;
 
@@ -12855,6 +15792,40 @@ class RtAmpPlugin final : public ui::UiHostBridge {
   }
 
   int active_scene_ = 0;
+  void refresh_missing_asset_paths_locked() {
+    std::error_code ec;
+    auto check_miss = [&](const std::string& p) -> std::string {
+      if (p.empty()) return {};
+      ec.clear();
+      return std::filesystem::exists(p, ec) ? std::string() : p;
+    };
+    missing_amp_nam_path_ = check_miss(nam_model_path_);
+    missing_cab_a_ir_path_ = check_miss(cab_a_ir_path_);
+    missing_cab_b_ir_path_ = check_miss(cab_b_ir_path_);
+    missing_reverb_ir_path_ = check_miss(reverb_ir_path_);
+    slot_missing_paths_.fill({});
+    for (uint8_t i = 0; i < chain_snap_.count && i < dsp::kMaxChainItems; ++i) {
+      auto it = slot_custom_path_by_uid_.find(chain_snap_.slots[i].uid);
+      if (it != slot_custom_path_by_uid_.end()) {
+        slot_missing_paths_[i] = check_miss(it->second);
+      }
+    }
+    slot_b_missing_paths_.fill({});
+    for (uint8_t i = 0; i < chain_b_snap_.count && i < dsp::kMaxChainItems; ++i) {
+      auto it = slot_b_custom_path_by_uid_.find(chain_b_snap_.slots[i].uid);
+      if (it != slot_b_custom_path_by_uid_.end()) {
+        slot_b_missing_paths_[i] = check_miss(it->second);
+      }
+    }
+  }
+
+  std::string missing_amp_nam_path_;
+  std::string missing_cab_a_ir_path_;
+  std::string missing_cab_b_ir_path_;
+  std::string missing_reverb_ir_path_;
+  std::array<std::string, dsp::kMaxChainItems> slot_missing_paths_{};
+  std::array<std::string, dsp::kMaxChainItems> slot_b_missing_paths_{};
+
   std::array<ui::RigScene, ui::kNumScenes> scenes_{};
   std::atomic<int> pending_clap_scene_{-1};
   int active_ab_slot_ = 0;
@@ -13083,6 +16054,75 @@ void set_standalone_resize_callback(const clap_plugin_t* plugin,
                                     void* ctx) noexcept {
   if (!plugin || !plugin->plugin_data) return;
   static_cast<RtAmpPlugin*>(plugin->plugin_data)->set_standalone_resize_cb(cb, ctx);
+}
+
+bool parse_namstage_rig_deep_link(const char* uri, char* out_slug, size_t out_cap) noexcept {
+  if (!uri || !out_slug || out_cap < 2u) return false;
+  out_slug[0] = '\0';
+  const char* p = uri;
+  while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') ++p;
+
+  const char* scheme = "namstage://";
+  for (size_t i = 0; scheme[i] != '\0'; ++i) {
+    char c = p[i];
+    if (c >= 'A' && c <= 'Z') c = static_cast<char>(c + ('a' - 'A'));
+    if (c != scheme[i]) return false;
+  }
+  p += 11;  // strlen("namstage://")
+
+  const char* host = "rig/";
+  for (size_t i = 0; host[i] != '\0'; ++i) {
+    char c = p[i];
+    if (c >= 'A' && c <= 'Z') c = static_cast<char>(c + ('a' - 'A'));
+    if (c != host[i]) return false;
+  }
+  p += 4;  // strlen("rig/")
+
+  size_t len = 0;
+  while (p[len] != '\0' && p[len] != '/' && p[len] != '?' && p[len] != '#') {
+    const unsigned char uc = static_cast<unsigned char>(p[len]);
+    const bool valid =
+        (uc >= 'a' && uc <= 'z') || (uc >= 'A' && uc <= 'Z') || (uc >= '0' && uc <= '9') ||
+        uc == '-' || uc == '_';
+    if (!valid) return false;
+    ++len;
+  }
+  if (len == 0u || len > 120u || len + 1u > out_cap) return false;
+  // Trailing path segments are rejected (allow optional single trailing '/')
+  if (p[len] == '/' && p[len + 1] != '\0' && p[len + 1] != '?' && p[len + 1] != '#') {
+    return false;
+  }
+  for (size_t i = 0; i < len; ++i) {
+    char c = p[i];
+    if (c >= 'A' && c <= 'Z') c = static_cast<char>(c + ('a' - 'A'));
+    out_slug[i] = c;
+  }
+  out_slug[len] = '\0';
+  return true;
+}
+
+void open_community_rig_by_slug(const clap_plugin_t* plugin, const char* slug) noexcept {
+  if (!plugin || !plugin->plugin_data || !slug || !*slug) return;
+  char safe_slug[128]{};
+  size_t len = 0;
+  while (slug[len] != '\0') {
+    const unsigned char uc = static_cast<unsigned char>(slug[len]);
+    const bool valid =
+        (uc >= 'a' && uc <= 'z') || (uc >= 'A' && uc <= 'Z') || (uc >= '0' && uc <= '9') ||
+        uc == '-' || uc == '_';
+    if (!valid || len >= 120u) return;
+    char c = slug[len];
+    if (c >= 'A' && c <= 'Z') c = static_cast<char>(c + ('a' - 'A'));
+    safe_slug[len] = c;
+    ++len;
+  }
+  if (len == 0u) return;
+  safe_slug[len] = '\0';
+  try {
+    static_cast<ui::UiHostBridge*>(static_cast<RtAmpPlugin*>(plugin->plugin_data))
+        ->community_open_detail(std::string(safe_slug));
+  } catch (...) {
+  }
 }
 
 }  // namespace rt_amp

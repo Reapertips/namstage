@@ -535,7 +535,8 @@ void test_defaults_tempo_stable_selection_and_90pct_discard() {
   // After 8ms smoothing (~384 smp), live output must match active layer fader (0.8 * 0.25 = 0.20)
   CHECK(std::fabs(mon_l.back() - 0.20f) < 0.02f);
 
-  feed_sine(looper, kSr, 220.0, 0.45f, one_bar - 4096u + one_bar / 2u);
+  // Record 1 full pass (Take 1) + 0.5 beat stub of Take 2, then press Stop -> Take 2 discarded (< 1 beat)
+  feed_sine(looper, kSr, 220.0, 0.45f, one_bar - 4096u + looper.samples_per_beat() / 2u);
   looper.stop();
   feed_sine(looper, kSr, 0.0, 0.0f, 128);
   looper.copy_snapshot(snap);
@@ -646,6 +647,147 @@ void test_v19_mini_daw_features() {
   CHECK(snap.playhead_samples >= one_bar / 2u + 4096u);
 }
 
+void test_r4_practice_live_regressions() {
+  constexpr double kSr = 48000.0;
+
+  // L1 / Q1=1: prepare() at same SR preserves recorded layers.
+  {
+    rt_amp::dsp::LooperEngine looper;
+    looper.prepare(kSr, 16.0f);
+    looper.set_bpm(120.0f);
+    looper.set_count_in_mode(rt_amp::dsp::LooperCountInMode::Off);
+    looper.clear_time_selection();
+    feed_sine(looper, kSr, 0.0, 0.0f, 128);
+    looper.toggle_record();
+    feed_sine(looper, kSr, 220.0, 0.5f, 24000u);
+    looper.stop();
+    feed_sine(looper, kSr, 0.0, 0.0f, 128);
+    rt_amp::dsp::LooperSnapshot before{};
+    looper.copy_snapshot(before);
+    CHECK(before.timeline_samples >= 24000u);
+    looper.prepare(kSr, 16.0f);
+    rt_amp::dsp::LooperSnapshot after{};
+    looper.copy_snapshot(after);
+    CHECK(after.timeline_samples == before.timeline_samples);
+    CHECK(after.layers[0].has_audio);
+  }
+
+  // L2: Soloing Layer 0 does NOT mute live guitar in Idle/Playing.
+  {
+    rt_amp::dsp::LooperEngine looper;
+    looper.prepare(kSr, 16.0f);
+    looper.set_bpm(120.0f);
+    looper.set_count_in_mode(rt_amp::dsp::LooperCountInMode::Off);
+    looper.clear_time_selection();
+    feed_sine(looper, kSr, 0.0, 0.0f, 128);
+    looper.toggle_record();
+    feed_sine(looper, kSr, 220.0, 0.5f, 12000u);
+    looper.stop();
+    feed_sine(looper, kSr, 0.0, 0.0f, 128);
+    looper.set_layer_solo(0, true);
+    looper.select_layer(1);
+    std::vector<float> mon_l(4096, 0.5f), mon_r(4096, 0.5f);
+    looper.process_post_fx(mon_l.data(), mon_r.data(), 4096u);
+    CHECK(std::fabs(mon_l.back() - 0.5f) < 0.05f);
+  }
+
+  // L3: 110 BPM 1-Bar Count-In fires Beat 1 at sample 0 with all 4 clicks.
+  {
+    rt_amp::dsp::LooperEngine looper;
+    looper.prepare(kSr, 16.0f);
+    looper.set_bpm(110.0f);
+    looper.set_time_sig(4, 4);
+    looper.set_count_in_mode(rt_amp::dsp::LooperCountInMode::OneBar);
+    const uint64_t bar_smp = looper.samples_per_bar();
+    looper.toggle_record();
+    std::vector<float> zl(bar_smp, 0.0f), zr(bar_smp, 0.0f);
+    std::vector<int8_t> trig(bar_smp, -1);
+    looper.process_post_fx(zl.data(), zr.data(), static_cast<uint32_t>(bar_smp), trig.data());
+    CHECK(trig[0] == 0);
+    int clicks = 0;
+    for (int8_t t : trig) {
+      if (t >= 0) ++clicks;
+    }
+    CHECK(clicks == 4);
+  }
+
+  // L3: Free-length Layer 2 overdub wraps cleanly on Layer 1 length.
+  {
+    rt_amp::dsp::LooperEngine looper;
+    looper.prepare(kSr, 16.0f);
+    looper.set_bpm(120.0f);
+    looper.set_count_in_mode(rt_amp::dsp::LooperCountInMode::Off);
+    looper.set_loop_enabled(true);
+    looper.clear_time_selection();
+    feed_sine(looper, kSr, 0.0, 0.0f, 128);
+    looper.toggle_record();
+    feed_sine(looper, kSr, 220.0, 0.5f, 16000u);
+    looper.stop();
+    feed_sine(looper, kSr, 0.0, 0.0f, 128);
+    looper.go_to_start();
+    looper.select_layer(1);
+    looper.toggle_record();
+    feed_sine(looper, kSr, 440.0, 0.4f, 17000u);
+    rt_amp::dsp::LooperSnapshot snap{};
+    looper.copy_snapshot(snap);
+    CHECK(snap.playhead_samples < 8000u);
+  }
+
+  // L4: Structured Undo removes Take 3 without deleting Layer 0.
+  {
+    rt_amp::dsp::LooperEngine looper;
+    looper.prepare(kSr, 16.0f);
+    looper.set_bpm(120.0f);
+    looper.set_count_in_mode(rt_amp::dsp::LooperCountInMode::Off);
+    looper.set_auto_layer(false);
+    looper.set_loop_enabled(true);
+    const uint64_t len = 12000u;
+    looper.set_time_selection(0u, len);
+    feed_sine(looper, kSr, 0.0, 0.0f, 128);
+    looper.toggle_record();
+    feed_sine(looper, kSr, 220.0, 0.5f, len * 3u + len / 2u);
+    looper.stop();
+    feed_sine(looper, kSr, 0.0, 0.0f, 128);
+    rt_amp::dsp::LooperSnapshot s1{};
+    looper.copy_snapshot(s1);
+    CHECK(s1.layers[0].take_count == 3);
+    looper.undo_last_layer();
+    feed_sine(looper, kSr, 0.0, 0.0f, 128);
+    rt_amp::dsp::LooperSnapshot s2{};
+    looper.copy_snapshot(s2);
+    CHECK(s2.layers[0].has_audio);
+    CHECK(s2.layers[0].take_count == 2);
+  }
+
+  // L5 / Q3=1: Loop OFF exports full timeline; Loop ON exports selection; clipping reported.
+  {
+    rt_amp::dsp::LooperEngine looper;
+    looper.prepare(kSr, 16.0f);
+    looper.set_bpm(120.0f);
+    looper.set_count_in_mode(rt_amp::dsp::LooperCountInMode::Off);
+    looper.set_loop_enabled(false);
+    looper.clear_time_selection();
+    feed_sine(looper, kSr, 0.0, 0.0f, 128);
+    looper.toggle_record();
+    feed_sine(looper, kSr, 220.0, 0.8f, 24000u);
+    looper.stop();
+    feed_sine(looper, kSr, 0.0, 0.0f, 128);
+    looper.set_time_selection(0u, 12000u);
+    feed_sine(looper, kSr, 0.0, 0.0f, 128);
+    const std::filesystem::path tmp_dir =
+        std::filesystem::current_path() / "build" / "r4_looper_test_wav";
+    std::error_code ec;
+    std::filesystem::create_directories(tmp_dir, ec);
+    rt_amp::dsp::LooperExportResult r_sel{}, r_full{};
+    const auto p_sel = tmp_dir / "sel.wav";
+    const auto p_full = tmp_dir / "full.wav";
+    CHECK(looper.export_mix_wav(p_sel, true, &r_sel));
+    CHECK(looper.export_mix_wav(p_full, false, &r_full));
+    CHECK(std::filesystem::file_size(p_full) > std::filesystem::file_size(p_sel));
+    std::filesystem::remove_all(tmp_dir, ec);
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -660,6 +802,7 @@ int main() {
   test_internal_metronome_and_live_recording_peaks();
   test_defaults_tempo_stable_selection_and_90pct_discard();
   test_v19_mini_daw_features();
+  test_r4_practice_live_regressions();
 
   if (g_failures == 0) {
     std::cout << "[PASS] All LooperEngine v1.9 Mini-DAW DSP & WAV export tests passed!\n";

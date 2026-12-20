@@ -28,5 +28,16 @@
   <true/>
   <key>NSMicrophoneUsageDescription</key>
   <string>NamStage needs access to your audio interface or microphone input to process your guitar signal.</string>
+  <key>CFBundleURLTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleURLName</key>
+      <string>com.reapertips.namstage.url</string>
+      <key>CFBundleURLSchemes</key>
+      <array>
+        <string>namstage</string>
+      </array>
+    </dict>
+  </array>
 </dict>
 </plist>

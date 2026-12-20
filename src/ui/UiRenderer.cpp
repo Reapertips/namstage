@@ -1556,15 +1556,21 @@ bool UiRenderer::needs_continuous_redraw() const noexcept {
       rail_tile_anim_last_ms_ != 0u || board_card_anim_last_ms_ != 0u) {
     return true;
   }
-  if (t3k_search_dirty_ms_ != 0u || snap_.t3k_loading || snap_.t3k_loading_more ||
-      !snap_.t3k_downloading_model_id.empty() || is_text_input_active() ||
-      thumb_async_redraw_.load(std::memory_order_relaxed)) {
+  if (t3k_search_dirty_ms_ != 0u || comm_search_dirty_ms_ != 0u || snap_.t3k_loading ||
+      snap_.t3k_loading_more || !snap_.t3k_downloading_model_id.empty() ||
+      snap_.community_loading || snap_.community_loading_more || snap_.community_detail_loading ||
+      snap_.community_profile_loading || snap_.community_resolving_t3k ||
+      snap_.community_publishing || snap_.community_profile_saving ||
+      is_text_input_active() || thumb_async_redraw_.load(std::memory_order_relaxed)) {
     return true;
   }
-  if (snap_.tuner_on || snap_.looper_open || snap_.input_cal_state == 1u ||
+  if (snap_.tuner_on || snap_.looper_open || snap_.metronome_on ||
+      now_steady_ms() < tap_flash_until_ms_ || snap_.input_cal_state == 1u ||
       snap_.input_cal_state == 2u || snap_.midi_learn_active ||
       active_overlay_ == OverlayKind::kCpuBreakdownPopover ||
-      (!import_toast_msg_.empty() && now_steady_ms() < import_toast_until_ms_)) {
+      (!import_toast_msg_.empty() && now_steady_ms() < import_toast_until_ms_) ||
+      (!comm_local_toast_.empty() && now_steady_ms() < comm_local_toast_until_ms_) ||
+      (!snap_.community_toast.empty() && now_steady_ms() < comm_snap_toast_until_ms_)) {
     return true;
   }
   if (snap_.in_peak_l > 0.002f || snap_.in_peak_r > 0.002f ||
@@ -1580,6 +1586,17 @@ void UiRenderer::sync_from_bridge() {
     return;
   }
   bridge_->read_snapshot(snap_);
+  if (snap_.community_modal != comm_last_modal_) {
+    if (snap_.community_modal == 0u) {
+      comm_pub_initialized_ = false;
+      comm_edit_initialized_ = false;
+      if (comm_focus_field_ >= 2) comm_focus_field_ = 0;
+    }
+    comm_last_modal_ = snap_.community_modal;
+  }
+  if (!snap_.community_open && snap_.community_modal == 0u && comm_focus_field_ != 0) {
+    comm_focus_field_ = 0;
+  }
   if (!sidebar_pref_synced_) {
     sidebar_pref_synced_ = true;
     sidebar_open_ = snap_.sidebar_open;
@@ -1596,6 +1613,10 @@ void UiRenderer::sync_from_bridge() {
     rail_height_pref_synced_ = true;
     rail_height_offset_ = std::clamp(std::round(snap_.rail_height_offset), -24.0f, 0.0f);
   }
+  if (!t3k_exp_grid_cols_pref_synced_) {
+    t3k_exp_grid_cols_pref_synced_ = true;
+    t3k_exp_grid_cols_ = std::clamp(snap_.t3k_exp_grid_cols, 2, 5);
+  }
   if (!looper_height_pref_synced_) {
     looper_height_pref_synced_ = true;
     looper_height_ = std::clamp(std::round(snap_.looper_height_px), kLooperMinH, kLooperMaxH);
@@ -1609,6 +1630,16 @@ void UiRenderer::sync_from_bridge() {
   }
   if (snap_.t3k_last_loaded_seq != 0u && snap_.t3k_last_loaded_seq != last_seen_t3k_load_seq_) {
     last_seen_t3k_load_seq_ = snap_.t3k_last_loaded_seq;
+    // T5: Record Undo point only when a TONE3000 load actually succeeded
+    if (t3k_undo_armed_) {
+      t3k_undo_armed_ = false;
+      last_action_was_looper_ = false;
+      last_scroll_undo_key_ = 0u;
+      last_scroll_undo_ms_ = 0u;
+      undo_stack_.push_back(std::move(t3k_pre_load_undo_));
+      if (undo_stack_.size() > kMaxUndoDepth) undo_stack_.erase(undo_stack_.begin());
+      redo_stack_.clear();
+    }
     if (snap_.t3k_last_loaded_slot_uid > 0) {
       selected_slot_uid_ = snap_.t3k_last_loaded_slot_uid;
       selected_uids_ = {selected_slot_uid_};
@@ -1622,10 +1653,17 @@ void UiRenderer::sync_from_bridge() {
     } else {
       active_zone_ = StageZone::kAmp;
     }
-    board_scroll_x_ = 0.0f;
+    // T13: Scroll newly loaded/stacked pedal into view instead of jumping to 0
+    ensure_card_visible_in_board(selected_slot_uid_, true);
   }
-  if (!snap_.active_preset_id.empty() && snap_.active_preset_id != last_seen_preset_id_) {
-    const bool had_prev = !last_seen_preset_id_.empty();
+  if (bridge_ && selected_slot_uid_ != last_t3k_synced_sel_uid_) {
+    last_t3k_synced_sel_uid_ = selected_slot_uid_;
+    bridge_->t3k_set_selected_slot_uid(selected_slot_uid_);
+  }
+  // U18: Only jump Stage to Amp on actual preset/blank-rig loads (never on Save/Rename/Move)
+  if (snap_.preset_load_seq != 0u && snap_.preset_load_seq != last_seen_preset_load_seq_) {
+    const bool had_prev = (last_seen_preset_load_seq_ != 0u);
+    last_seen_preset_load_seq_ = snap_.preset_load_seq;
     last_seen_preset_id_ = snap_.active_preset_id;
     if (had_prev) {
       active_zone_ = StageZone::kAmp;
@@ -1636,6 +1674,8 @@ void UiRenderer::sync_from_bridge() {
       }
       board_scroll_x_ = 0.0f;
     }
+  } else if (!snap_.active_preset_id.empty()) {
+    last_seen_preset_id_ = snap_.active_preset_id;
   }
   const uint64_t now_ms = now_steady_ms();
   if (snap_.input_cal_state == 3u || snap_.input_cal_state == 4u) {
@@ -1645,6 +1685,17 @@ void UiRenderer::sync_from_bridge() {
       cal_auto_clear_at_ms_ = 0u;
       bridge_->clear_input_calibrate_status();
       bridge_->read_snapshot(snap_);
+  if (snap_.community_modal != comm_last_modal_) {
+    if (snap_.community_modal == 0u) {
+      comm_pub_initialized_ = false;
+      comm_edit_initialized_ = false;
+      if (comm_focus_field_ >= 2) comm_focus_field_ = 0;
+    }
+    comm_last_modal_ = snap_.community_modal;
+  }
+  if (!snap_.community_open && snap_.community_modal == 0u && comm_focus_field_ != 0) {
+    comm_focus_field_ = 0;
+  }
     }
   } else {
     cal_auto_clear_at_ms_ = 0u;
@@ -3145,6 +3196,20 @@ std::string rail_tile_subtitle(const dsp::ChainSlotState& s, const UiSnapshot& s
 
 std::string rail_tile_title_for_slot(dsp::ModuleType t, const dsp::ChainSlotState* sl,
                                      const UiSnapshot& snap) {
+  if (sl) {
+    const int idx_a = snap.chain.find_index_by_uid(sl->uid);
+    if (idx_a >= 0 && idx_a < static_cast<int>(dsp::kMaxChainItems) &&
+        !snap.slot_custom_labels[static_cast<size_t>(idx_a)].empty()) {
+      return snap.slot_custom_labels[static_cast<size_t>(idx_a)];
+    }
+    if (snap.dual_enabled) {
+      const int idx_b = snap.chain_b.find_index_by_uid(sl->uid);
+      if (idx_b >= 0 && idx_b < static_cast<int>(dsp::kMaxChainItems) &&
+          !snap.slot_b_custom_labels[static_cast<size_t>(idx_b)].empty()) {
+        return snap.slot_b_custom_labels[static_cast<size_t>(idx_b)];
+      }
+    }
+  }
   if (t == dsp::ModuleType::kExternalFx && sl) {
     if (sl->inst_idx < snap.ext_fx_meta.size()) {
       const auto& m = snap.ext_fx_meta[sl->inst_idx];
@@ -3158,6 +3223,9 @@ std::string rail_tile_title_for_slot(dsp::ModuleType t, const dsp::ChainSlotStat
 #else
     return "VST3";
 #endif
+  }
+  if (t == dsp::ModuleType::kNamPedal) {
+    return "NAM";
   }
   return module_display_title(t);
 }
@@ -3186,6 +3254,7 @@ UiRenderer::ChainUndoEntry UiRenderer::capture_chain_undo_entry() const {
   ChainUndoEntry e;
   e.chain = snap_.dual_enabled ? snap_.chain : active_chain();
   e.custom_paths = snap_.dual_enabled ? snap_.slot_custom_paths : active_custom_paths();
+  e.custom_labels = snap_.slot_custom_labels;
   e.custom_amp_nam_path = snap_.custom_amp_nam_path;
   e.custom_cab_a_ir_path = snap_.custom_cab_a_ir_path;
   e.custom_cab_b_ir_path = snap_.custom_cab_b_ir_path;
@@ -3194,12 +3263,19 @@ UiRenderer::ChainUndoEntry UiRenderer::capture_chain_undo_entry() const {
     e.has_dual = true;
     e.chain_b = snap_.chain_b;
     e.custom_paths_b = snap_.slot_b_custom_paths;
+    e.custom_labels_b = snap_.slot_b_custom_labels;
     e.custom_b_amp_nam_path = snap_.custom_b_amp_nam_path;
     e.custom_b_cab_a_ir_path = snap_.custom_b_cab_a_ir_path;
     e.custom_b_cab_b_ir_path = snap_.custom_b_cab_b_ir_path;
     e.custom_b_reverb_ir_path = snap_.custom_b_reverb_ir_path;
     e.active_edit_chain = snap_.active_edit_chain;
   }
+  e.active_scene = snap_.active_scene;
+  e.active_preset_id = snap_.active_preset_id;
+  e.active_preset_name = snap_.active_preset_name;
+  e.active_preset_folder = snap_.active_preset_folder;
+  e.active_preset_tag = snap_.active_preset_tag;
+  e.preset_dirty = snap_.preset_dirty;
   e.active_zone = active_zone_;
   e.params = snap_.params;
   e.has_params = true;
@@ -3210,14 +3286,29 @@ UiRenderer::ChainUndoEntry UiRenderer::capture_chain_undo_entry() const {
 
 void UiRenderer::apply_chain_undo_entry(const ChainUndoEntry& entry) {
   if (!bridge_) return;
+  if (entry.active_scene >= 0 && entry.active_scene < kNumScenes &&
+      entry.active_scene != snap_.active_scene) {
+    bridge_->select_scene(entry.active_scene);
+  }
+  if (!entry.active_preset_name.empty() || !entry.active_preset_id.empty()) {
+    bridge_->restore_preset_meta(entry.active_preset_id, entry.active_preset_name,
+                                 entry.active_preset_folder, entry.active_preset_tag,
+                                 entry.preset_dirty);
+  }
   if (entry.has_dual != snap_.dual_enabled) {
     bridge_->set_dual_enabled(entry.has_dual);
   }
   bridge_->restore_chain_snapshot(entry.chain, entry.custom_paths);
+  for (uint8_t i = 0; i < entry.chain.count && i < dsp::kMaxChainItems; ++i) {
+    bridge_->set_slot_custom_label(entry.chain.slots[i].uid, entry.custom_labels[i]);
+  }
   bridge_->restore_chain_core_assets(false, entry.custom_amp_nam_path, entry.custom_cab_a_ir_path,
                                      entry.custom_cab_b_ir_path, entry.custom_reverb_ir_path);
   if (entry.has_dual) {
     bridge_->restore_chain_snapshot(entry.chain_b, entry.custom_paths_b);
+    for (uint8_t i = 0; i < entry.chain_b.count && i < dsp::kMaxChainItems; ++i) {
+      bridge_->set_slot_custom_label(entry.chain_b.slots[i].uid, entry.custom_labels_b[i]);
+    }
     bridge_->restore_chain_core_assets(true, entry.custom_b_amp_nam_path,
                                        entry.custom_b_cab_a_ir_path, entry.custom_b_cab_b_ir_path,
                                        entry.custom_b_reverb_ir_path);
@@ -3236,6 +3327,14 @@ void UiRenderer::apply_chain_undo_entry(const ChainUndoEntry& entry) {
         kParamMixFaderLink,     kParamMixMonoCheck,   kParamMixBlend,
     };
     for (clap_id pid : kGlobalUndoParams) {
+      // U11: Respect lock_* toggles when undoing/redoing global utility parameters
+      if (snap_.lock_input && (pid == kParamInputGainDb || pid == kParamInputMode)) continue;
+      if (snap_.lock_gate && (pid == kParamGateEnable || pid == kParamGateThresholdDb ||
+                              pid == kParamGateReleaseMs || pid == kParamGateRangeDb ||
+                              pid == kParamGateResponse)) continue;
+      if (snap_.lock_transpose && pid == kParamTransposeSt) continue;
+      if (snap_.lock_doubler && (pid == kParamDoublerOn || pid == kParamDoublerSpreadMs)) continue;
+      if (snap_.lock_output && pid == kParamOutGainDb) continue;
       const int idx = find_param_index(pid);
       if (idx < 0) continue;
       const double target_v = entry.params[static_cast<size_t>(idx)];
@@ -3299,6 +3398,8 @@ void UiRenderer::push_coalesced_scroll_undo(uint64_t target_key) {
 
 bool UiRenderer::undo_chain() {
   if (undo_stack_.empty() || !bridge_) return false;
+  bridge_->t3k_cancel_download();
+  t3k_undo_armed_ = false;
   pending_undo_active_ = false;
   pending_undo_dirty_ = false;
   last_scroll_undo_key_ = 0u;
@@ -3316,8 +3417,14 @@ bool UiRenderer::undo_chain() {
   apply_chain_undo_entry(prev);
   sync_from_bridge();
   ensure_valid_selection();
+  // T5: Preserve previous active_zone (PreFX/PostFX/Cab/Mix) instead of jumping to Amp
   if (prev.has_dual && prev.active_zone == StageZone::kMix) {
     active_zone_ = StageZone::kMix;
+  } else if (prev.active_zone == StageZone::kPreFx || prev.active_zone == StageZone::kPostFx ||
+             prev.active_zone == StageZone::kCab || prev.active_zone == StageZone::kAmp ||
+             prev.active_zone == StageZone::kFxLoop ||
+             prev.active_zone == StageZone::kPreSplit || prev.active_zone == StageZone::kPostMix) {
+    active_zone_ = prev.active_zone;
   } else {
     active_zone_ = zone_of_slot(selected_slot_uid_);
   }
@@ -3750,7 +3857,8 @@ void UiRenderer::build_layout() {
                      : UiRect{};
   layout_.t3k_expand_tab_btn = {};
   layout_.sidebar_resize_handle =
-      ((sidebar_open_ || sidebar_dragging_) && spotlight_target_ == SpotlightTarget::kNone)
+      ((sidebar_open_ || sidebar_dragging_) && !t3k_exp_active &&
+       spotlight_target_ == SpotlightTarget::kNone)
           ? UiRect{std::max(0.0f, cur_sidebar_w - 3.5f), sy, 7.0f, sh}
           : UiRect{};
   layout_.modules_sidebar = layout_.sidebar_rect;
@@ -3810,6 +3918,10 @@ void UiRenderer::build_layout() {
   }
   layout_.hdr_undo_btn = {layout_.width - 66.0f, 5.0f, 24.0f, 24.0f};
   layout_.hdr_redo_btn = {layout_.width - 36.0f, 5.0f, 24.0f, 24.0f};
+  {
+    const float comm_w = snap_.community_open ? 104.0f : 96.0f;
+    layout_.hdr_community_btn = {layout_.hdr_undo_btn.x - 17.0f - comm_w, 5.0f, comm_w, 24.0f};
+  }
 
   // -------------------------------------------------------------------------
   // 1. Left Sidebar Hit Rects (dynamic sb_layout_w x 510 below 34px Header)
@@ -3882,6 +3994,7 @@ void UiRenderer::build_layout() {
   // Tone3000 Toolbar Layout (Sidebar OR Expanded Stage)
   layout_.t3k_autoload_btn = {};
   layout_.t3k_collapse_btn = {};
+  layout_.t3k_grid_size_slider = {};
   layout_.t3k_format_chips.clear();
   layout_.t3k_inspector_rect = {};
   layout_.t3k_insp_primary_btn = {};
@@ -3932,6 +4045,14 @@ void UiRenderer::build_layout() {
 
     const float col_w = 80.0f;
     layout_.t3k_collapse_btn = {ep.x + ep.w - 14.0f - col_w, r1_y + 1.0f, col_w, 24.0f};
+    if (t3k_grid_view_) {
+      const float sl_l = layout_.t3k_view_list_btn.x + layout_.t3k_view_list_btn.w + 12.0f;
+      const float sl_r = layout_.t3k_collapse_btn.x - 10.0f;
+      if (sl_r - sl_l >= 76.0f) {
+        const float sl_w = std::min(104.0f, sl_r - sl_l);
+        layout_.t3k_grid_size_slider = {sl_r - sl_w, r1_y + 1.0f, sl_w, 24.0f};
+      }
+    }
     cur_y = r1_y + 34.0f;
   } else {
     // Option B2 — Row 1: Gear Category Dropdown (All v) + Search Box (saves 1 full row!)
@@ -4178,8 +4299,7 @@ void UiRenderer::build_layout() {
     layout_.t3k_powered_by_btn = {sb_layout_w - 1.0f - pb_w, footer_y, pb_w, kT3kFooterH};
     if (snap_.t3k_logged_in) {
       layout_.t3k_signin_btn = {};
-      const std::string handle =
-          snap_.t3k_username.empty() ? std::string("@signed-in") : ("@" + snap_.t3k_username);
+      const std::string handle = "Account";
       const float max_acct_w = std::max(44.0f, layout_.t3k_powered_by_btn.x - 10.0f);
       const float acct_w = std::clamp(measure_text(handle.c_str(), 10.2f, 500) + 18.0f, 44.0f,
                                       max_acct_w);
@@ -4257,7 +4377,8 @@ void UiRenderer::build_layout() {
       const float usable_w = std::max(100.0f, lr.w - 2.0f * pad_x - static_cast<float>(grid_cols - 1) * gap_x);
       const float card_w = std::floor(usable_w / static_cast<float>(grid_cols));
       const float photo_h = std::round(card_w * 0.72f);
-      const float info_h = in_exp ? 74.0f : 66.0f;
+      const float card_scale_t = std::clamp((card_w - 135.0f) / (320.0f - 135.0f), 0.0f, 1.0f);
+      const float info_h = in_exp ? std::round(60.0f + 22.0f * card_scale_t) : 66.0f;
       const float card_h = photo_h + info_h;
 
       float cy = lr.y + pad_y - scroll_ref;
@@ -4338,7 +4459,7 @@ void UiRenderer::build_layout() {
         out_inline_signin = {kTextX, cy + kPadY + kThumbH + 6.0f, std::min(158.0f, row_x + row_w - kTextX - 10.0f), 24.0f};
         next_chip_y = kPadY + kThumbH + 6.0f + 24.0f + 6.0f;
         row_h = kPadY + kThumbH + 6.0f + 24.0f + kPadY;
-      } else if (!in_exp && is_sel && !item.models.empty()) {
+      } else if (!in_exp && is_sel && item.models.size() > 1u) {
         const auto labels = smart_capture_labels(item.models);
         float chy = kPadY + kThumbH + 8.0f;
         const float ch_w = row_w - 14.0f;
@@ -4435,7 +4556,8 @@ void UiRenderer::build_layout() {
     }
     build_t3k_rows(layout_.t3k_list_rect, t3k_scroll_, t3k_max_scroll_, filtered_idx, layout_.t3k_cards,
                    layout_.t3k_inline_signin_btn, layout_.t3k_retry_btn,
-                   t3k_grid_view_, t3k_exp_active ? 3 : 2, t3k_exp_active);
+                   t3k_grid_view_, t3k_exp_active ? std::clamp(t3k_exp_grid_cols_, 2, 5) : 2,
+                   t3k_exp_active);
     if (bridge_ && sidebar_tab_ == SidebarTab::kTone3000 && snap_.t3k_has_more &&
         !snap_.t3k_loading && !snap_.t3k_loading_more && snap_.t3k_source != 3u &&
         t3k_max_scroll_ <= 0.0f && t3k_auto_load_more_pages_ < 5 &&
@@ -4466,16 +4588,42 @@ void UiRenderer::build_layout() {
         layout_.t3k_insp_secondary_btn = {ix + half_w + 6.0f, act_y, half_w, 28.0f};
 
         const auto insp_labels = smart_capture_labels(sel_item->models);
-        // Horizontal list-style header: 84x84 square thumb + text on right -> captures start at +132px
-        float vy = ir.y + 132.0f;
-        const float max_vy = act_y - 8.0f;
+        // T3: Scrollable captures list in Expanded Inspector
+        const float cap_top = ir.y + 132.0f;
+        const float cap_bot = act_y - 8.0f;
+        const float cap_h = std::max(26.0f, cap_bot - cap_top);
+        layout_.t3k_insp_captures_rect = {ix, cap_top, iw, cap_h};
+        if (t3k_insp_scroll_tone_id_ != sel_item->id) {
+          t3k_insp_scroll_tone_id_ = sel_item->id;
+          t3k_insp_scroll_ = 0.0f;
+        }
+        const float row_pitch = 30.0f;
+        const float total_cap_h = sel_item->models.empty()
+                                      ? 0.0f
+                                      : (static_cast<float>(sel_item->models.size()) * row_pitch - 4.0f);
+        layout_.t3k_insp_captures_max_scroll = std::max(0.0f, total_cap_h - cap_h);
+        t3k_insp_scroll_ = std::clamp(t3k_insp_scroll_, 0.0f, layout_.t3k_insp_captures_max_scroll);
+        const bool has_sb = layout_.t3k_insp_captures_max_scroll > 0.5f;
+        const float row_w = has_sb ? (iw - 8.0f) : iw;
+        if (has_sb) {
+          layout_.t3k_insp_scrollbar_track = {ix + iw - 4.0f, cap_top, 4.0f, cap_h};
+          const float thumb_h = std::max(22.0f, cap_h * (cap_h / total_cap_h));
+          const float thumb_y = cap_top + (cap_h - thumb_h) *
+                                              (t3k_insp_scroll_ / layout_.t3k_insp_captures_max_scroll);
+          layout_.t3k_insp_scrollbar_thumb = {ix + iw - 4.0f, thumb_y, 4.0f, thumb_h};
+        } else {
+          layout_.t3k_insp_scrollbar_track = {};
+          layout_.t3k_insp_scrollbar_thumb = {};
+        }
+        float vy = cap_top - t3k_insp_scroll_;
         for (size_t vi = 0; vi < sel_item->models.size(); ++vi) {
           const auto& mv = sel_item->models[vi];
-          if (vy + 26.0f > max_vy) break;
-          layout_.t3k_insp_variant_rows.push_back(
-              {mv.id, insp_labels[vi], {ix, vy, iw, 26.0f},
-               (!snap_.t3k_active_model_id.empty() && mv.id == snap_.t3k_active_model_id)});
-          vy += 30.0f;
+          if (vy + 26.0f >= cap_top - 4.0f && vy <= cap_bot + 4.0f) {
+            layout_.t3k_insp_variant_rows.push_back(
+                {mv.id, insp_labels[vi], {ix, vy, row_w, 26.0f},
+                 (!snap_.t3k_active_model_id.empty() && mv.id == snap_.t3k_active_model_id)});
+          }
+          vy += row_pitch;
         }
       }
     }
@@ -4662,8 +4810,7 @@ void UiRenderer::build_layout() {
           0.0f, sp_list_top, sb_layout_w,
           std::max(40.0f, f_y - sp_list_top)};
       if (snap_.t3k_logged_in) {
-        const std::string handle =
-            snap_.t3k_username.empty() ? std::string("@signed-in") : ("@" + snap_.t3k_username);
+        const std::string handle = "Account";
         const float aw = std::clamp(measure_text(handle.c_str(), 10.5f, 500) + 18.0f, 54.0f,
                                     std::max(54.0f, sb_layout_w - 126.0f));
         layout_.spotlight_t3k_acct_btn = {6.0f, f_y + 2.0f, aw, kSpotT3kFooterH - 4.0f};
@@ -5649,6 +5796,8 @@ void UiRenderer::build_layout() {
   const bool has_cab_tab = (act_ch.find_first_index(dsp::ModuleType::kCab) >= 0);
   const bool has_any_core = (has_amp_tab || has_cab_tab);
   if ((active_zone_ == StageZone::kFxLoop && loop_cnt == 0) ||
+      (active_zone_ == StageZone::kPreSplit && pre_split_cnt == 0) ||
+      (active_zone_ == StageZone::kPostMix && post_mix_cnt == 0) ||
       (active_zone_ == StageZone::kAmp && !has_amp_tab) ||
       (active_zone_ == StageZone::kCab && !has_cab_tab) ||
       (active_zone_ == StageZone::kPreFx && !has_any_core)) {
@@ -5656,6 +5805,8 @@ void UiRenderer::build_layout() {
     if ((active_zone_ == StageZone::kAmp && !has_amp_tab) ||
         (active_zone_ == StageZone::kCab && !has_cab_tab) ||
         (active_zone_ == StageZone::kFxLoop && loop_cnt == 0) ||
+        (active_zone_ == StageZone::kPreSplit && pre_split_cnt == 0) ||
+        (active_zone_ == StageZone::kPostMix && post_mix_cnt == 0) ||
         (active_zone_ == StageZone::kPreFx && !has_any_core)) {
       active_zone_ = has_amp_tab ? StageZone::kAmp : (has_cab_tab ? StageZone::kCab : StageZone::kPostFx);
     }
@@ -5984,7 +6135,10 @@ void UiRenderer::build_layout() {
       (board_can_add && !dragging_board_card_ && !render_slots.empty()) ? 46.0f : 14.0f;
   const float right_pad =
       (board_can_add && !dragging_board_card_ && !render_slots.empty()) ? 56.0f : 14.0f;
-  const float board_zone_w = std::max(280.0f, layout_.editor_canvas.w - (left_pad + right_pad));
+  // U4: Account for board_scale when computing Stage overflow & scroll bounds
+  const float eff_scale = std::max(0.25f, layout_.board_scale);
+  const float board_zone_w =
+      std::max(280.0f, (layout_.editor_canvas.w - (left_pad + right_pad)) / eff_scale);
   const bool board_overflows = (total_row_w > board_zone_w + 0.5f);
   board_max_scroll_ = board_overflows ? std::max(0.0f, total_row_w - board_zone_w) : 0.0f;
   board_scroll_x_ = board_overflows ? std::clamp(board_scroll_x_, 0.0f, board_max_scroll_) : 0.0f;
@@ -7085,7 +7239,7 @@ void UiRenderer::build_layout() {
     const float hy = dr.y + 5.0f;
     constexpr float kBtnH = 26.0f;
     const bool tight_hdr = (dr.w < 790.0f);
-    const bool ultra_tight = (dr.w < 680.0f);
+    const bool ultra_tight = (dr.w <= 685.0f);
     const auto st = snap_.looper.state;
     const bool is_live_or_standby = (st == dsp::LooperState::Recording ||
                                      st == dsp::LooperState::CountIn ||
@@ -7112,12 +7266,10 @@ void UiRenderer::build_layout() {
     layout_.looper_title_collapse_btn = {lx, hy, title_w, kBtnH};
     lx += title_w + 14.0f;  // | divider
 
-    // Transport group: GoToStart (|<), Rec, Play, Stop, Loop (generous 28x26 targets with 4px breathing room)
+    // Transport group: GoToStart (|<), Rec (fixed width to avoid toolbar jumping), Play, Stop, Loop
     layout_.looper_goto_start_btn = {lx, hy, 26.0f, kBtnH};
     lx += 30.0f;
-    const float rec_w = (st == dsp::LooperState::CountIn)
-                            ? 56.0f
-                            : ((st == dsp::LooperState::CountInAuto || st == dsp::LooperState::Standby) ? 52.0f : 28.0f);
+    const float rec_w = 56.0f;
     layout_.looper_rec_btn = {lx, hy, rec_w, kBtnH};
     lx += rec_w + 4.0f;
     layout_.looper_play_btn = {lx, hy, 28.0f, kBtnH};
@@ -7282,7 +7434,8 @@ void UiRenderer::build_layout() {
                                       ch.clip_rect.y, 12.0f, 12.0f};
               }
               if (cl.take_count > 1 && ch.clip_rect.w >= 54.0f) {
-                ch.take_badge_rect = {ch.clip_rect.x + ch.clip_rect.w - 37.0f, ch.clip_rect.y + 3.0f,
+                ch.take_badge_rect = {ch.clip_rect.x + ch.clip_rect.w - 37.0f,
+                                      ch.clip_rect.y + ch.clip_rect.h - 17.0f,
                                       34.0f, 14.0f};
               }
             }
@@ -7310,11 +7463,15 @@ void UiRenderer::build_layout() {
       layout_.looper_add_layer_btn = {dr.x + 8.0f, cy_l + 5.0f, dr.w - 16.0f, 24.0f};
     }
 
-    // Upward Popovers for Looper controls
+    // Popovers for Looper controls (flip downward when near top toolbar in Expanded mode)
     auto place_pop = [&](float anchor_x, float anchor_y, float pw, float ph, bool align_right) {
       const float raw_x = align_right ? (anchor_x - pw) : anchor_x;
       const float px = std::clamp(raw_x, dr.x + 6.0f, layout_.width - pw - 8.0f);
-      const float py = std::max(kHeaderH + 8.0f, anchor_y - ph - 6.0f);
+      float py = anchor_y - ph - 6.0f;
+      if (py < kHeaderH + 8.0f) {
+        py = anchor_y + kBtnH + 6.0f;
+      }
+      py = std::clamp(py, kHeaderH + 8.0f, std::max(kHeaderH + 8.0f, layout_.bottombar.y - ph - 8.0f));
       layout_.looper_popover_rect = {px, py, pw, ph};
     };
 
@@ -7323,7 +7480,11 @@ void UiRenderer::build_layout() {
       const float ph = 70.0f;
       const float px = std::clamp(layout_.looper_export_btn.x + layout_.looper_export_btn.w - pw,
                                   dr.x + 8.0f, layout_.width - pw - 8.0f);
-      const float py = std::max(kHeaderH + 8.0f, layout_.looper_export_btn.y - ph - 6.0f);
+      float py = layout_.looper_export_btn.y - ph - 6.0f;
+      if (py < kHeaderH + 8.0f) {
+        py = layout_.looper_export_btn.y + layout_.looper_export_btn.h + 6.0f;
+      }
+      py = std::clamp(py, kHeaderH + 8.0f, std::max(kHeaderH + 8.0f, layout_.bottombar.y - ph - 8.0f));
       layout_.looper_export_popover_rect = {px, py, pw, ph};
       layout_.looper_export_mix_btn = {px + 6.0f, py + 6.0f, pw - 12.0f, 27.0f};
       layout_.looper_export_stems_btn = {px + 6.0f, py + 37.0f, pw - 12.0f, 27.0f};
@@ -7399,14 +7560,31 @@ void UiRenderer::build_layout() {
           {{layout_.looper_popover_rect.x + 6.0f, iy, pw - 12.0f, 25.0f},
            0, 2, "Fit View to Content", "0", false, false, false});
     } else if (active_overlay_ == OverlayKind::kLooperMorePopover) {
-      const float pw = 178.0f;
-      const float ph = 38.0f;
+      const bool need_mode = layout_.looper_takes_btn.empty();
+      const bool need_snap = layout_.looper_snap_btn.empty();
+      const int extra = (need_mode ? 1 : 0) + (need_snap ? 1 : 0);
+      const float pw = 204.0f;
+      const float ph = 38.0f + static_cast<float>(extra) * 26.0f + (extra > 0 ? 6.0f : 0.0f);
       place_pop(layout_.looper_more_btn.x + layout_.looper_more_btn.w,
                 layout_.looper_more_btn.y, pw, ph, true);
+      float iy = layout_.looper_popover_rect.y + 6.0f;
+      if (need_mode) {
+        const char* mode_lbl = snap_.looper.auto_layer ? "Mode: Auto-Layer" : "Mode: Takes";
+        layout_.looper_pop_items.push_back(
+            {{layout_.looper_popover_rect.x + 6.0f, iy, pw - 12.0f, 25.0f},
+             2, 0, mode_lbl, "", false, false, false});
+        iy += 26.0f;
+      }
+      if (need_snap) {
+        layout_.looper_pop_items.push_back(
+            {{layout_.looper_popover_rect.x + 6.0f, iy, pw - 12.0f, 25.0f},
+             3, 0, "Snap to Grid", "", looper_snap_enabled_, false, false});
+        iy += 26.0f;
+      }
+      if (extra > 0) iy += 6.0f;
       layout_.looper_pop_items.push_back(
-          {{layout_.looper_popover_rect.x + 6.0f, layout_.looper_popover_rect.y + 6.0f,
-            pw - 12.0f, 26.0f},
-           1, 0, "Clear All Layers...", "", false, true, false});
+          {{layout_.looper_popover_rect.x + 6.0f, iy, pw - 12.0f, 26.0f},
+           1, 0, "Clear All Layers...", "", false, true, extra > 0});
     } else if (active_overlay_ == OverlayKind::kLooperTakePopover) {
       const int li = std::clamp(looper_ctx_layer_, 0, dsp::LooperSnapshot::kMaxLayers - 1);
       const auto& lay = snap_.looper.layers[static_cast<size_t>(li)];
@@ -7511,6 +7689,10 @@ void UiRenderer::build_layout() {
     }
     if (lay.has_audio) {
       add_lctx(2, "Clear Layer Audio", false, has_preset);
+    }
+    if (!has_preset && !lay.has_audio && !can_del) {
+      layout_.looper_pop_items.push_back(
+          {{px + 6.0f, iy, pw - 12.0f, 25.0f}, 0, li, "No audio on Layer 1", "", false, false, false});
     }
     if (can_del) {
       add_lctx(3, "Delete Layer", true, any_above && !lay.has_audio);
@@ -7838,10 +8020,10 @@ void UiRenderer::build_layout() {
     }
   }
 
-  // v1.3 MIDI Learn listening banner (bottom tooltip strip)
+  // v1.3 MIDI Learn listening banner (hidden when MIDI Dock is open to avoid duplicate UI)
   layout_.midi_learn_banner_rect = {};
   layout_.midi_learn_cancel_btn = {};
-  if (snap_.midi_learn_active) {
+  if (snap_.midi_learn_active && !midi_dock_open_) {
     const float bw = 476.0f;
     const float bh = 30.0f;
     const float bx = layout_.editor_canvas.x + (layout_.editor_canvas.w - bw) * 0.5f;
@@ -7906,7 +8088,7 @@ void UiRenderer::build_layout() {
       const float ww = (stage_w - 14.0f * gap) / 15.0f;
       const float bw = 30.0f;
       const float bh = 98.0f;
-      const int base_note = (std::clamp(midi_dock_base_octave_, 1, 6) + 1) * 12;
+      const int base_note = (std::clamp(midi_dock_base_octave_, -1, 8) + 1) * 12;
 
       static constexpr int kWhiteSemis[15] = {0, 2, 4, 5, 7, 9, 11, 12, 14, 16, 17, 19, 21, 23, 24};
       static constexpr int kBlackSemis[10] = {1, 3, 6, 8, 10, 13, 15, 18, 20, 22};
@@ -8282,8 +8464,8 @@ void UiRenderer::draw_global_header(BLContext& ctx) {
     }
   }
 
-  // Center: Unified [<  • Preset* ▾  >] pill + [☆ Save ▾] pill
-  {
+  // Center: Unified [<  • Preset* ▾  >] pill + [☆ Save ▾] pill (hidden during Live Audition)
+  if (!snap_.community_auditioning) {
     const UiRect p_pill{layout_.preset_prev_btn.x, layout_.preset_prev_btn.y,
                         (layout_.preset_next_btn.x + layout_.preset_next_btn.w) -
                             layout_.preset_prev_btn.x,
@@ -8344,7 +8526,7 @@ void UiRenderer::draw_global_header(BLContext& ctx) {
   }
 
   // [☆ | Save | ▾] split pill + [+ Blank Rig] button
-  {
+  if (!snap_.community_auditioning) {
     const UiRect s_pill{layout_.preset_hdr_fav_btn.x, layout_.preset_hdr_fav_btn.y,
                         (layout_.preset_save_caret_btn.x + layout_.preset_save_caret_btn.w) -
                             layout_.preset_hdr_fav_btn.x,
@@ -8411,6 +8593,8 @@ void UiRenderer::draw_global_header(BLContext& ctx) {
     draw_icon_plus(ctx, bx + icon_w * 0.5f, nb.y + nb.h * 0.5f, icon_w, bc);
     draw_text_line(ctx, bx + icon_w + icon_gap, nb.y + nb.h * 0.5f, "Blank Rig", 11.8f, 500, bc, -1);
   }
+
+  draw_community_header_controls(ctx);
 
   // Right: Undo (↩) and Redo (↪)
   {
@@ -8875,6 +9059,10 @@ std::vector<const assets::PresetEntry*> UiRenderer::collect_filtered_presets() c
 
 void UiRenderer::ensure_active_preset_visible() {
   sync_sidebar_section_order();
+  // U17: Auto-expand the active preset's section so stepping into a collapsed folder reveals it
+  if (!snap_.active_preset_folder.empty()) {
+    sidebar_expanded_sections_.insert(snap_.active_preset_folder);
+  }
   const auto filtered = collect_filtered_presets();
   const float list_h = layout_.preset_list_rect.h;
   if (list_h <= 0.0f) return;
@@ -9546,31 +9734,39 @@ void UiRenderer::draw_t3k_list_rows(BLContext& ctx, const UiRect& lr,
                        item.is_favorited);
       }
 
-      const float ix = card.rect.x + 8.0f;
-      const float iw = card.rect.w - 16.0f;
-      const float g_title_sz = in_exp ? 15.0f : 12.6f;
-      draw_2line_title(ix, tr.y + tr.h + 13.5f, iw, item.title, g_title_sz, 600);
+      // Responsive card metrics driven smoothly by actual card width (2..5 columns)
+      const float card_scale_t = in_exp ? std::clamp((card.rect.w - 135.0f) / (320.0f - 135.0f), 0.0f, 1.0f) : 0.35f;
+      const float pad_x = in_exp ? std::round(8.0f + 4.0f * card_scale_t) : 8.0f;
+      const float ix = card.rect.x + pad_x;
+      const float iw = std::max(40.0f, card.rect.w - 2.0f * pad_x);
+      const float g_title_sz = in_exp ? (11.2f + 4.0f * card_scale_t) : 12.2f;
+      const float title_top = tr.y + tr.h + (in_exp ? (12.0f + 4.0f * card_scale_t) : 13.0f);
+      draw_2line_title(ix, title_top, iw, item.title, g_title_sz, 600);
 
-      // Quiet Tonal Pill (Option A: soft fill, no border) + 9px bottom padding
-      const float meta_cy = card.rect.y + card.rect.h - 17.0f;
-      const float pw = measure_micro_text(gear_lbl, 9.0f, 650) + 11.0f;
-      const UiRect pr{ix, meta_cy - 8.0f, pw, 16.0f};
+      // Quiet Tonal Pill (responsive size) + clean right-aligned download metric
+      const float meta_cy = card.rect.y + card.rect.h - (in_exp ? (14.5f + 3.5f * card_scale_t) : 16.0f);
+      const float badge_fs = in_exp ? (8.2f + 1.4f * card_scale_t) : 9.0f;
+      const float badge_h = in_exp ? std::round(14.5f + 2.5f * card_scale_t) : 16.0f;
+      const float pw = measure_micro_text(gear_lbl, badge_fs, 650) + (in_exp ? (8.0f + 4.0f * card_scale_t) : 11.0f);
+      const UiRect pr{ix, meta_cy - badge_h * 0.5f, pw, badge_h};
       ctx.fill_round_rect(BLRoundRect(pr.x, pr.y, pr.w, pr.h, 4.0f),
                           rgba(is_nam_badge ? 0x1C7094EBu : 0x0EFFFFFFu));
-      draw_micro_text_line(ctx, pr.x + pr.w * 0.5f, meta_cy, gear_lbl, 9.0f, 650,
+      draw_micro_text_line(ctx, pr.x + pr.w * 0.5f, meta_cy, gear_lbl, badge_fs, 650,
                            is_nam_badge ? 0xFF8CA6DDu : 0xFF9A9890u, 0);
 
       const bool hide_grid_dl = (!in_exp && card.rect.w < 118.0f);
       const float right_after_dl =
-          hide_grid_dl ? (card.rect.x + card.rect.w - 8.0f)
-                       : draw_dl_metric(card.rect.x + card.rect.w - 8.0f, meta_cy,
+          hide_grid_dl ? (card.rect.x + card.rect.w - pad_x)
+                       : draw_dl_metric(card.rect.x + card.rect.w - pad_x, meta_cy,
                                         item.downloads_count);
+      // Only show @creator when there is genuine breathing room (never "@a...")
       if (in_exp && !item.creator.empty()) {
         const float cx0 = pr.x + pr.w + 6.0f;
-        const float cmax = right_after_dl - cx0;
-        if (cmax > 18.0f) {
+        const float cmax = right_after_dl - cx0 - 6.0f;
+        if (cmax >= 42.0f) {
+          const float cr_fs = 9.4f + 1.4f * card_scale_t;
           const std::string clbl = (item.creator[0] == '@') ? item.creator : ("@" + item.creator);
-          draw_text_line(ctx, cx0, meta_cy, clbl.c_str(), 10.5f, 400, colors::kMuted, -1, cmax);
+          draw_text_line(ctx, cx0, meta_cy, clbl.c_str(), cr_fs, 400, colors::kMuted, -1, cmax);
         }
       }
 
@@ -10105,8 +10301,7 @@ void UiRenderer::draw_sidebar_tone3000(BLContext& ctx) {
         ctx.fill_round_rect(BLRoundRect(ab.x, ab.y + 2.0f, ab.w, ab.h - 4.0f, 4.0f),
                             rgba(colors::kHoverRow));
       }
-      const std::string handle =
-          snap_.t3k_username.empty() ? std::string("@signed-in") : ("@" + snap_.t3k_username);
+      const std::string handle = "Account";
       draw_text_line(ctx, ab.x + 4.0f, ab.y + ab.h * 0.5f + 0.5f, handle.c_str(), 10.2f, 500,
                      hov_acct ? colors::kText : colors::kMuted, -1, std::max(20.0f, ab.w - 16.0f));
       draw_icon_chevron(ctx, ab.x + ab.w - 7.5f, ab.y + ab.h * 0.5f + 0.5f, 8.0f, 0,
@@ -10264,6 +10459,66 @@ void UiRenderer::draw_expanded_tone3000(BLContext& ctx) {
     draw_btn(cb, hov_c ? colors::kSel : colors::kSheet, colors::kBorderMid, 5.5f);
     draw_icon_chevron(ctx, cb.x + 12.0f, cb.y + cb.h * 0.5f, 8.5f, -1, colors::kText);
     draw_text_line(ctx, cb.x + 21.0f, cb.y + cb.h * 0.5f, "Collapse", 11.0f, 600, colors::kText, -1);
+  }
+  // Cohesive Finder-style Grid Card Size slider (left = 5 cols / compact, right = 2 cols / large)
+  if (!layout_.t3k_grid_size_slider.empty()) {
+    const UiRect& sr = layout_.t3k_grid_size_slider;
+    const bool hov_s = sr.contains(hover_x_, hover_y_) || dragging_t3k_grid_size_;
+    const float mid_y = sr.y + sr.h * 0.5f;
+    // Recessed control pill matching adjacent toolbar controls
+    draw_btn(sr, colors::kRecessed, hov_s ? colors::kBorderMid : colors::kBorderSubtle, 5.5f);
+    // Flanking small/large square card icons
+    const uint32_t ico_col = hov_s ? colors::kText : colors::kDim;
+    ctx.set_stroke_width(1.1);
+    ctx.stroke_round_rect(BLRoundRect(sr.x + 7.0f, mid_y - 3.0f, 6.0f, 6.0f, 1.2f), rgba(ico_col));
+    ctx.stroke_round_rect(BLRoundRect(sr.x + sr.w - 15.5f, mid_y - 4.5f, 9.0f, 9.0f, 1.6f), rgba(ico_col));
+    // Track geometry (norm 0.0 = 5 cols small, 1.0 = 2 cols large)
+    const float tx0 = sr.x + 20.0f;
+    const float tx1 = sr.x + sr.w - 22.0f;
+    const float tw = std::max(16.0f, tx1 - tx0);
+    const float norm = std::clamp((5.0f - static_cast<float>(std::clamp(t3k_exp_grid_cols_, 2, 5))) / 3.0f,
+                                  0.0f, 1.0f);
+    const float thumb_x = tx0 + tw * norm;
+    ctx.fill_round_rect(BLRoundRect(tx0, mid_y - 1.5f, tw, 3.0f, 1.5f), rgba(0x28FFFFFFu));
+    ctx.fill_round_rect(BLRoundRect(tx0, mid_y - 1.5f, std::max(2.0f, thumb_x - tx0), 3.0f, 1.5f),
+                        rgba(hov_s ? colors::kAcc2 : colors::kAcc));
+    // Subtle snap ticks for 5/4/3/2 columns
+    for (int ti = 0; ti < 4; ++ti) {
+      const float tk_x = tx0 + tw * (static_cast<float>(ti) / 3.0f);
+      ctx.fill_circle(BLCircle(tk_x, mid_y, 1.1f), rgba(0x30FFFFFFu));
+    }
+    // Crisp matte thumb
+    const float tr = dragging_t3k_grid_size_ ? 5.6f : (hov_s ? 5.2f : 4.7f);
+    ctx.fill_circle(BLCircle(thumb_x, mid_y, tr), rgba(hov_s ? colors::kText : 0xFFE4E2DCu));
+    ctx.set_stroke_width(1.0);
+    ctx.stroke_circle(BLCircle(thumb_x, mid_y, tr), rgba(0x88000000u));
+  }
+
+  // T12: Visible error pill in TONE3000 Expanded header when a download/fetch fails
+  if (!snap_.t3k_browse_error.empty() && !layout_.t3k_collapse_btn.empty()) {
+    const float ew = std::min(300.0f, std::max(120.0f, layout_.t3k_collapse_btn.x - 240.0f));
+    const UiRect er{layout_.t3k_collapse_btn.x - ew - 10.0f, layout_.t3k_collapse_btn.y,
+                    ew, layout_.t3k_collapse_btn.h};
+    if (er.x > layout_.t3k_expanded_panel_rect.x + 160.0f) {
+      draw_btn(er, 0x33EF4444u, 0x88EF4444u, 5.5f);
+      draw_text_line(ctx, er.x + 9.0f, er.y + er.h * 0.5f, snap_.t3k_browse_error.c_str(),
+                     10.4f, 600, 0xFFFCA5A5u, -1, er.w - 18.0f);
+    }
+  }
+
+  // T13: Draw active @creator filter bar chip in Expanded mode as well
+  if (!layout_.t3k_creator_bar_rect.empty()) {
+    const UiRect& cb = layout_.t3k_creator_bar_rect;
+    const bool hov_c = cb.contains(hover_x_, hover_y_);
+    draw_btn(cb, colors::kAccBg, colors::kAccBorder, 4.5f);
+    const std::string lbl = "Creator: @" + t3k_creator_filter_;
+    draw_text_line(ctx, cb.x + 8.0f, cb.y + cb.h * 0.5f, lbl.c_str(), 10.4f, 500, colors::kText,
+                   -1, std::max(24.0f, cb.w - 28.0f));
+    const UiRect& xb = layout_.t3k_creator_clear_btn;
+    if (!xb.empty()) {
+      draw_icon_close(ctx, xb.x + xb.w * 0.5f, xb.y + xb.h * 0.5f, 9.0f,
+                      hov_c ? colors::kText : colors::kAcc2);
+    }
   }
 
   // Row 2: Cab Format Segmented Toggle + Tags (Quiet Tonal Pills, matching gear badges)
@@ -10494,8 +10749,14 @@ void UiRenderer::draw_expanded_tone3000(BLContext& ctx) {
       } else if (!snap_.t3k_logged_in && layout_.t3k_insp_variant_rows.empty()) {
         draw_text_line(ctx, ix, ir.y + 140.0f, "Sign in to load captures", 11.2f, 500, colors::kMuted, -1);
       }
+      const UiRect& cap_r = layout_.t3k_insp_captures_rect;
+      if (!cap_r.empty()) {
+        ctx.save();
+        ctx.clip_to_rect(cap_r.x, cap_r.y, cap_r.w, cap_r.h);
+      }
       for (const auto& vr : layout_.t3k_insp_variant_rows) {
-        const bool hov_v = vr.rect.contains(hover_x_, hover_y_);
+        const bool hov_v = vr.rect.contains(hover_x_, hover_y_) &&
+                           (cap_r.empty() || cap_r.contains(hover_x_, hover_y_));
         const bool is_dl = (!snap_.t3k_downloading_model_id.empty() &&
                             snap_.t3k_downloading_model_id == vr.model_id);
         draw_btn(vr.rect,
@@ -10506,9 +10767,31 @@ void UiRenderer::draw_expanded_tone3000(BLContext& ctx) {
         draw_text_line(ctx, vr.rect.x + 9.0f, vr.rect.y + vr.rect.h * 0.5f, vr.label.c_str(),
                        11.0f, (vr.active || is_dl) ? 600 : 500,
                        (vr.active || is_dl) ? colors::kText : colors::kSoft, -1, vr.rect.w - 58.0f);
+        char dl_buf[20]{};
+        const char* st_lbl = vr.active ? "Loaded" : "Load";
+        if (is_dl) {
+          std::snprintf(dl_buf, sizeof(dl_buf), "%d%%",
+                        static_cast<int>(std::clamp(snap_.t3k_download_progress, 0.0f, 1.0f) * 100.0f));
+          st_lbl = (snap_.t3k_download_progress > 0.01f) ? dl_buf : "Loading";
+        }
         draw_micro_text_line(ctx, vr.rect.x + vr.rect.w - 9.0f, vr.rect.y + vr.rect.h * 0.5f,
-                             is_dl ? "Loading" : (vr.active ? "Loaded" : "Load"), 9.5f, 600,
-                             vr.active ? colors::kAcc2 : colors::kMuted, 1);
+                             st_lbl, 9.5f, 600,
+                             (vr.active || is_dl) ? colors::kAcc2 : colors::kMuted, 1);
+      }
+      if (!cap_r.empty()) {
+        ctx.restore();
+        if (!layout_.t3k_insp_scrollbar_thumb.empty()) {
+          ctx.fill_round_rect(BLRoundRect(layout_.t3k_insp_scrollbar_track.x,
+                                          layout_.t3k_insp_scrollbar_track.y,
+                                          layout_.t3k_insp_scrollbar_track.w,
+                                          layout_.t3k_insp_scrollbar_track.h, 2.0f),
+                              rgba(0x18FFFFFFu));
+          ctx.fill_round_rect(BLRoundRect(layout_.t3k_insp_scrollbar_thumb.x,
+                                          layout_.t3k_insp_scrollbar_thumb.y,
+                                          layout_.t3k_insp_scrollbar_thumb.w,
+                                          layout_.t3k_insp_scrollbar_thumb.h, 2.0f),
+                              rgba(colors::kDim));
+        }
       }
 
       // Bottom Primary Solid Cobalt CTA + Secondary Button
@@ -10539,8 +10822,7 @@ void UiRenderer::draw_expanded_tone3000(BLContext& ctx) {
                   rgba(colors::kBorderFaint));
     if (snap_.t3k_logged_in && !layout_.t3k_account_btn.empty()) {
       const UiRect& ab = layout_.t3k_account_btn;
-      const std::string handle =
-          snap_.t3k_username.empty() ? std::string("@signed-in") : ("@" + snap_.t3k_username);
+      const std::string handle = "Account";
       draw_text_line(ctx, ab.x, ab.y + ab.h * 0.5f, handle.c_str(), 10.2f, 500, colors::kMuted, -1,
                      ab.w);
     } else if (!layout_.t3k_signin_btn.empty()) {
@@ -10564,8 +10846,14 @@ void UiRenderer::draw_t3k_drag_overlays(BLContext& ctx) {
   if (!dragging_t3k_tone_ || drag_t3k_tone_id_.empty()) return;
 
   const bool is_ir = (drag_t3k_format_ == "ir" || drag_t3k_gear_ == "cab" ||
-                      drag_t3k_gear_ == "ir" || drag_t3k_gear_ == "space");
-  const bool is_pedal = (!is_ir && (drag_t3k_gear_ == "pedal" || drag_t3k_gear_ == "outboard"));
+                      drag_t3k_gear_ == "ir" || drag_t3k_gear_ == "space" ||
+                      drag_t3k_gear_ == "spaces");
+  const bool is_reverb_ir =
+      is_ir && (drag_t3k_gear_ == "space" || drag_t3k_gear_ == "spaces" ||
+                drag_t3k_gear_ == "pedal" || drag_t3k_gear_ == "outboard" ||
+                drag_t3k_gear_ == "experimental");
+  const bool is_pedal = (!is_ir && (drag_t3k_gear_ == "pedal" || drag_t3k_gear_ == "outboard" ||
+                                    drag_t3k_gear_ == "experimental"));
 
   auto draw_drop_pill = [&](float cx, float cy, const char* title) {
     const float tw = measure_text(title, 12.2f, 700);
@@ -10582,7 +10870,8 @@ void UiRenderer::draw_t3k_drag_overlays(BLContext& ctx) {
   // Highlight valid Signal Rail tiles
   for (const auto& rt : layout_.rail_tiles) {
     const bool accepts =
-        (is_ir && rt.type == dsp::ModuleType::kCab) ||
+        (is_reverb_ir && rt.type == dsp::ModuleType::kReverb) ||
+        (is_ir && !is_reverb_ir && rt.type == dsp::ModuleType::kCab) ||
         (is_pedal && (rt.type == dsp::ModuleType::kNamPedal || rt.type == dsp::ModuleType::kDrive ||
                       rt.type == dsp::ModuleType::kFuzz || rt.type == dsp::ModuleType::kComp)) ||
         (!is_ir && !is_pedal && rt.type == dsp::ModuleType::kAmp);
@@ -10593,8 +10882,10 @@ void UiRenderer::draw_t3k_drag_overlays(BLContext& ctx) {
                              hov ? colors::kText : colors::kAcc2, hov ? 2.2f : 1.4f);
   }
 
-  // Highlight valid Pedalboard cards
-  for (const auto& card : layout_.visible_cards) {
+  // T7: Do not draw hidden Stage card drop boxes when TONE3000 Expanded covers the Stage
+  if (!t3k_expanded_) {
+    // Highlight valid Pedalboard cards
+    for (const auto& card : layout_.visible_cards) {
     if (is_ir && card.type == dsp::ModuleType::kCab) {
       const UiRect ra{card.cab_a_prev_btn.x, card.cab_a_dd.y,
                       card.cab_a_prev_btn.w + card.cab_a_dd.w + card.cab_a_next_btn.w,
@@ -10637,6 +10928,7 @@ void UiRenderer::draw_t3k_drag_overlays(BLContext& ctx) {
                      is_pedal ? "Drop to Load Pedal" : "Drop to Load into Amp");
     }
   }
+  }  // !t3k_expanded_
 
   // Floating drag ghost
   const float pw = std::clamp(measure_text(drag_t3k_title_.c_str(), 12.0f, 600) + 32.0f, 110.0f,
@@ -10919,8 +11211,7 @@ void UiRenderer::draw_spotlight(BLContext& ctx) {
         const UiRect& ab = layout_.spotlight_t3k_acct_btn;
         const bool hov_a = ab.contains(hover_x_, hover_y_);
         if (hov_a) ctx.fill_round_rect(BLRoundRect(ab.x, ab.y, ab.w, ab.h, 4.0f), rgba(colors::kHoverRow));
-        const std::string handle =
-            snap_.t3k_username.empty() ? std::string("@signed-in") : ("@" + snap_.t3k_username);
+        const std::string handle = "Account";
         draw_text_line(ctx, ab.x + 5.0f, ab.y + ab.h * 0.5f, handle.c_str(), 10.5f, 500,
                        hov_a ? colors::kText : colors::kMuted, -1, std::max(24.0f, ab.w - 16.0f));
         draw_icon_chevron(ctx, ab.x + ab.w - 8.0f, ab.y + ab.h * 0.5f, 7.5f, 0,
@@ -11635,6 +11926,8 @@ void UiRenderer::draw_signal_rail(BLContext& ctx) {
     if (eff_on && rt.type == dsp::ModuleType::kExternalFx && sl &&
         sl->inst_idx < snap_.ext_fx_meta.size()) {
       cat_col = extfx_color_palette(snap_.ext_fx_meta[sl->inst_idx].color_idx).val;
+    } else if (eff_on && sl && sl->color_idx >= 1u && sl->color_idx <= 6u) {
+      cat_col = extfx_color_palette(sl->color_idx - 1u).val;
     }
     const std::string tile_title = rail_tile_title_for_slot(rt.type, sl, snap_);
     const bool ico_hov = rt.power_rect.contains(hover_x_, hover_y_);
@@ -11662,11 +11955,36 @@ void UiRenderer::draw_signal_rail(BLContext& ctx) {
       draw_micro_text_line(ctx, tx, ico_cy, tile_title.c_str(), 11.8f, 700,
                            eff_on ? colors::kText : colors::kDim, -1, max_tw);
       if (sl) {
+        bool asset_missing = false;
+        if (rt.type == dsp::ModuleType::kAmp && !snap_.missing_amp_nam_path.empty()) {
+          asset_missing = true;
+        } else if (rt.type == dsp::ModuleType::kCab &&
+                   (!snap_.missing_cab_a_ir_path.empty() || !snap_.missing_cab_b_ir_path.empty())) {
+          asset_missing = true;
+        } else if (rt.type == dsp::ModuleType::kReverb && !snap_.missing_reverb_ir_path.empty()) {
+          asset_missing = true;
+        } else {
+          const bool in_chain_b =
+              (snap_.dual_enabled && snap_.chain_b.find_index_by_uid(sl->uid) >= 0);
+          const auto& miss_arr =
+              in_chain_b ? snap_.slot_b_missing_paths : snap_.slot_missing_paths;
+          const auto& ch_ref = in_chain_b ? snap_.chain_b : snap_.chain;
+          const int cidx = ch_ref.find_index_by_uid(sl->uid);
+          if (cidx >= 0 && static_cast<size_t>(cidx) < miss_arr.size() &&
+              !miss_arr[static_cast<size_t>(cidx)].empty()) {
+            asset_missing = true;
+          }
+        }
         const float sx = rt.rect.x + 8.5f;
         const float max_sw = std::max(24.0f, rt.rect.w - 15.0f);
-        draw_micro_text_line(ctx, sx, mid_y + 9.0f,
-                             rail_tile_subtitle(*sl, snap_).c_str(), 10.6f, 500,
-                             eff_on ? colors::kMuted : 0xFF54524Du, -1, max_sw);
+        if (asset_missing) {
+          draw_micro_text_line(ctx, sx, mid_y + 9.0f, "MISSING", 10.2f, 700,
+                               colors::kAmber, -1, max_sw);
+        } else {
+          draw_micro_text_line(ctx, sx, mid_y + 9.0f,
+                               rail_tile_subtitle(*sl, snap_).c_str(), 10.6f, 500,
+                               eff_on ? colors::kMuted : 0xFF54524Du, -1, max_sw);
+        }
       }
     }
     if (file_drag_active_ && rt.rect.contains(file_drag_x_, file_drag_y_)) {
@@ -12380,7 +12698,7 @@ BLImage* UiRenderer::get_cached_pedal_shell(dsp::ModuleType type, float w, float
   const int dpr_q = std::clamp(static_cast<int>(std::lround(dpr * 100.0)), 100, 400);
   const uint64_t col_bits = (type == dsp::ModuleType::kExternalFx)
                                 ? (static_cast<uint64_t>(color_override % 6u) << 48)
-                                : 0ULL;
+                                : (static_cast<uint64_t>(color_override & 0x7u) << 48);
   const uint64_t key = (static_cast<uint64_t>(static_cast<uint32_t>(type)) & 0xFFu) |
                        ((static_cast<uint64_t>(w_q) & 0x3FFFu) << 8) |
                        ((static_cast<uint64_t>(h_q) & 0x3FFFu) << 22) |
@@ -12413,7 +12731,9 @@ BLImage* UiRenderer::get_cached_pedal_shell(dsp::ModuleType type, float w, float
   const UiRect r{0.0f, 0.0f, w, h};
   const ModuleFamilyPalette pal = (type == dsp::ModuleType::kExternalFx)
                                       ? extfx_color_palette(color_override)
-                                      : module_family_palette(type);
+                                      : ((color_override >= 1u && color_override <= 6u)
+                                             ? extfx_color_palette(color_override - 1u)
+                                             : module_family_palette(type));
   const float rad = kPedalRadius;
 
   // 1. Soft photographic studio floor contact shadow (matches Amp v6 & Cab v9)
@@ -12881,8 +13201,11 @@ void UiRenderer::draw_eq_card(BLContext& ctx, const PedalCardLayout& card,
                               const dsp::ChainSlotState& slot, bool eff_on,
                               bool spotlight_highlight) {
   const UiRect& r = card.rect;
-  const ModuleFamilyPalette pal = module_family_palette(dsp::ModuleType::kEq);
-  draw_pedal_shell(ctx, r, pal, eff_on, spotlight_highlight);
+  const ModuleFamilyPalette pal = (slot.color_idx >= 1u && slot.color_idx <= 6u)
+                                      ? extfx_color_palette(slot.color_idx - 1u)
+                                      : module_family_palette(dsp::ModuleType::kEq);
+  draw_pedal_shell(ctx, r, pal, eff_on, spotlight_highlight, dsp::ModuleType::kEq,
+                   slot.color_idx);
   draw_top_jewel_led(ctx, r.x + r.w * 0.5f, r.y + 16.0f, pal, eff_on);
 
   const int tab = eq_tab_for_slot(slot.uid);
@@ -14256,8 +14579,11 @@ void UiRenderer::draw_multiband_drive_card(BLContext& ctx, const PedalCardLayout
                                            const dsp::ChainSlotState& slot, bool eff_on,
                                            float scale, bool spotlight_highlight) {
   const UiRect& r = card.rect;
-  const ModuleFamilyPalette pal = module_family_palette(dsp::ModuleType::kMultibandDrive);
-  draw_pedal_shell(ctx, r, pal, eff_on, spotlight_highlight, dsp::ModuleType::kMultibandDrive);
+  const ModuleFamilyPalette pal = (slot.color_idx >= 1u && slot.color_idx <= 6u)
+                                      ? extfx_color_palette(slot.color_idx - 1u)
+                                      : module_family_palette(dsp::ModuleType::kMultibandDrive);
+  draw_pedal_shell(ctx, r, pal, eff_on, spotlight_highlight, dsp::ModuleType::kMultibandDrive,
+                   slot.color_idx);
   draw_top_jewel_led(ctx, r.x + r.w * 0.5f, r.y + 16.0f, pal, eff_on);
 
   const int nb = std::clamp(slot.seg, 0, 2) + 1;
@@ -14603,7 +14929,11 @@ void UiRenderer::draw_pedal_card(BLContext& ctx, const PedalCardLayout& card, fl
   } else {
     const UiRect& r = card.rect;
     const ModuleFamilyPalette pal = module_family_palette(slot->type);
-    draw_pedal_shell(ctx, r, pal, eff_on, spotlight_highlight, slot->type);
+    draw_pedal_shell(ctx, r,
+                     (slot->color_idx >= 1u && slot->color_idx <= 6u)
+                         ? extfx_color_palette(slot->color_idx - 1u)
+                         : pal,
+                     eff_on, spotlight_highlight, slot->type, slot->color_idx);
     draw_top_jewel_led(ctx, r.x + r.w * 0.5f, r.y + 16.0f, pal, eff_on);
 
     // Top Model / Engine / Octaver Seg Strip
@@ -15313,6 +15643,14 @@ void UiRenderer::draw_dual_signal_rail(BLContext& ctx) {
         dragging_rail_tile_ ? std::max<size_t>(1u, drag_rail_uids_.size()) : 1u;
     if (layout_.rail_drop_slot_shared_bus == 0u && raw_gap == kSplitCoreGap) {
       std::snprintf(lbl, sizeof(lbl), "FX Loop");
+    } else if (dragging_t3k_tone_) {
+      const bool dr_ir = (drag_t3k_format_ == "ir" || drag_t3k_gear_ == "cab" ||
+                          drag_t3k_gear_ == "ir" || drag_t3k_gear_ == "space" ||
+                          drag_t3k_gear_ == "spaces");
+      const bool dr_rev = dr_ir && (drag_t3k_gear_ == "space" || drag_t3k_gear_ == "spaces" ||
+                                    drag_t3k_gear_ == "pedal" || drag_t3k_gear_ == "outboard" ||
+                                    drag_t3k_gear_ == "experimental");
+      std::snprintf(lbl, sizeof(lbl), "%s", dr_rev ? "+ Reverb" : "+ NAM");
     } else if (is_dup) {
       std::snprintf(lbl, sizeof(lbl), "+%zu", cnt);
     } else if (cnt > 1u) {
@@ -17382,6 +17720,129 @@ void UiRenderer::draw_editor_canvas(BLContext& ctx, float scale) {
 
   draw_zone_tabs(ctx);
   draw_tooltip_bar(ctx);
+  // T11 + Q2: Compact 900ms hover popover on Signal Rail tiles showing cached TONE3000 gear photo
+  if (active_overlay_ == OverlayKind::kNone && !dragging_t3k_tone_ &&
+      !dragging_rail_tile_ && !dragging_knob_) {
+    int32_t hov_uid = 0;
+    UiRect hov_rect{};
+    for (const auto& rt : layout_.rail_tiles) {
+      if (rt.rect.contains(hover_x_, hover_y_)) {
+        hov_uid = rt.uid;
+        hov_rect = rt.rect;
+        break;
+      }
+    }
+    const uint64_t now_ms = now_steady_ms();
+    if (hov_uid != photo_pop_uid_) {
+      photo_pop_uid_ = hov_uid;
+      photo_pop_hover_start_ms_ = (hov_uid > 0) ? now_ms : 0u;
+      photo_pop_anchor_ = hov_rect;
+    }
+    if (photo_pop_uid_ > 0 && photo_pop_hover_start_ms_ != 0u &&
+        (now_ms - photo_pop_hover_start_ms_) >= 900u) {
+      const auto* sl = find_slot_by_uid(photo_pop_uid_);
+      std::string spath;
+      if (sl) {
+        if (sl->type == dsp::ModuleType::kReverb) spath = snap_.custom_reverb_ir_path;
+        else if (sl->type == dsp::ModuleType::kAmp) spath = snap_.custom_amp_nam_path;
+        else if (sl->type == dsp::ModuleType::kCab) spath = snap_.custom_cab_a_ir_path;
+        else {
+          const int cidx = active_chain().find_index_by_uid(sl->uid);
+          if (cidx >= 0 && cidx < static_cast<int>(dsp::kMaxChainItems)) {
+            spath = (snap_.dual_enabled && snap_.active_edit_chain == 1)
+                        ? snap_.slot_b_custom_paths[static_cast<size_t>(cidx)]
+                        : snap_.slot_custom_paths[static_cast<size_t>(cidx)];
+          }
+        }
+      }
+      if (!spath.empty()) {
+        std::error_code ec;
+        std::filesystem::path mp(spath);
+        mp += ".t3kmeta";
+        if (std::filesystem::exists(mp, ec)) {
+          std::ifstream mfs(mp, std::ios::binary);
+          const auto mj = nlohmann::json::parse(mfs, nullptr, false);
+          if (mj.is_object() && !mj.value("tone_id", std::string()).empty()) {
+            const std::string tid = mj.value("tone_id", std::string());
+            const std::string title = mj.value("title", std::string());
+            const std::string variant = mj.value("variant", std::string());
+            const std::string creator = mj.value("creator", std::string());
+            const int mcount = mj.value("models_count", 0);
+            std::string thumb_path;
+            for (const auto& it : snap_.t3k_items) {
+              if (it.id == tid && !it.local_thumbnail_path.empty()) {
+                thumb_path = it.local_thumbnail_path;
+                break;
+              }
+            }
+            if (thumb_path.empty()) {
+              const auto cand = std::filesystem::path(spath).parent_path() / ".thumbs" / (tid + ".jpg");
+              if (std::filesystem::exists(cand, ec)) thumb_path = cand.string();
+              else {
+                const auto cand2 = std::filesystem::path(spath).parent_path() / ".thumbs" / (tid + ".png");
+                if (std::filesystem::exists(cand2, ec)) thumb_path = cand2.string();
+              }
+            }
+            if (!thumb_path.empty() || !title.empty()) {
+              const float pw = 188.0f;
+              const float img_h = thumb_path.empty() ? 0.0f : 112.0f;
+              const float ph = img_h + 52.0f;
+              const float px = std::clamp(photo_pop_anchor_.x + photo_pop_anchor_.w * 0.5f - pw * 0.5f,
+                                          8.0f, std::max(8.0f, layout_.width - pw - 8.0f));
+              const float py = std::min(photo_pop_anchor_.y + photo_pop_anchor_.h + 8.0f,
+                                        std::max(8.0f, layout_.height - ph - 8.0f));
+              const UiRect pr{px, py, pw, ph};
+              ctx.fill_round_rect(BLRoundRect(pr.x, pr.y + 3.0f, pr.w, pr.h, 8.0f),
+                                  rgba(0x55000000u));
+              ctx.fill_round_rect(BLRoundRect(pr.x, pr.y, pr.w, pr.h, 8.0f), rgba(colors::kPop));
+              ctx.set_stroke_width(1.0);
+              ctx.stroke_round_rect(BLRoundRect(pr.x + 0.5f, pr.y + 0.5f, pr.w - 1.0f, pr.h - 1.0f, 8.0f),
+                                    rgba(colors::kBorderMid));
+              float ty = pr.y + 8.0f;
+              if (!thumb_path.empty()) {
+                auto it_img = t3k_thumb_cache_.find(thumb_path);
+                if (it_img == t3k_thumb_cache_.end()) {
+                  request_thumb_decode(thumb_path);
+                  it_img = t3k_thumb_cache_.find(thumb_path);
+                }
+                const UiRect tr{pr.x + 8.0f, ty, pw - 16.0f, img_h - 8.0f};
+                if (it_img != t3k_thumb_cache_.end() && it_img->second.width() > 0 &&
+                    it_img->second.height() > 0) {
+                  touch_thumb_lru(thumb_path);
+                  const BLImage& img = it_img->second;
+                  const float iw = static_cast<float>(img.width());
+                  const float ih = static_cast<float>(img.height());
+                  const float sc = std::max(tr.w / iw, tr.h / ih);
+                  BLMatrix2D m = BLMatrix2D::make_scaling(sc, sc);
+                  m.post_translate(tr.x + (tr.w - iw * sc) * 0.5f,
+                                   tr.y + (tr.h - ih * sc) * 0.5f);
+                  BLPattern pat(img, BL_EXTEND_MODE_PAD, m);
+                  ctx.fill_round_rect(BLRoundRect(tr.x, tr.y, tr.w, tr.h, 5.0f), pat);
+                } else {
+                  ctx.fill_round_rect(BLRoundRect(tr.x, tr.y, tr.w, tr.h, 5.0f),
+                                      rgba(colors::kRecessed));
+                  ctx.stroke_round_rect(BLRoundRect(tr.x + 0.5f, tr.y + 0.5f, tr.w - 1.0f,
+                                                    tr.h - 1.0f, 5.0f),
+                                        rgba(colors::kBorderFaint));
+                }
+                ty += img_h;
+              }
+              const std::string full_t = (!variant.empty() && variant != title && variant != "default")
+                                             ? (title + " · " + variant)
+                                             : title;
+              draw_text_line(ctx, pr.x + 9.0f, ty + 9.0f, full_t.c_str(), 10.8f, 600,
+                             colors::kText, -1, pw - 18.0f);
+              std::string meta = creator.empty() ? std::string("TONE3000")
+                                                 : (creator[0] == '@' ? creator : ("@" + creator));
+              if (mcount > 1) meta += " · " + std::to_string(mcount) + " captures";
+              draw_micro_text_line(ctx, pr.x + 9.0f, ty + 25.0f, meta.c_str(), 9.4f, 500,
+                                   colors::kMuted, -1, pw - 18.0f);
+            }
+          }
+        }
+      }
+    }
+  }
   if (midi_dock_open_) {
     draw_midi_dock(ctx);
   }
@@ -17740,6 +18201,12 @@ void UiRenderer::draw_bottom_bar(BLContext& ctx, float scale) {
     const bool tuner_pop =
         (active_overlay_ == OverlayKind::kTunerPopover || active_overlay_ == OverlayKind::kTunerRefMenu);
     draw_t2_hov(ut, tuner_pop);
+    if (snap_.tuner_mute) {
+      ctx.fill_round_rect(BLRoundRect(ut.x + 1.0f, ut.y + 1.0f, ut.w - 2.0f, ut.h - 2.0f, 5.0f),
+                          with_alpha(colors::kRedBg, 0.90f));
+      ctx.stroke_round_rect(BLRoundRect(ut.x + 1.0f, ut.y + 1.0f, ut.w - 2.0f, ut.h - 2.0f, 5.0f),
+                            with_alpha(colors::kRedText, 0.72f));
+    }
     if (snap_.tuner_live_bar_enabled) {
       const bool has_p = snap_.tuner_on && snap_.tuner_has_pitch && snap_.tuner_note_index >= 0;
       const float cents = has_p ? tuner_vis_cents_ : 0.0f;
@@ -18371,8 +18838,15 @@ void UiRenderer::draw_menu_popup(BLContext& ctx) {
   } else if (active_overlay_ == OverlayKind::kAssetContextMenu) {
     if (context_asset_is_user_) {
       if (context_asset_is_ir_) {
-        rows.push_back({"Load into Cab A", 20, 0, false, false, false, {}});
-        rows.push_back({"Load into Cab B", 20, 1, false, false, false, {}});
+        if (spotlight_target_ == SpotlightTarget::kReverbIr) {
+          rows.push_back({"Load into Reverb", 20, 9, false, false, false, {}});
+          rows.push_back({"Load into Cab A", 20, 0, false, false, true, {}});
+          rows.push_back({"Load into Cab B", 20, 1, false, false, false, {}});
+        } else {
+          rows.push_back({"Load into Cab A", 20, 0, false, false, false, {}});
+          rows.push_back({"Load into Cab B", 20, 1, false, false, false, {}});
+          rows.push_back({"Load into Reverb", 20, 9, false, false, true, {}});
+        }
       } else {
         const char* load_lbl =
             (spotlight_target_ == SpotlightTarget::kAmpModel) ? "Load into Amp" : "Load into Module";
@@ -18446,6 +18920,33 @@ void UiRenderer::draw_menu_popup(BLContext& ctx) {
             snap_.ext_fx_meta[sl->inst_idx].status == extfx::ExternalSlotStatus::kLoaded) {
           rows.push_back({"Save as Pedal...", 5, 17, false, false, false, {}});
         }
+      } else if (sl && !dsp::is_core_module(sl->type)) {
+        // T10 + Q3: Enable Pedal Color and Rename Label on all native pedals
+        rows.push_back({"Pedal Color ->", 5, 16, false, false, false, {}});
+        rows.push_back({"Rename Label...", 5, 19, false, false, false, {}});
+      }
+      // T1: Browse Variations (T3K) if this slot holds a TONE3000 capture
+      if (sl) {
+        const std::string spath = [&]() -> std::string {
+          if (sl->type == dsp::ModuleType::kReverb) return snap_.custom_reverb_ir_path;
+          if (sl->type == dsp::ModuleType::kAmp) return snap_.custom_amp_nam_path;
+          if (sl->type == dsp::ModuleType::kCab) return snap_.custom_cab_a_ir_path;
+          const int cidx = active_chain().find_index_by_uid(sl->uid);
+          if (cidx >= 0 && cidx < static_cast<int>(dsp::kMaxChainItems)) {
+            return (snap_.dual_enabled && snap_.active_edit_chain == 1)
+                       ? snap_.slot_b_custom_paths[static_cast<size_t>(cidx)]
+                       : snap_.slot_custom_paths[static_cast<size_t>(cidx)];
+          }
+          return {};
+        }();
+        if (!spath.empty()) {
+          std::error_code ec;
+          std::filesystem::path mp(spath);
+          mp += ".t3kmeta";
+          if (std::filesystem::exists(mp, ec)) {
+            rows.push_back({"Browse Variations (T3K)", 5, 18, false, false, false, {}});
+          }
+        }
       }
       if (snap_.dual_enabled) {
         const bool from_b = (snap_.chain_b.find_index_by_uid(menu_slot_uid_) >= 0);
@@ -18460,6 +18961,9 @@ void UiRenderer::draw_menu_popup(BLContext& ctx) {
           rows.push_back({"Move to Post FX", 5, 14, false, false, true, {}});
         } else if (sz == StageZone::kPostFx) {
           rows.push_back({"Move to Pre FX", 5, 15, false, false, true, {}});
+        } else if (sz == StageZone::kFxLoop) {
+          rows.push_back({"Move to Pre FX", 5, 15, false, false, true, {}});
+          rows.push_back({"Move to Post FX", 5, 14, false, false, false, {}});
         }
       }
     }
@@ -18483,8 +18987,12 @@ void UiRenderer::draw_menu_popup(BLContext& ctx) {
         }
       }
     } else if (const auto* sl = find_slot_by_uid(menu_slot_uid_)) {
-      if (sl->inst_idx < snap_.ext_fx_meta.size()) {
+      if (sl->type == dsp::ModuleType::kExternalFx && sl->inst_idx < snap_.ext_fx_meta.size()) {
         cur_col = snap_.ext_fx_meta[sl->inst_idx].color_idx % 6u;
+      } else if (sl->color_idx >= 1u && sl->color_idx <= 6u) {
+        cur_col = (sl->color_idx - 1u) % 6u;
+      } else {
+        cur_col = 255u;  // Default family color
       }
     }
     rows.push_back({"PEDAL COLOR", 0, -1, false, false, false, {}, true, 0u, -1, {}});
@@ -18492,6 +19000,14 @@ void UiRenderer::draw_menu_popup(BLContext& ctx) {
       const ModuleFamilyPalette p = extfx_color_palette(ci);
       rows.push_back({extfx_color_name(ci), 32, static_cast<int>(ci), cur_col == ci, false, false,
                       {}, false, p.val, -1, {}});
+    }
+    if (!color_menu_for_saved_pedal_) {
+      if (const auto* sl = find_slot_by_uid(menu_slot_uid_)) {
+        if (sl->type != dsp::ModuleType::kExternalFx) {
+          rows.push_back({"Family Default", 32, 99, sl->color_idx == 0u, false, true,
+                          {}, false, 0u, -1, {}});
+        }
+      }
     }
   } else if (active_overlay_ == OverlayKind::kTunerRefMenu) {
     static constexpr int kRefs[4] = {432, 440, 442, 444};
@@ -18771,6 +19287,9 @@ void UiRenderer::draw_menu_popup(BLContext& ctx) {
     rows.push_back({"My Uploads", 25, 2, snap_.t3k_source == 2u, false, false, {}});
     rows.push_back({"Local", 25, 3, snap_.t3k_source == 3u, false, false, {}});
   } else if (active_overlay_ == OverlayKind::kT3kAccountMenu) {
+    if (!snap_.t3k_username.empty() && snap_.t3k_username.find('@') == std::string::npos) {
+      rows.push_back({"@" + snap_.t3k_username, 0, -1, false, false, false, {}, true, 0u, -1, {}});
+    }
     rows.push_back({"Refresh Catalog", 26, 0, false, false, false, {}});
     rows.push_back({"Open tone3000.com", 26, 2, false, false, false, {}});
     rows.push_back({"Sign Out", 26, 1, false, true, true, {}});
@@ -18784,8 +19303,13 @@ void UiRenderer::draw_menu_popup(BLContext& ctx) {
     }
     if (tone) {
       const bool is_ir = (tone->format == "ir" || tone->gear == "cab" || tone->gear == "ir" ||
-                          tone->gear == "space");
-      const bool is_pedal = (!is_ir && (tone->gear == "pedal" || tone->gear == "outboard"));
+                          tone->gear == "space" || tone->gear == "spaces");
+      const bool is_reverb_ir =
+          is_ir && (tone->gear == "space" || tone->gear == "spaces" ||
+                    tone->gear == "experimental" || tone->gear == "pedal" ||
+                    tone->gear == "outboard");
+      const bool is_pedal = (!is_ir && (tone->gear == "pedal" || tone->gear == "outboard" ||
+                                        tone->gear == "experimental"));
       const bool is_amp_cab =
           (tone->gear == "amp-cab" || tone->gear == "amp_cab" || tone->gear == "full-rig");
       const bool dual = snap_.dual_enabled;
@@ -18802,8 +19326,15 @@ void UiRenderer::draw_menu_popup(BLContext& ctx) {
           rows.push_back({"Add to Chain B", 27, 4, false, false, false, {}});
         }
       } else if (is_ir) {
-        rows.push_back({"Load into Cab Slot A", 27, 10, false, false, false, {}});
-        rows.push_back({"Load into Cab Slot B", 27, 11, false, false, false, {}});
+        if (is_reverb_ir) {
+          rows.push_back({"Load into Reverb (Post FX)", 27, 14, false, false, false, {}});
+          rows.push_back({"Load into Cab Slot A", 27, 10, false, false, true, {}});
+          rows.push_back({"Load into Cab Slot B", 27, 11, false, false, false, {}});
+        } else {
+          rows.push_back({"Load into Cab Slot A", 27, 10, false, false, false, {}});
+          rows.push_back({"Load into Cab Slot B", 27, 11, false, false, false, {}});
+          rows.push_back({"Load into Reverb (Post FX)", 27, 14, false, false, true, {}});
+        }
         if (dual) {
           rows.push_back({"Load into Chain A (Cab A)", 27, 12, false, false, true, {}});
           rows.push_back({"Load into Chain B (Cab A)", 27, 13, false, false, false, {}});
@@ -18911,7 +19442,7 @@ void UiRenderer::draw_menu_popup(BLContext& ctx) {
                           ? (layout_.editor_canvas.y + 4.0f)
                           : (is_cat_mod_menu ? (kHeaderH + 6.0f) : 8.0f);
   const float max_bot =
-      (is_cat_mod_menu || active_overlay_ == OverlayKind::kSaveMenu ||
+      (is_cat_mod_menu || is_metro_menu || active_overlay_ == OverlayKind::kSaveMenu ||
        active_overlay_ == OverlayKind::kPedalCardMenu)
           ? (layout_.bottombar.y - 8.0f)
           : (layout_.height - 8.0f);
@@ -18994,7 +19525,8 @@ void UiRenderer::draw_menu_popup(BLContext& ctx) {
       continue;
     }
     const bool hov_row = rr.contains(hover_x_, hover_y_);
-    const bool is_update_cta = (r.action_kind == 30 && r.item_index == 0);
+    const bool is_update_cta = (active_overlay_ == OverlayKind::kUiZoomMenu &&
+                                r.action_kind == 30 && r.item_index == 0);
     if (is_update_cta) {
       ctx.fill_round_rect(BLRoundRect(rr.x, rr.y, rr.w, rr.h, 6.0f),
                           rgba(hov_row ? 0x3D5B8DEFu : 0x265B8DEFu));
@@ -19091,7 +19623,12 @@ void UiRenderer::draw_modal(BLContext& ctx) {
   const bool is_t3k_new_rig_confirm = (active_overlay_ == OverlayKind::kT3kNewRigConfirmModal);
   const bool is_update_modal = (active_overlay_ == OverlayKind::kUpdateAvailableModal);
   const bool is_about_modal = (active_overlay_ == OverlayKind::kAboutModal);
-  const bool is_delete_sec_confirm = (active_overlay_ == OverlayKind::kDeleteSectionConfirmModal);
+  const bool is_delete_sec_confirm =
+      (active_overlay_ == OverlayKind::kDeleteSectionConfirmModal ||
+       active_overlay_ == OverlayKind::kConfirmDeleteSavedPedalModal ||
+       active_overlay_ == OverlayKind::kConfirmResetSceneModal ||
+       active_overlay_ == OverlayKind::kConfirmClearLooperModal);
+  const bool is_dirty_preset_switch = (active_overlay_ == OverlayKind::kDirtyPresetSwitchModal);
   const bool is_full_rig_drop = (active_overlay_ == OverlayKind::kFullRigDropModal);
   const bool is_save = (active_overlay_ == OverlayKind::kSaveAsModal);
   const bool is_new_sec = (active_overlay_ == OverlayKind::kNewSectionModal);
@@ -19099,7 +19636,9 @@ void UiRenderer::draw_modal(BLContext& ctx) {
   const bool is_rename_asset = (active_overlay_ == OverlayKind::kRenameAssetModal);
   const bool is_rename_scene = (active_overlay_ == OverlayKind::kRenameSceneModal);
   const bool is_save_extfx_pedal = (active_overlay_ == OverlayKind::kSaveExtFxPedalModal);
-  const bool is_rename_saved_pedal = (active_overlay_ == OverlayKind::kRenameSavedPedalModal);
+  const bool is_rename_saved_pedal =
+      (active_overlay_ == OverlayKind::kRenameSavedPedalModal ||
+       active_overlay_ == OverlayKind::kRenameSlotLabelModal);
   const bool is_knob_val = (active_overlay_ == OverlayKind::kKnobValueModal);
   sync_sidebar_section_order();
   const size_t upd_notes_n = std::min<size_t>(snap_.update_release_notes.size(), 5u);
@@ -19540,12 +20079,56 @@ void UiRenderer::draw_modal(BLContext& ctx) {
     return;
   }
 
+  if (is_dirty_preset_switch) {
+    const std::string cur_lbl = snap_.active_preset_name.empty() ? std::string("current rig")
+                                                                 : snap_.active_preset_name;
+    draw_text_line(ctx, mx + 20.0f, my + 28.0f, "Unsaved Changes", 15.0f, 700, colors::kText, -1);
+    const std::string l1 = "Save changes to \"" + cur_lbl + "\" before switching presets?";
+    draw_text_line(ctx, mx + 20.0f, my + 60.0f, l1.c_str(), 12.5f, 400, colors::kSoft, -1,
+                   mw - 40.0f);
+    const float btn_y = my + mh - 46.0f;
+    layout_.modal_cancel_btn = {mx + 20.0f, btn_y, 76.0f, 30.0f};
+    layout_.modal_discard_btn = {mx + mw - 230.0f, btn_y, 106.0f, 30.0f};
+    layout_.modal_confirm_btn = {mx + mw - 116.0f, btn_y, 96.0f, 30.0f};
+    layout_.modal_input_rect = {};
+    layout_.modal_cat_chips.clear();
+    const bool hov_can = layout_.modal_cancel_btn.contains(hover_x_, hover_y_);
+    ctx.fill_round_rect(BLRoundRect(layout_.modal_cancel_btn.x, btn_y, 76.0f, 30.0f, 6.0f),
+                        rgba(hov_can ? colors::kSel : colors::kControlBg));
+    draw_text_line(ctx, layout_.modal_cancel_btn.x + 38.0f, btn_y + 15.0f, "Cancel", 12.0f, 600,
+                   hov_can ? colors::kText : colors::kSoft, 0);
+    ctx.fill_round_rect(BLRoundRect(layout_.modal_discard_btn.x, btn_y, 106.0f, 30.0f, 6.0f),
+                        rgba(colors::kRedBg));
+    ctx.stroke_round_rect(BLRoundRect(layout_.modal_discard_btn.x + 0.5f, btn_y + 0.5f,
+                                      105.0f, 29.0f, 6.0f), rgba(colors::kRedBorder));
+    draw_text_line(ctx, layout_.modal_discard_btn.x + 53.0f, btn_y + 15.0f, "Discard", 12.0f, 600,
+                   colors::kRedText, 0);
+    ctx.fill_round_rect(BLRoundRect(layout_.modal_confirm_btn.x, btn_y, 96.0f, 30.0f, 6.0f),
+                        rgba(colors::kAcc));
+    draw_text_line(ctx, layout_.modal_confirm_btn.x + 48.0f, btn_y + 15.0f, "Save", 12.0f, 600,
+                   colors::kOnAccent, 0);
+    return;
+  }
+
   if (is_delete_sec_confirm) {
-    const std::string title = "Delete Section \"" + pending_delete_section_ + "\"?";
-    const std::string body = "Moves this folder and its " +
-                             std::to_string(pending_delete_section_count_) +
-                             (pending_delete_section_count_ == 1 ? " preset" : " presets") +
-                             " to Trash.";
+    const bool is_del_pedal = (active_overlay_ == OverlayKind::kConfirmDeleteSavedPedalModal);
+    const bool is_rst_scene = (active_overlay_ == OverlayKind::kConfirmResetSceneModal);
+    const bool is_clr_looper = (active_overlay_ == OverlayKind::kConfirmClearLooperModal);
+    const std::string title =
+        is_clr_looper ? "Clear All Looper Layers?"
+                      : (is_del_pedal ? ("Delete Saved Pedal \"" + context_saved_pedal_name_ + "\"?")
+                                      : (is_rst_scene ? ("Reset Scene " + std::to_string(pending_reset_scene_idx_ + 1) + "?")
+                                                      : ("Delete Section \"" + pending_delete_section_ + "\"?")));
+    const std::string body =
+        is_clr_looper ? "Removes all recorded Looper audio and resets the timeline."
+                      : (is_del_pedal ? "Removes this saved pedal from your library. Active chains stay intact."
+                                      : (is_rst_scene ? "Resets all parameters in this scene to defaults."
+                                                      : ("Moves this folder and its " +
+                                                         std::to_string(pending_delete_section_count_) +
+                                                         (pending_delete_section_count_ == 1 ? " preset" : " presets") +
+                                                         " to Trash.")));
+    const char* action_lbl =
+        is_clr_looper ? "Clear All" : (is_del_pedal ? "Delete" : (is_rst_scene ? "Reset Scene" : "Move to Trash"));
     draw_text_line(ctx, mx + 20.0f, my + 28.0f, title.c_str(), 15.0f, 700, colors::kText, -1,
                    mw - 40.0f);
     draw_text_line(ctx, mx + 20.0f, my + 60.0f, body.c_str(), 12.5f, 400, colors::kSoft, -1,
@@ -19564,7 +20147,7 @@ void UiRenderer::draw_modal(BLContext& ctx) {
                    hov_can ? colors::kText : colors::kSoft, 0);
     ctx.fill_round_rect(BLRoundRect(layout_.modal_discard_btn.x, btn_y, 108.0f, 30.0f, 6.0f),
                         rgba(colors::kRed));
-    draw_text_line(ctx, layout_.modal_discard_btn.x + 54.0f, btn_y + 15.0f, "Move to Trash", 12.0f,
+    draw_text_line(ctx, layout_.modal_discard_btn.x + 54.0f, btn_y + 15.0f, action_lbl, 12.0f,
                    600, colors::kOnAccent, 0);
     return;
   }
@@ -19651,15 +20234,55 @@ void UiRenderer::draw_modal(BLContext& ctx) {
   layout_.modal_tone_chips.clear();
   layout_.modal_new_folder_btn = {};
   if (is_knob_val) {
-    char rng_buf[64]{};
-    std::snprintf(rng_buf, sizeof(rng_buf), "Range: %.2g to %.2g", knob_ctx_.min_val, knob_ctx_.max_val);
+    auto fmt_human = [](double v, char* buf, size_t n) {
+      if (std::abs(v) >= 1000.0 && std::abs(std::round(v) - v) < 0.05) {
+        std::snprintf(buf, n, "%.0f", std::round(v));
+      } else if (std::abs(std::round(v) - v) < 0.005) {
+        std::snprintf(buf, n, "%.0f", std::round(v));
+      } else {
+        std::snprintf(buf, n, "%.2f", v);
+        size_t len = std::strlen(buf);
+        while (len > 0 && buf[len - 1] == '0') buf[--len] = '\0';
+        if (len > 0 && buf[len - 1] == '.') buf[--len] = '\0';
+      }
+    };
+    char bmin[24]{}, bmax[24]{}, rng_buf[64]{};
+    fmt_human(knob_ctx_.min_val, bmin, sizeof(bmin));
+    fmt_human(knob_ctx_.max_val, bmax, sizeof(bmax));
+    std::snprintf(rng_buf, sizeof(rng_buf), "Range: %s to %s", bmin, bmax);
     draw_text_line(ctx, mx + 20.0f, my + 96.0f, rng_buf, 11.5f, 500, colors::kMuted, -1);
   }
   if (is_save) {
     draw_text_line(ctx, mx + 20.0f, my + 98.0f, "Save to", 12.0f, 600, colors::kMuted, -1);
-    float cx = mx + 20.0f, cy = my + 112.0f;
-    const float max_x = mx + mw - 20.0f;
-    const float sec_limit_y = my + mh - 118.0f;
+    // U15: Pin "+ New" next to "Save to" header so it never gets pushed off or clipped
+    {
+      const UiRect nr{mx + mw - 78.0f, my + 86.0f, 58.0f, 22.0f};
+      const bool hov_n = nr.contains(hover_x_, hover_y_);
+      ctx.fill_round_rect(BLRoundRect(nr.x, nr.y, nr.w, nr.h, 11.0f),
+                          rgba(hov_n ? colors::kHoverRow : colors::kControlBg));
+      ctx.stroke_round_rect(BLRoundRect(nr.x + 0.5f, nr.y + 0.5f, nr.w - 1.0f, nr.h - 1.0f, 11.0f),
+                            rgba(hov_n ? colors::kAccBorder : colors::kBorderSubtle));
+      draw_text_line(ctx, nr.x + nr.w * 0.5f, nr.y + nr.h * 0.5f, "+ New", 11.2f, 600,
+                     hov_n ? colors::kText : colors::kMuted, 0);
+      layout_.modal_new_folder_btn = nr;
+    }
+    // U15: Scrollable folder chips area with thin scrollbar when >11 folders exist
+    const float list_top = my + 114.0f;
+    const float sec_limit_y = my + mh - 122.0f;
+    const float list_h = std::max(32.0f, sec_limit_y - list_top);
+    save_as_folder_clip_ = {mx + 16.0f, list_top - 2.0f, mw - 32.0f, list_h + 4.0f};
+    const float max_x = mx + mw - 26.0f;
+    struct ChipLayout {
+      std::string sec;
+      std::string lbl;
+      float x = 0.0f;
+      float y = 0.0f;
+      float w = 0.0f;
+      bool is_builtin = false;
+    };
+    std::vector<ChipLayout> chip_layouts;
+    chip_layouts.reserve(sidebar_section_order_.size());
+    float cx = mx + 20.0f, cy = list_top;
     for (const auto& sec : sidebar_section_order_) {
       const bool is_builtin = is_factory_section_name(sec);
       const std::string lbl = (sec == "Distortion") ? std::string("Dist") : sec;
@@ -19670,49 +20293,51 @@ void UiRenderer::draw_modal(BLContext& ctx) {
         cx = mx + 20.0f;
         cy += 32.0f;
       }
-      if (cy + 26.0f > sec_limit_y) break;
-      const bool sel = (modal_category_ == sec);
-      const UiRect cr{cx, cy, cw, 26.0f};
+      chip_layouts.push_back({sec, lbl, cx, cy, cw, is_builtin});
+      cx += cw + 6.0f;
+    }
+    const float content_h = chip_layouts.empty() ? 0.0f : (chip_layouts.back().y + 28.0f - list_top);
+    save_as_folder_max_scroll_ = std::max(0.0f, content_h - list_h);
+    save_as_folder_scroll_ = std::clamp(save_as_folder_scroll_, 0.0f, save_as_folder_max_scroll_);
+    ctx.save();
+    ctx.clip_to_rect(BLRect(save_as_folder_clip_.x, save_as_folder_clip_.y,
+                            save_as_folder_clip_.w, save_as_folder_clip_.h));
+    for (const auto& cl : chip_layouts) {
+      const float dy = cl.y - save_as_folder_scroll_;
+      if (dy + 26.0f < list_top - 4.0f || dy > sec_limit_y + 4.0f) continue;
+      const bool sel = (modal_category_ == cl.sec);
+      const UiRect cr{cl.x, dy, cl.w, 26.0f};
       ctx.fill_round_rect(BLRoundRect(cr.x, cr.y, cr.w, cr.h, 13.0f),
                           rgba(sel ? colors::kAccBg : colors::kControlBg));
       ctx.stroke_round_rect(BLRoundRect(cr.x + 0.5f, cr.y + 0.5f, cr.w - 1.0f, cr.h - 1.0f, 13.0f),
                             rgba(sel ? colors::kAcc : colors::kBorder));
-      if (is_builtin) {
+      if (cl.is_builtin) {
         ctx.fill_circle(BLCircle(cr.x + 12.5f, cr.y + cr.h * 0.5f, 3.2f),
-                        rgba(preset_cat_dot_color(sec)));
-        draw_text_line(ctx, cr.x + 21.0f, cr.y + cr.h * 0.5f, lbl.c_str(), 12.0f, 600,
+                        rgba(preset_cat_dot_color(cl.sec)));
+        draw_text_line(ctx, cr.x + 21.0f, cr.y + cr.h * 0.5f, cl.lbl.c_str(), 12.0f, 600,
                        sel ? colors::kText : colors::kSoft, -1, cr.w - 28.0f);
       } else {
         draw_icon_folder_outline(ctx, cr.x + 9.0f, cr.y + (cr.h - 10.0f) * 0.5f, 12.0f, 10.0f,
                                  sel ? colors::kAcc2 : colors::kMuted);
-        draw_text_line(ctx, cr.x + 25.0f, cr.y + cr.h * 0.5f, lbl.c_str(), 12.0f, 600,
+        draw_text_line(ctx, cr.x + 25.0f, cr.y + cr.h * 0.5f, cl.lbl.c_str(), 12.0f, 600,
                        sel ? colors::kText : colors::kSoft, -1, cr.w - 32.0f);
       }
-      layout_.modal_cat_chips.push_back({cr, sec, sel});
-      cx += cw + 6.0f;
-    }
-    // Inline + New folder chip right after existing folders
-    {
-      const float new_cw = 66.0f;
-      if (cx + new_cw > max_x && cx > mx + 22.0f) {
-        cx = mx + 20.0f;
-        cy += 32.0f;
-      }
-      if (cy + 26.0f <= sec_limit_y) {
-        const UiRect nr{cx, cy, new_cw, 26.0f};
-        const bool hov_n = nr.contains(hover_x_, hover_y_);
-        ctx.fill_round_rect(BLRoundRect(nr.x, nr.y, nr.w, nr.h, 13.0f),
-                            rgba(hov_n ? colors::kHoverRow : colors::kControlBg));
-        ctx.stroke_round_rect(BLRoundRect(nr.x + 0.5f, nr.y + 0.5f, nr.w - 1.0f, nr.h - 1.0f, 13.0f),
-                              rgba(hov_n ? colors::kAccBorder : colors::kBorderSubtle));
-        draw_text_line(ctx, nr.x + nr.w * 0.5f, nr.y + nr.h * 0.5f, "+ New", 11.8f, 600,
-                       hov_n ? colors::kText : colors::kMuted, 0);
-        layout_.modal_new_folder_btn = nr;
+      if (dy >= list_top - 6.0f && dy + 26.0f <= sec_limit_y + 6.0f) {
+        layout_.modal_cat_chips.push_back({cr, cl.sec, sel});
       }
     }
-
-    // Independent Tone Tag row (especially useful when saving into custom folders)
-    const float tone_hdr_y = cy + 44.0f;
+    ctx.restore();
+    if (save_as_folder_max_scroll_ > 0.5f) {
+      const float sb_x = mx + mw - 18.0f;
+      const float sb_h = std::max(18.0f, list_h * (list_h / content_h));
+      const float sb_y = list_top + (list_h - sb_h) * (save_as_folder_scroll_ / save_as_folder_max_scroll_);
+      ctx.fill_round_rect(BLRoundRect(sb_x, list_top, 3.0f, list_h, 1.5f),
+                          with_alpha(colors::kBorderSubtle, 0.5f));
+      ctx.fill_round_rect(BLRoundRect(sb_x, sb_y, 3.0f, sb_h, 1.5f),
+                          with_alpha(colors::kMuted, 0.75f));
+    }
+    // Independent Tone Tag row (clamped so it never overlaps Cancel/Save buttons)
+    const float tone_hdr_y = std::min(list_top + std::min(content_h, list_h) + 14.0f, my + mh - 104.0f);
     const bool in_custom = !is_factory_section_name(modal_category_);
     draw_text_line(ctx, mx + 20.0f, tone_hdr_y, "Tone", 12.0f, 600, colors::kMuted, -1);
     draw_text_line(ctx, mx + mw - 20.0f, tone_hdr_y,
@@ -20029,10 +20654,10 @@ void UiRenderer::draw_midi_dock(BLContext& ctx) {
     }
     draw_icon_chevron(ctx, od.x + od.w * 0.5f, od.y + od.h * 0.5f, 10.5f, -1,
                       live_below ? colors::kText
-                                 : (midi_dock_base_octave_ > 1 ? colors::kSoft : colors::kDim));
+                                 : (midi_dock_base_octave_ > -1 ? colors::kSoft : colors::kDim));
     draw_icon_chevron(ctx, ou.x + ou.w * 0.5f, ou.y + ou.h * 0.5f, 10.5f, 1,
                       live_above ? colors::kText
-                                 : (midi_dock_base_octave_ < 6 ? colors::kSoft : colors::kDim));
+                                 : (midi_dock_base_octave_ < 8 ? colors::kSoft : colors::kDim));
     if (mapped_below) {
       ctx.fill_circle(BLCircle(od.x + od.w - 4.0f, od.y + 4.5f, 2.0f), rgba(colors::kAcc2));
     }
@@ -20426,14 +21051,17 @@ double UiRenderer::looper_content_bars() const noexcept {
 
 double UiRenderer::looper_max_view_bars() const noexcept {
   const double content = looper_content_bars();
-  return std::clamp(std::max(8.0, content * 2.0), 8.0, 24.0);
+  const double bsmp = std::max(1.0, looper_bar_samples());
+  const double max_engine_bars =
+      (snap_.looper.max_samples > 0u) ? (static_cast<double>(snap_.looper.max_samples) / bsmp) : 24.0;
+  return std::max(24.0, std::max(content, std::ceil(max_engine_bars)));
 }
 
 void UiRenderer::looper_sync_viewport() {
   const double content = looper_content_bars();
   const double max_vb = looper_max_view_bars();
   if (!looper_zoom_user_override_) {
-    looper_view_bars_ = std::clamp(std::max(8.0, content), 8.0, max_vb);
+    looper_view_bars_ = std::clamp(std::max(4.0, content), 4.0, max_vb);
     looper_view_start_bar_ = 0.0;
   } else {
     looper_view_bars_ = std::clamp(looper_view_bars_, 1.0, max_vb);
@@ -21178,8 +21806,12 @@ void UiRenderer::draw_looper_drawer(BLContext& ctx) {
         ctx.set_stroke_width(1.0);
 
         const BLRgba32 wave_col = with_alpha(layer_col, audible ? 0.88f : 0.25f);
+        const float drag_dx = (dragging_this && (looper_clip_drag_mode_ == 1 || looper_clip_drag_mode_ == 6))
+                                  ? (looper_sample_to_x(looper_clip_preview_start_) -
+                                     looper_sample_to_x(looper_clip_orig_start_))
+                                  : 0.0f;
         for (size_t k = 0; k < dsp::LooperSnapshot::kWaveformBins; ++k) {
-          const float bx = wr.x + static_cast<float>(k) * bin_w;
+          const float bx = wr.x + static_cast<float>(k) * bin_w + drag_dx;
           if (bx + bar_draw_w < cr.x + 1.0f || bx > cr.x + cr.w - 1.0f) continue;
           const float pk = std::clamp(lay.peaks[k], 0.0f, 1.0f);
           if (pk < 0.003f) continue;
@@ -21332,12 +21964,13 @@ void UiRenderer::draw_looper_drawer(BLContext& ctx) {
   }
 
   // Playhead across ruler and lanes
-  if (ls.timeline_samples > 0u || is_rec || is_play || is_auto_arm || is_standby) {
+  if (ls.timeline_samples > 0u || ls.playhead_samples > 0u || is_rec || is_play || is_cnt ||
+      is_auto_arm || is_standby) {
     const float raw_phx = looper_sample_to_x(ls.playhead_samples);
     if (raw_phx >= rr.x - 1.0f && raw_phx <= rr.x + rr.w + 1.0f) {
       const float phx = std::clamp(raw_phx, rr.x, rr.x + rr.w - 1.5f);
       const uint32_t ph_col =
-          is_rec ? colors::kRedText : ((is_auto_arm || is_standby) ? colors::kAmber : 0xFFEAE8E4u);
+          is_rec ? colors::kRedText : ((is_cnt || is_auto_arm || is_standby) ? colors::kAmber : 0xFFEAE8E4u);
       ctx.fill_rect(BLRect(phx, rr.y, 1.5f, std::max(0.0f, dr.y + dr.h - rr.y - 1.0f)),
                     rgba(ph_col));
       BLPath head;
@@ -21347,6 +21980,23 @@ void UiRenderer::draw_looper_drawer(BLContext& ctx) {
       head.close();
       ctx.fill_path(head, rgba(ph_col));
     }
+  }
+
+  // Legible centered beat countdown pill during CountIn
+  if (is_cnt && ls.count_in_remaining_beats > 0 && !lr.empty()) {
+    char cbuf[24]{};
+    std::snprintf(cbuf, sizeof(cbuf), "Count-In: %d", ls.count_in_remaining_beats);
+    const float pw = std::max(108.0f, measure_text(cbuf, 14.0f, 700) + 28.0f);
+    const float ph = 34.0f;
+    const float px = rr.x + (rr.w - pw) * 0.5f;
+    const float py = lr.y + std::max(8.0f, (lr.h - ph) * 0.5f);
+    ctx.fill_round_rect(BLRoundRect(px, py, pw, ph, 17.0f), with_alpha(colors::kPop, 0.94f));
+    ctx.set_stroke_width(1.5);
+    ctx.stroke_round_rect(BLRoundRect(px + 0.75f, py + 0.75f, pw - 1.5f, ph - 1.5f, 16.25f),
+                          rgba(colors::kAmber));
+    ctx.set_stroke_width(1.0);
+    draw_text_line(ctx, px + pw * 0.5f, py + ph * 0.5f, cbuf, 14.0f, 700, colors::kAmber, 0,
+                   pw - 16.0f);
   }
 
   // Subtle scrollbar if > viewport
@@ -21900,8 +22550,14 @@ void UiRenderer::draw_tuner_popover(BLContext& ctx) {
       !has_p ? colors::kPopBorder : (in_tune ? colors::kTunerGreen : 0xFF7A7D88);
   ctx.stroke_circle(BLCircle(scale_cx, scale_cy, badge_r), rgba(ring_col));
 
-  const char* note_txt = has_p ? dsp::Tuner::note_name(snap_.tuner_note_index) : "--";
-  draw_text_line(ctx, scale_cx, scale_cy + 0.5f, note_txt, 20.0f, 700,
+  char note_buf[16]{};
+  if (has_p) {
+    std::snprintf(note_buf, sizeof(note_buf), "%s%d",
+                  dsp::Tuner::note_name(snap_.tuner_note_index), snap_.tuner_octave);
+  } else {
+    std::snprintf(note_buf, sizeof(note_buf), "--");
+  }
+  draw_text_line(ctx, scale_cx, scale_cy + 0.5f, note_buf, 19.0f, 700,
                  has_p ? colors::kText : colors::kDim, 0);
 
   // Readout under ring (+0 ct or 146.8 Hz)
@@ -22785,10 +23441,15 @@ void UiRenderer::draw_overlay(BLContext& ctx) {
              active_overlay_ == OverlayKind::kNewSectionModal ||
              active_overlay_ == OverlayKind::kRenameSectionModal ||
              active_overlay_ == OverlayKind::kDeleteSectionConfirmModal ||
+             active_overlay_ == OverlayKind::kDirtyPresetSwitchModal ||
+             active_overlay_ == OverlayKind::kConfirmDeleteSavedPedalModal ||
+             active_overlay_ == OverlayKind::kConfirmResetSceneModal ||
+             active_overlay_ == OverlayKind::kConfirmClearLooperModal ||
              active_overlay_ == OverlayKind::kRenameAssetModal ||
              active_overlay_ == OverlayKind::kRenameSceneModal ||
              active_overlay_ == OverlayKind::kSaveExtFxPedalModal ||
              active_overlay_ == OverlayKind::kRenameSavedPedalModal ||
+             active_overlay_ == OverlayKind::kRenameSlotLabelModal ||
              active_overlay_ == OverlayKind::kKnobValueModal ||
              active_overlay_ == OverlayKind::kFullRigDropModal) {
     draw_modal(ctx);
@@ -23198,7 +23859,11 @@ void UiRenderer::render(BLImage& target, float scale) {
   ctx.scale(safe_scale);
   ctx.fill_all(rgba(colors::kChassis));
 
-  if (spotlight_target_ != SpotlightTarget::kNone) {
+  if (snap_.community_open) {
+    draw_community_workspace(ctx);
+    draw_bottom_bar(ctx, safe_scale);
+    draw_global_header(ctx);
+  } else if (spotlight_target_ != SpotlightTarget::kNone) {
     // True Spotlight Z-Order: dim Header + Rail + Canvas + BottomBar, keep Spotlight drawer & Pedal bright!
     draw_signal_rail(ctx);
     draw_editor_canvas(ctx, safe_scale);
@@ -23268,7 +23933,8 @@ void UiRenderer::render(BLImage& target, float scale) {
   }
 
   // Resizable sidebar divider highlight + snap-to-close overlay
-  if ((sidebar_open_ || sidebar_dragging_) && spotlight_target_ == SpotlightTarget::kNone) {
+  if (!snap_.community_open && (sidebar_open_ || sidebar_dragging_) &&
+      spotlight_target_ == SpotlightTarget::kNone) {
     if (sidebar_dragging_ && sidebar_snap_closing_) {
       const UiRect& sr = layout_.sidebar_rect;
       ctx.save();
@@ -23300,16 +23966,20 @@ void UiRenderer::render(BLImage& target, float scale) {
     }
   }
 
-  draw_drag_drop_overlays(ctx);
-  draw_t3k_drag_overlays(ctx);
+  if (!snap_.community_open) {
+    draw_drag_drop_overlays(ctx);
+    draw_t3k_drag_overlays(ctx);
+  }
 
   // Non-blocking bottom toast for batch NAM/IR import or asset notices
   if (!import_toast_msg_.empty() && now_steady_ms() < import_toast_until_ms_) {
+    const UiRect& toast_anchor =
+        !layout_.editor_canvas.empty() ? layout_.editor_canvas : layout_.looper_drawer_rect;
     const float tw = measure_text(import_toast_msg_.c_str(), 12.5f, 600);
-    const float pw = std::min(layout_.editor_canvas.w - 28.0f, tw + 28.0f);
+    const float pw = std::min(std::max(120.0f, toast_anchor.w - 28.0f), tw + 28.0f);
     const float ph = 32.0f;
-    const float px = layout_.editor_canvas.x + (layout_.editor_canvas.w - pw) * 0.5f;
-    const float py = layout_.editor_canvas.y + layout_.editor_canvas.h - ph - 34.0f;
+    const float px = toast_anchor.x + (toast_anchor.w - pw) * 0.5f;
+    const float py = toast_anchor.y + toast_anchor.h - ph - 34.0f;
     ctx.fill_round_rect(BLRoundRect(px + 2.0f, py + 4.0f, pw, ph, 8.0f), rgba(colors::kShadowDark));
     ctx.fill_round_rect(BLRoundRect(px, py, pw, ph, 8.0f), rgba(colors::kPop));
     ctx.set_stroke_width(1.0);
@@ -23321,6 +23991,7 @@ void UiRenderer::render(BLImage& target, float scale) {
 
   draw_input_coach_callout(ctx);
   draw_overlay(ctx);
+  draw_community_modals(ctx);
 
   // Floating drag ghost when dragging a preset onto the MIDI Keyboard or another section
   if (dragging_preset_midi_ && !drag_preset_name_.empty()) {
@@ -23604,6 +24275,8 @@ void UiRenderer::open_save_as_modal() {
   }
   text_sel_anchor_ = 0;
   text_cursor_ = modal_text_.size();
+  save_as_folder_scroll_ = 0.0f;
+  save_as_folder_max_scroll_ = 0.0f;
   active_overlay_ = OverlayKind::kSaveAsModal;
   build_layout();
 }
@@ -23642,7 +24315,16 @@ void UiRenderer::open_knob_value_modal() {
     cur = param_val(knob_ctx_.param_id);
   }
   char vbuf[48]{};
-  std::snprintf(vbuf, sizeof(vbuf), "%.4g", cur);
+  if (std::abs(cur) >= 100.0 && std::abs(std::round(cur) - cur) < 0.05) {
+    std::snprintf(vbuf, sizeof(vbuf), "%.0f", std::round(cur));
+  } else if (std::abs(std::round(cur) - cur) < 0.005) {
+    std::snprintf(vbuf, sizeof(vbuf), "%.0f", std::round(cur));
+  } else {
+    std::snprintf(vbuf, sizeof(vbuf), "%.2f", cur);
+    size_t len = std::strlen(vbuf);
+    while (len > 0 && vbuf[len - 1] == '0') vbuf[--len] = '\0';
+    if (len > 0 && vbuf[len - 1] == '.') vbuf[--len] = '\0';
+  }
   modal_text_ = vbuf;
   text_sel_anchor_ = 0;
   text_cursor_ = modal_text_.size();
@@ -23659,7 +24341,25 @@ void UiRenderer::copy_slot_settings(int32_t uid) {
   copied_module_.toggles = sl->toggles;
   copied_module_.mode = sl->mode;
   copied_module_.seg = sl->seg;
+  copied_module_.asset_idx = sl->asset_idx;
+  copied_module_.asset_idx_b = sl->asset_idx_b;
+  copied_module_.color_idx = sl->color_idx;
   copied_module_.nam_model_path.clear();
+  // U12: Preserve custom .nam / IR path on copy
+  if (sl->type == dsp::ModuleType::kAmp) {
+    copied_module_.nam_model_path = snap_.custom_amp_nam_path;
+  } else if (sl->type == dsp::ModuleType::kCab) {
+    copied_module_.nam_model_path = snap_.custom_cab_a_ir_path;
+  } else if (sl->type == dsp::ModuleType::kReverb) {
+    copied_module_.nam_model_path = snap_.custom_reverb_ir_path;
+  } else {
+    const int cidx = active_chain().find_index_by_uid(uid);
+    if (cidx >= 0 && cidx < static_cast<int>(dsp::kMaxChainItems)) {
+      copied_module_.nam_model_path = (snap_.dual_enabled && snap_.active_edit_chain == 1)
+                                          ? snap_.slot_b_custom_paths[static_cast<size_t>(cidx)]
+                                          : snap_.slot_custom_paths[static_cast<size_t>(cidx)];
+    }
+  }
   show_import_toast(std::string("Copied ") + module_display_title(sl->type) + " settings");
 }
 
@@ -23670,6 +24370,29 @@ void UiRenderer::paste_slot_settings(int32_t uid) {
   push_chain_undo();
   bridge_->set_slot_mode(uid, copied_module_.mode);
   bridge_->set_slot_seg(uid, copied_module_.seg);
+  if (copied_module_.color_idx <= 6u) {
+    bridge_->set_slot_color(uid, copied_module_.color_idx);
+  }
+  if (!copied_module_.nam_model_path.empty()) {
+    if (sl->type == dsp::ModuleType::kAmp) {
+      bridge_->load_custom_file(CustomSlot::kAmpNam, copied_module_.nam_model_path);
+    } else if (sl->type == dsp::ModuleType::kCab) {
+      bridge_->load_custom_file(CustomSlot::kCabAIr, copied_module_.nam_model_path);
+    } else if (sl->type == dsp::ModuleType::kReverb) {
+      bridge_->load_custom_file(CustomSlot::kReverbIr, copied_module_.nam_model_path);
+    } else {
+      bridge_->set_slot_custom_nam(uid, copied_module_.nam_model_path);
+    }
+  } else if (copied_module_.asset_idx >= 0 &&
+             (sl->type == dsp::ModuleType::kAmp || sl->type == dsp::ModuleType::kCab)) {
+    if (sl->type == dsp::ModuleType::kAmp) {
+      bridge_->clear_custom_file(CustomSlot::kAmpNam);
+      set_param(kParamAmpModel, static_cast<double>(copied_module_.asset_idx));
+    } else {
+      bridge_->clear_custom_file(CustomSlot::kCabAIr);
+      set_param(kParamCabAIr, static_cast<double>(copied_module_.asset_idx));
+    }
+  }
   const auto& desc = dsp::module_desc(sl->type);
   const size_t np = std::min<size_t>(desc.total_param_count, dsp::kMaxSlotParams);
   for (size_t i = 0; i < np; ++i) {
@@ -23697,8 +24420,8 @@ void UiRenderer::move_slot_single_zone(int32_t uid, bool to_post) {
     else if (cab_i >= 0) target_idx = cab_i;
     else target_idx = 0;
   } else {
-    // Move to end of Post FX
-    target_idx = static_cast<int>(ch.count) - 1;
+    // U3: Move to end of Post FX (ch.count avoids off-by-one when leaving FX Loop)
+    target_idx = static_cast<int>(ch.count);
   }
   if (target_idx == src_idx) return;
   push_chain_undo();
@@ -24074,6 +24797,9 @@ void UiRenderer::submit_modal() {
     } else {
       err = "Load a plugin before saving as a pedal.";
     }
+  } else if (active_overlay_ == OverlayKind::kRenameSlotLabelModal) {
+    bridge_->set_slot_custom_label(menu_slot_uid_, trimmed);
+    ok = true;
   } else if (active_overlay_ == OverlayKind::kRenameSavedPedalModal) {
     ok = bridge_->rename_saved_external_pedal(context_saved_pedal_id_, trimmed);
     if (ok) {
@@ -24136,7 +24862,13 @@ void UiRenderer::submit_modal() {
     }
   } else if (active_overlay_ == OverlayKind::kKnobValueModal) {
     char* endp = nullptr;
-    const double parsed = std::strtod(trimmed.c_str(), &endp);
+    double parsed = std::strtod(trimmed.c_str(), &endp);
+    // U9: Support trailing 'k' / 'khz' suffix (e.g. "4k" -> 4000, "1.2kHz" -> 1200)
+    if (endp != trimmed.c_str() && std::isfinite(parsed)) {
+      const char* sfx = endp;
+      while (*sfx == ' ' || *sfx == '\t') ++sfx;
+      if (*sfx == 'k' || *sfx == 'K') parsed *= 1000.0;
+    }
     if (endp != trimmed.c_str() && std::isfinite(parsed)) {
       const double clamped = std::clamp(parsed, knob_ctx_.min_val, knob_ctx_.max_val);
       if (knob_ctx_.slot_param_idx >= 0) {
@@ -24160,8 +24892,18 @@ void UiRenderer::submit_modal() {
     build_layout();
     return;
   }
-  if (!ok) set_preset_error(err.empty() ? "Preset operation failed." : err);
-  else set_preset_error({});
+  if (!ok) {
+    // U16: Keep modal open on error so user sees inline message without losing typed text
+    const std::string msg = err.empty() ? "Preset operation failed." : err;
+    set_preset_error(msg);
+    if (!sidebar_open_ || sidebar_tab_ != SidebarTab::kPresets) {
+      show_import_toast(msg);
+    }
+    sync_from_bridge();
+    build_layout();
+    return;
+  }
+  set_preset_error({});
   active_overlay_ = OverlayKind::kNone;
   sync_from_bridge();
   build_layout();
@@ -24186,7 +24928,19 @@ void UiRenderer::smart_insert_module(dsp::ModuleType type, int gap_idx) {
     int cab_i = ch.find_first_index(dsp::ModuleType::kCab);
     int pos = 0;
     if (d.default_pre) {
-      pos = (amp_i >= 0) ? amp_i : 0;
+      // U1: Compute chain-local visual unit index before Amp (skipping shared Pre-Split slots)
+      int vis_pos = 0;
+      const int anchor_i = (amp_i >= 0) ? amp_i : ((cab_i >= 0) ? cab_i : -1);
+      if (anchor_i >= 0) {
+        for (int i = 0; i < anchor_i && i < static_cast<int>(ch.count); ++i) {
+          if (snap_.dual_enabled && !dsp::is_core_module(ch.slots[static_cast<size_t>(i)].type) &&
+              ch.slots[static_cast<size_t>(i)].shared_bus != 0u) {
+            continue;
+          }
+          ++vis_pos;
+        }
+      }
+      pos = vis_pos;
     } else if (type == dsp::ModuleType::kSwell) {
       // Visual rail gap immediately after Cab (accounts for fused [Amp | Cab] pair)
       if (cab_i >= 0) {
@@ -24383,6 +25137,41 @@ bool UiRenderer::step_unified_asset(SpotlightTarget target, int32_t slot_uid, in
   if (slot) {
     find_slot_chain_info(snap_, slot->uid, cur_custom, amp_nam_p, cab_a_p, cab_b_p, fr_dummy);
   }
+  // T2: If this slot holds a multi-capture TONE3000 tone, step its variations directly
+  if (slot) {
+    std::string t3k_path;
+    if (target == SpotlightTarget::kReverbIr) {
+      t3k_path = (snap_.dual_enabled && snap_.active_edit_chain == 1) ? snap_.custom_b_reverb_ir_path
+                                                                      : snap_.custom_reverb_ir_path;
+    } else if (target == SpotlightTarget::kAmpModel) {
+      t3k_path = (snap_.dual_enabled && snap_.active_edit_chain == 1) ? snap_.custom_b_amp_nam_path
+                                                                      : snap_.custom_amp_nam_path;
+    } else if (target == SpotlightTarget::kCabAIr) {
+      t3k_path = (snap_.dual_enabled && snap_.active_edit_chain == 1) ? snap_.custom_b_cab_a_ir_path
+                                                                      : snap_.custom_cab_a_ir_path;
+    } else if (target == SpotlightTarget::kCabBIr) {
+      t3k_path = (snap_.dual_enabled && snap_.active_edit_chain == 1) ? snap_.custom_b_cab_b_ir_path
+                                                                      : snap_.custom_cab_b_ir_path;
+    } else if (!cur_custom.empty()) {
+      t3k_path = cur_custom;
+    }
+    if (!t3k_path.empty()) {
+      std::error_code ec;
+      std::filesystem::path mp(t3k_path);
+      mp += ".t3kmeta";
+      if (std::filesystem::exists(mp, ec)) {
+        std::ifstream mfs(mp, std::ios::binary);
+        const auto mj = nlohmann::json::parse(mfs, nullptr, false);
+        if (mj.is_object() && !mj.value("tone_id", std::string()).empty() &&
+            mj.value("models_count", 0) > 1) {
+          t3k_pre_load_undo_ = capture_chain_undo_entry();
+          t3k_undo_armed_ = true;
+          bridge_->t3k_step_slot_variation(slot_uid, dir);
+          return true;
+        }
+      }
+    }
+  }
   const std::string& amp_nam = amp_nam_p ? *amp_nam_p : snap_.custom_amp_nam_name;
   const std::string& cab_a_ir = cab_a_p ? *cab_a_p : snap_.custom_cab_a_ir_name;
   const std::string& cab_b_ir = cab_b_p ? *cab_b_p : snap_.custom_cab_b_ir_name;
@@ -24468,7 +25257,9 @@ bool UiRenderer::step_unified_asset(SpotlightTarget target, int32_t slot_uid, in
       list.push_back({-1, true, false, cur_custom == u.full_path, u.full_path});
     }
   } else if (target == SpotlightTarget::kNamPedal) {
+    // T2: Skip cab NAMs when stepping NAM Pedal locally
     for (const auto& u : snap_.user_nams) {
+      if (u.is_cab_nam) continue;
       list.push_back({-1, true, false, cur_custom == u.full_path, u.full_path});
     }
   }
@@ -24792,7 +25583,9 @@ void UiRenderer::execute_menu_action(const UiMenuItemHit& item) {
       }
       return;
     } else if (item.item_index == 28) {
+      const std::string del_name = snap_.active_preset_name;
       if (!bridge_->delete_user_preset(snap_.active_preset_id, err)) set_preset_error(err);
+      else show_import_toast("Moved \"" + del_name + "\" to Trash");
       sync_from_bridge();
       active_overlay_ = OverlayKind::kNone;
       build_layout();
@@ -24846,7 +25639,11 @@ void UiRenderer::execute_menu_action(const UiMenuItemHit& item) {
       if (!bridge_->duplicate_preset(context_preset_id_, err)) set_preset_error(err);
       sync_from_bridge();
     } else if (item.item_index == 12) {
+      std::string del_name = (context_preset_id_ == snap_.active_preset_id && !snap_.active_preset_name.empty())
+                                 ? snap_.active_preset_name
+                                 : std::string("preset");
       if (!bridge_->delete_user_preset(context_preset_id_, err)) set_preset_error(err);
+      else show_import_toast("Moved \"" + del_name + "\" to Trash");
       sync_from_bridge();
     } else if (item.item_index == 13) {
       active_overlay_ = OverlayKind::kPresetMoveSubmenu;
@@ -24888,13 +25685,15 @@ void UiRenderer::execute_menu_action(const UiMenuItemHit& item) {
       }
     } else if (item.item_index == 30) {
       active_overlay_ = OverlayKind::kNone;
-      if (!context_preset_id_.empty() && context_preset_id_ != snap_.active_preset_id) {
-        push_chain_undo();
-        bridge_->select_preset_by_id(context_preset_id_);
-        sync_from_bridge();
-      }
+      // U21: Export non-active preset .namrig without hijacking the live rig
       std::string bname;
-      if (bridge_->request_export_rig_bundle_dialog(bname, err)) {
+      if (!context_preset_id_.empty() && context_preset_id_ != snap_.active_preset_id) {
+        if (bridge_->request_export_rig_bundle_dialog_for_preset(context_preset_id_, bname, err)) {
+          show_import_toast("Exported " + bname);
+        } else if (!err.empty()) {
+          set_preset_error(err);
+        }
+      } else if (bridge_->request_export_rig_bundle_dialog(bname, err)) {
         show_import_toast("Exported " + bname);
       } else if (!err.empty()) {
         set_preset_error(err);
@@ -24933,16 +25732,17 @@ void UiRenderer::execute_menu_action(const UiMenuItemHit& item) {
     if (item.item_index == 0) {
       push_chain_undo();
       if (context_asset_is_ir_) {
-        const CustomSlot cs =
-            (spotlight_target_ == SpotlightTarget::kCabBIr) ? CustomSlot::kCabBIr
-                                                             : CustomSlot::kCabAIr;
-        if (cs == CustomSlot::kCabBIr) bridge_->set_slot_cab_b_enabled(true);
-        bridge_->load_custom_file(cs, context_asset_path_);
+        // U7: "Load into Cab A" always targets Cab A (never hijack into Cab B)
+        bridge_->load_custom_file(CustomSlot::kCabAIr, context_asset_path_);
       } else if (spotlight_target_ == SpotlightTarget::kAmpModel) {
         bridge_->load_custom_file(CustomSlot::kAmpNam, context_asset_path_);
       } else {
         bridge_->set_slot_custom_nam(spotlight_slot_uid_, context_asset_path_);
       }
+      sync_from_bridge();
+    } else if (item.item_index == 9 && context_asset_is_ir_) {
+      push_chain_undo();
+      bridge_->load_custom_file(CustomSlot::kReverbIr, context_asset_path_);
       sync_from_bridge();
     } else if (item.item_index == 1 && context_asset_is_ir_) {
       push_chain_undo();
@@ -25045,6 +25845,62 @@ void UiRenderer::execute_menu_action(const UiMenuItemHit& item) {
     } else if (item.item_index == 16) {
       color_menu_for_saved_pedal_ = false;
       active_overlay_ = OverlayKind::kExtFxColorSubmenu;
+      build_layout();
+      return;
+    } else if (item.item_index == 18 && bridge_) {
+      // T1: Open this slot's TONE3000 pack directly in the sidebar
+      std::string spath;
+      if (const auto* sl = find_slot_by_uid(menu_slot_uid_)) {
+        if (sl->type == dsp::ModuleType::kReverb) spath = snap_.custom_reverb_ir_path;
+        else if (sl->type == dsp::ModuleType::kAmp) spath = snap_.custom_amp_nam_path;
+        else if (sl->type == dsp::ModuleType::kCab) spath = snap_.custom_cab_a_ir_path;
+        else {
+          const int cidx = active_chain().find_index_by_uid(sl->uid);
+          if (cidx >= 0 && cidx < static_cast<int>(dsp::kMaxChainItems)) {
+            spath = (snap_.dual_enabled && snap_.active_edit_chain == 1)
+                        ? snap_.slot_b_custom_paths[static_cast<size_t>(cidx)]
+                        : snap_.slot_custom_paths[static_cast<size_t>(cidx)];
+          }
+        }
+      }
+      if (!spath.empty()) {
+        std::error_code ec;
+        std::filesystem::path mp(spath);
+        mp += ".t3kmeta";
+        if (std::filesystem::exists(mp, ec)) {
+          std::ifstream mfs(mp, std::ios::binary);
+          const auto mj = nlohmann::json::parse(mfs, nullptr, false);
+          if (mj.is_object()) {
+            const std::string tid = mj.value("tone_id", std::string());
+            const std::string mid = mj.value("model_id", mj.value("variant_id", std::string()));
+            if (!tid.empty()) {
+              sidebar_open_ = true;
+              sidebar_tab_ = SidebarTab::kTone3000;
+              bridge_->set_sidebar_open(true);
+              bridge_->t3k_open_tone_by_id(tid, mid);
+              sync_from_bridge();
+              build_layout();
+              active_overlay_ = OverlayKind::kNone;
+              return;
+            }
+          }
+        }
+      }
+    } else if (item.item_index == 19 && bridge_) {
+      std::string cur_lbl;
+      if (const auto* sl = find_slot_by_uid(menu_slot_uid_)) {
+        const int cidx = active_chain().find_index_by_uid(sl->uid);
+        if (cidx >= 0 && cidx < static_cast<int>(dsp::kMaxChainItems)) {
+          cur_lbl = (snap_.dual_enabled && snap_.active_edit_chain == 1)
+                        ? snap_.slot_b_custom_labels[static_cast<size_t>(cidx)]
+                        : snap_.slot_custom_labels[static_cast<size_t>(cidx)];
+        }
+        if (cur_lbl.empty()) cur_lbl = module_display_title(sl->type);
+      }
+      modal_text_ = cur_lbl;
+      text_cursor_ = modal_text_.size();
+      text_sel_anchor_ = 0;
+      active_overlay_ = OverlayKind::kRenameSlotLabelModal;
       build_layout();
       return;
     } else if (item.item_index == 17 && bridge_) {
@@ -25613,8 +26469,10 @@ void UiRenderer::execute_menu_action(const UiMenuItemHit& item) {
       bridge_->start_midi_learn_action(kind, "Scene " + std::to_string(target + 1));
       active_overlay_ = OverlayKind::kNone;
     } else if (item.item_index == 4) {
-      bridge_->reset_scene(target);
-      active_overlay_ = OverlayKind::kNone;
+      pending_reset_scene_idx_ = target;
+      active_overlay_ = OverlayKind::kConfirmResetSceneModal;
+      build_layout();
+      return;
     } else if (item.item_index == 6) {
       save_scene_idx_ = target;
       const std::string& sc_name = snap_.scene_names[static_cast<size_t>(target)];
@@ -25691,10 +26549,11 @@ void UiRenderer::execute_menu_action(const UiMenuItemHit& item) {
       build_layout();
       ensure_selected_tile_visible();
     } else if (item.item_index == 1) {
-      bridge_->delete_saved_external_pedal(pid);
-      show_import_toast("Deleted \"" + pname + "\"");
-      sync_from_bridge();
+      context_saved_pedal_id_ = pid;
+      context_saved_pedal_name_ = pname;
+      active_overlay_ = OverlayKind::kConfirmDeleteSavedPedalModal;
       build_layout();
+      return;
     } else if (item.item_index == 2) {
       modal_text_ = pname;
       text_cursor_ = modal_text_.size();
@@ -25721,8 +26580,15 @@ void UiRenderer::execute_menu_action(const UiMenuItemHit& item) {
       bridge_->set_saved_external_pedal_color(context_saved_pedal_id_,
                                               static_cast<uint8_t>(item.item_index));
       color_menu_for_saved_pedal_ = false;
-    } else {
-      bridge_->set_external_pedal_color(menu_slot_uid_, static_cast<uint8_t>(item.item_index));
+    } else if (const auto* sl = find_slot_by_uid(menu_slot_uid_)) {
+      if (sl->type == dsp::ModuleType::kExternalFx) {
+        bridge_->set_external_pedal_color(menu_slot_uid_, static_cast<uint8_t>(item.item_index));
+      } else {
+        const uint8_t next_col = (item.item_index == 99)
+                                     ? 0u
+                                     : static_cast<uint8_t>((item.item_index % 6) + 1);
+        bridge_->set_slot_color(menu_slot_uid_, next_col);
+      }
     }
     sync_from_bridge();
     build_layout();
@@ -25817,7 +26683,14 @@ void UiRenderer::execute_menu_action(const UiMenuItemHit& item) {
         bridge_->t3k_load_variant(tid, mid, 1u, -2);
       } else if (idx == 13) {
         t3k_auditioned_ids_.insert(tid);
+        t3k_pre_load_undo_ = capture_chain_undo_entry();
+        t3k_undo_armed_ = true;
         bridge_->t3k_load_variant(tid, mid, 1u, -3);
+      } else if (idx == 14) {
+        t3k_auditioned_ids_.insert(tid);
+        t3k_pre_load_undo_ = capture_chain_undo_entry();
+        t3k_undo_armed_ = true;
+        bridge_->t3k_load_variant(tid, mid, 9u, -1);
       } else if (idx == 20) {
         t3k_auditioned_ids_.insert(tid);
         bridge_->t3k_load_variant(tid, mid, 0xFFu, -1);
@@ -25864,8 +26737,11 @@ void UiRenderer::update_cursor_hint(float x, float y, uint32_t mods) {
     cursor_hint_ = UiCursorHint::kResizeNwSe;
     return;
   }
+  if (active_overlay_ == OverlayKind::kNone && update_community_cursor_hint(x, y)) {
+    return;
+  }
   if (sidebar_dragging_ ||
-      (active_overlay_ == OverlayKind::kNone && !midi_dock_open_ &&
+      (!snap_.community_open && active_overlay_ == OverlayKind::kNone && !midi_dock_open_ &&
        !layout_.sidebar_resize_handle.empty() && layout_.sidebar_resize_handle.contains(x, y))) {
     cursor_hint_ = UiCursorHint::kResizeEw;
     return;
@@ -25911,13 +26787,13 @@ void UiRenderer::update_cursor_hint(float x, float y, uint32_t mods) {
     for (const auto& lh : layout_.looper_lanes) {
       for (int hi = 0; hi < lh.clip_count; ++hi) {
         const auto& ch = lh.clips[static_cast<size_t>(hi)];
+        if (ch.take_badge_rect.contains(x, y) || ch.clip_rect.contains(x, y)) {
+          cursor_hint_ = UiCursorHint::kPointer;
+          return;
+        }
         if (ch.trim_left_rect.contains(x, y) || ch.trim_right_rect.contains(x, y) ||
             ch.fade_in_handle.contains(x, y) || ch.fade_out_handle.contains(x, y)) {
           cursor_hint_ = UiCursorHint::kResizeEw;
-          return;
-        }
-        if (ch.take_badge_rect.contains(x, y) || ch.clip_rect.contains(x, y)) {
-          cursor_hint_ = UiCursorHint::kPointer;
           return;
         }
       }
@@ -26356,6 +27232,9 @@ bool UiRenderer::on_pointer_down(float x, float y, uint32_t button, uint32_t mod
 
   // Middle-mouse button (mousewheel press + drag) handscroll pan
   if (button == 3u && active_overlay_ == OverlayKind::kNone) {
+    if (snap_.community_open || snap_.community_modal != 0u) {
+      return true;
+    }
     if (snap_.looper_open &&
         (layout_.looper_lanes_rect.contains(x, y) || layout_.looper_ruler_rect.contains(x, y))) {
       handscroll_zone_ = 3u;
@@ -26385,6 +27264,11 @@ bool UiRenderer::on_pointer_down(float x, float y, uint32_t button, uint32_t mod
       return true;
     }
     return false;
+  }
+
+  // 0. Community header, Live Audition bar, modals & workspace
+  if (active_overlay_ == OverlayKind::kNone && handle_community_pointer_down(x, y, button, mods)) {
+    return true;
   }
 
   // 1. Modals consume all clicks
@@ -26476,7 +27360,7 @@ bool UiRenderer::on_pointer_down(float x, float y, uint32_t button, uint32_t mod
           } else if (it.value2 == 1) {
             bridge_->looper_set_click_mode(it.value);
           } else if (it.value2 == 2) {
-            bridge_->looper_set_sync_bpm(!snap_.looper.sync_bpm_to_global);
+            bridge_->set_tempo_follow_host(!snap_.tempo_follow_host);
           }
         } else if (active_overlay_ == OverlayKind::kLooperLoopLenPopover) {
           if (it.value2 == 0) {
@@ -26494,9 +27378,18 @@ bool UiRenderer::on_pointer_down(float x, float y, uint32_t button, uint32_t mod
           }
         } else if (active_overlay_ == OverlayKind::kLooperMorePopover) {
           if (it.value == 1) {
+            if (snap_.looper.timeline_samples > 0u) {
+              active_overlay_ = OverlayKind::kConfirmClearLooperModal;
+              build_layout();
+              return true;
+            }
             looper_clip_selected_layer_ = -1;
             bridge_->looper_clear_all();
             looper_fit_view_to_content();
+          } else if (it.value == 2) {
+            bridge_->looper_set_auto_layer(!snap_.looper.auto_layer);
+          } else if (it.value == 3) {
+            looper_snap_enabled_ = !looper_snap_enabled_;
           }
         } else if (active_overlay_ == OverlayKind::kLooperTakePopover) {
           bridge_->looper_set_active_take(it.value2, it.value);
@@ -26514,8 +27407,15 @@ bool UiRenderer::on_pointer_down(float x, float y, uint32_t button, uint32_t mod
                                     ? lay.clips[static_cast<size_t>(ci)].preset_name.data()
                                     : lay.preset_name.data();
             if (pid[0] != '\0') {
+              const std::string target_pid = pid;
+              if (snap_.preset_dirty && target_pid != snap_.active_preset_id) {
+                pending_preset_switch_id_ = target_pid;
+                active_overlay_ = OverlayKind::kDirtyPresetSwitchModal;
+                build_layout();
+                return true;
+              }
               push_chain_undo();
-              bridge_->select_preset_by_id(pid);
+              bridge_->select_preset_by_id(target_pid);
               show_import_toast(std::string("Recalled tone: ") + pname);
             }
           } else if (it.value == 0) {
@@ -26547,6 +27447,9 @@ bool UiRenderer::on_pointer_down(float x, float y, uint32_t button, uint32_t mod
           } else if (it.value == 3) {
             bridge_->tap_tempo();
             tap_flash_until_ms_ = now_steady_ms() + 160u;
+            sync_from_bridge();
+            build_layout();
+            return true;
           } else if (it.value == 4) {
             bridge_->set_metronome_bpm(120.0f);
           }
@@ -26554,13 +27457,20 @@ bool UiRenderer::on_pointer_down(float x, float y, uint32_t button, uint32_t mod
           const int li = it.value2;
           const auto& lay = snap_.looper.layers[static_cast<size_t>(li)];
           if (it.value == 1 && lay.preset_id[0] != '\0') {
+            const std::string target_pid = lay.preset_id.data();
+            if (snap_.preset_dirty && target_pid != snap_.active_preset_id) {
+              pending_preset_switch_id_ = target_pid;
+              active_overlay_ = OverlayKind::kDirtyPresetSwitchModal;
+              build_layout();
+              return true;
+            }
             push_chain_undo();
-            bridge_->select_preset_by_id(lay.preset_id.data());
+            bridge_->select_preset_by_id(target_pid);
             show_import_toast(std::string("Recalled tone: ") + lay.preset_name.data());
           } else if (it.value == 2) {
             looper_clip_selected_layer_ = -1;
             looper_clip_selected_clip_ = -1;
-            bridge_->looper_delete_clip(li);
+            bridge_->looper_clear_layer(li);
           } else if (it.value == 3) {
             looper_clip_selected_layer_ = -1;
             looper_clip_selected_clip_ = -1;
@@ -26691,12 +27601,17 @@ bool UiRenderer::on_pointer_down(float x, float y, uint32_t button, uint32_t mod
   if (active_overlay_ == OverlayKind::kNewBlankConfirmModal ||
       active_overlay_ == OverlayKind::kRestoreFactoryConfirmModal ||
       active_overlay_ == OverlayKind::kDeleteSectionConfirmModal ||
+      active_overlay_ == OverlayKind::kDirtyPresetSwitchModal ||
+      active_overlay_ == OverlayKind::kConfirmDeleteSavedPedalModal ||
+      active_overlay_ == OverlayKind::kConfirmResetSceneModal ||
+      active_overlay_ == OverlayKind::kConfirmClearLooperModal ||
       active_overlay_ == OverlayKind::kSaveAsModal ||
       active_overlay_ == OverlayKind::kRenameModal ||
       active_overlay_ == OverlayKind::kRenameAssetModal ||
       active_overlay_ == OverlayKind::kRenameSceneModal ||
              active_overlay_ == OverlayKind::kSaveExtFxPedalModal ||
              active_overlay_ == OverlayKind::kRenameSavedPedalModal ||
+             active_overlay_ == OverlayKind::kRenameSlotLabelModal ||
       active_overlay_ == OverlayKind::kRenameSectionModal ||
       active_overlay_ == OverlayKind::kKnobValueModal ||
       active_overlay_ == OverlayKind::kNewSectionModal) {
@@ -26727,7 +27642,50 @@ bool UiRenderer::on_pointer_down(float x, float y, uint32_t button, uint32_t mod
     if (layout_.modal_discard_btn.contains(x, y)) {
       const bool is_restore = (active_overlay_ == OverlayKind::kRestoreFactoryConfirmModal);
       const bool is_del_sec = (active_overlay_ == OverlayKind::kDeleteSectionConfirmModal);
+      const bool is_del_pedal = (active_overlay_ == OverlayKind::kConfirmDeleteSavedPedalModal);
+      const bool is_rst_scene = (active_overlay_ == OverlayKind::kConfirmResetSceneModal);
+      const bool is_clr_looper = (active_overlay_ == OverlayKind::kConfirmClearLooperModal);
+      const bool is_dirty_sw = (active_overlay_ == OverlayKind::kDirtyPresetSwitchModal);
       active_overlay_ = OverlayKind::kNone;
+      if (is_clr_looper && bridge_) {
+        looper_clip_selected_layer_ = -1;
+        looper_clip_selected_clip_ = -1;
+        bridge_->looper_clear_all();
+        looper_fit_view_to_content();
+        sync_from_bridge();
+        build_layout();
+        return true;
+      }
+      if (is_dirty_sw && bridge_) {
+        const std::string tgt = pending_preset_switch_id_;
+        pending_preset_switch_id_.clear();
+        if (!tgt.empty()) {
+          push_chain_undo();
+          bridge_->select_preset_by_id(tgt);
+          sync_from_bridge();
+          build_layout();
+        }
+        return true;
+      }
+      if (is_del_pedal && bridge_) {
+        const std::string pid = context_saved_pedal_id_;
+        const std::string pname = context_saved_pedal_name_;
+        bridge_->delete_saved_external_pedal(pid);
+        show_import_toast("Deleted \"" + pname + "\"");
+        sync_from_bridge();
+        build_layout();
+        return true;
+      }
+      if (is_rst_scene && bridge_) {
+        if (pending_reset_scene_idx_ >= 0) {
+          push_chain_undo();
+          bridge_->reset_scene(pending_reset_scene_idx_);
+          pending_reset_scene_idx_ = -1;
+          sync_from_bridge();
+          build_layout();
+        }
+        return true;
+      }
       if (is_restore && bridge_) {
         std::string err;
         if (!bridge_->restore_factory_defaults(err)) set_preset_error(err);
@@ -26756,6 +27714,26 @@ bool UiRenderer::on_pointer_down(float x, float y, uint32_t button, uint32_t mod
       return true;
     }
     if (layout_.modal_confirm_btn.contains(x, y)) {
+      if (active_overlay_ == OverlayKind::kDirtyPresetSwitchModal && bridge_) {
+        const std::string tgt = pending_preset_switch_id_;
+        pending_preset_switch_id_.clear();
+        std::string err;
+        if (!snap_.active_preset_id.empty() && !snap_.active_preset_is_factory) {
+          if (bridge_->save_active_user_preset(err) && !tgt.empty()) {
+            push_chain_undo();
+            bridge_->select_preset_by_id(tgt);
+          } else if (!err.empty()) {
+            set_preset_error(err);
+          }
+          active_overlay_ = OverlayKind::kNone;
+          sync_from_bridge();
+          build_layout();
+          return true;
+        }
+        // Factory/untitled: route to Save As modal
+        open_save_as_modal();
+        return true;
+      }
       submit_modal();
       return true;
     }
@@ -27152,7 +28130,9 @@ bool UiRenderer::on_pointer_down(float x, float y, uint32_t button, uint32_t mod
         }
         if (can_del && !snap_.active_preset_id.empty() && snap_.active_preset_id != "blank") {
           std::string err;
-          if (!bridge_->delete_user_preset(snap_.active_preset_id, err)) set_preset_error(err);
+          const std::string del_name = snap_.active_preset_name;
+      if (!bridge_->delete_user_preset(snap_.active_preset_id, err)) set_preset_error(err);
+      else show_import_toast("Moved \"" + del_name + "\" to Trash");
           sync_from_bridge();
           active_overlay_ = OverlayKind::kNone;
           build_layout();
@@ -27181,7 +28161,14 @@ bool UiRenderer::on_pointer_down(float x, float y, uint32_t button, uint32_t mod
             if (bridge_) {
               push_chain_undo();
               set_preset_error({});
-              bridge_->select_preset_by_id(pr.preset_id);
+              if (snap_.preset_dirty && pr.preset_id != snap_.active_preset_id) {
+              pending_preset_switch_id_ = pr.preset_id;
+              active_overlay_ = OverlayKind::kDirtyPresetSwitchModal;
+              build_layout();
+              return true;
+            }
+            push_chain_undo();
+            bridge_->select_preset_by_id(pr.preset_id);
               active_overlay_ = OverlayKind::kNone;
               sync_from_bridge();
               ensure_valid_selection();
@@ -27368,13 +28355,6 @@ bool UiRenderer::on_pointer_down(float x, float y, uint32_t button, uint32_t mod
             return true;
           }
         }
-      }
-      if (button == 2u && layout_.preset_list_rect.contains(x, y)) {
-        context_section_name_.clear();
-        menu_anchor_ = {x, y - 28.0f, 160.0f, 28.0f};
-        active_overlay_ = OverlayKind::kSidebarSectionContextMenu;
-        build_layout();
-        return true;
       }
       return true;
     }
@@ -27576,6 +28556,16 @@ bool UiRenderer::on_pointer_down(float x, float y, uint32_t button, uint32_t mod
           sync_from_bridge();
           return true;
         }
+        if (layout_.tuner_pop_ref_btn.contains(x, y)) {
+          active_overlay_ = OverlayKind::kTunerRefMenu;
+          build_layout();
+          return true;
+        }
+      }
+      if (button == 2u && layout_.tuner_pop_ref_btn.contains(x, y)) {
+        active_overlay_ = OverlayKind::kTunerRefMenu;
+        build_layout();
+        return true;
       }
       return true;
     }
@@ -28216,7 +29206,7 @@ bool UiRenderer::on_pointer_down(float x, float y, uint32_t button, uint32_t mod
     if (layout_.input_coach_never_btn.contains(x, y)) {
       coach_dismissed_mask_ |= 0xFFu;
       if (bridge_) {
-        bridge_->set_input_coach_suppressed(true);
+        bridge_->set_input_coach_disabled_permanently(true);
         bridge_->reset_input_coach();
       }
       sync_from_bridge();
@@ -28258,7 +29248,12 @@ bool UiRenderer::on_pointer_down(float x, float y, uint32_t button, uint32_t mod
   // 4c. Permanent 34px Global Top Header (◧ NamStage | < • Preset* ▾ > ☆ Save ▾ | ↩ ↪)
   if (layout_.global_header.contains(x, y)) {
     if (button == 1u && layout_.hdr_sidebar_toggle_btn.contains(x, y)) {
-      sidebar_open_ = !sidebar_open_;
+      if (t3k_expanded_) {
+      t3k_expanded_ = false;
+      build_layout();
+      return true;
+    }
+    sidebar_open_ = !sidebar_open_;
       if (sidebar_open_) {
         sidebar_width_ = std::clamp(last_open_sidebar_w_, kSidebarMinW, kSidebarMaxW);
       }
@@ -28293,7 +29288,15 @@ bool UiRenderer::on_pointer_down(float x, float y, uint32_t button, uint32_t mod
         const int nxt = (cur < 0) ? 0 : ((cur + dir + n) % n);
         push_chain_undo();
         set_preset_error({});
-        bridge_->select_preset_by_id(filtered[static_cast<size_t>(nxt)]->id);
+        const std::string target_pid = filtered[static_cast<size_t>(nxt)]->id;
+        if (snap_.preset_dirty && target_pid != snap_.active_preset_id) {
+          pending_preset_switch_id_ = target_pid;
+          active_overlay_ = OverlayKind::kDirtyPresetSwitchModal;
+          build_layout();
+          return true;
+        }
+        push_chain_undo();
+        bridge_->select_preset_by_id(target_pid);
         sync_from_bridge();
         build_layout();
         ensure_active_preset_visible();
@@ -28329,7 +29332,8 @@ bool UiRenderer::on_pointer_down(float x, float y, uint32_t button, uint32_t mod
         return true;
       }
     }
-    if (button == 1u && layout_.preset_hdr_fav_btn.contains(x, y) && bridge_) {
+    if (button == 1u && !snap_.community_auditioning && layout_.preset_hdr_fav_btn.contains(x, y) &&
+        bridge_) {
       if (!snap_.active_preset_id.empty() && snap_.active_preset_id != "blank") {
         bridge_->toggle_preset_favorite(snap_.active_preset_id);
         sync_from_bridge();
@@ -28337,7 +29341,8 @@ bool UiRenderer::on_pointer_down(float x, float y, uint32_t button, uint32_t mod
       }
       return true;
     }
-    if (button == 1u && layout_.preset_save_btn.contains(x, y) && bridge_) {
+    if (button == 1u && !snap_.community_auditioning && layout_.preset_save_btn.contains(x, y) &&
+        bridge_) {
       if (snap_.active_preset_id.empty() || snap_.active_preset_id == "blank") {
         open_save_as_modal();
       } else {
@@ -28352,7 +29357,8 @@ bool UiRenderer::on_pointer_down(float x, float y, uint32_t button, uint32_t mod
       }
       return true;
     }
-    if (button == 1u && layout_.preset_save_caret_btn.contains(x, y)) {
+    if (button == 1u && !snap_.community_auditioning &&
+        layout_.preset_save_caret_btn.contains(x, y)) {
       menu_anchor_ = {layout_.preset_hdr_fav_btn.x, layout_.preset_save_btn.y,
                       (layout_.preset_save_caret_btn.x + layout_.preset_save_caret_btn.w) -
                           layout_.preset_hdr_fav_btn.x,
@@ -28363,7 +29369,8 @@ bool UiRenderer::on_pointer_down(float x, float y, uint32_t button, uint32_t mod
       build_layout();
       return true;
     }
-    if (button == 1u && layout_.preset_new_blank_btn.contains(x, y)) {
+    if (button == 1u && !snap_.community_auditioning &&
+        layout_.preset_new_blank_btn.contains(x, y)) {
       if (snap_.preset_dirty) {
         active_overlay_ = OverlayKind::kNewBlankConfirmModal;
         build_layout();
@@ -28392,8 +29399,9 @@ bool UiRenderer::on_pointer_down(float x, float y, uint32_t button, uint32_t mod
   }
 
   // 4d. Resizable Sidebar right-edge handle (drag 205..360, <150 snap-to-close, double-click resets 259)
-  if (button == 1u && active_overlay_ == OverlayKind::kNone && !midi_dock_open_ &&
-      !layout_.sidebar_resize_handle.empty() && layout_.sidebar_resize_handle.contains(x, y)) {
+  if (button == 1u && !snap_.community_open && active_overlay_ == OverlayKind::kNone &&
+      !midi_dock_open_ && !layout_.sidebar_resize_handle.empty() &&
+      layout_.sidebar_resize_handle.contains(x, y)) {
     if ((time_sec - last_click_sidebar_divider_time_) < 0.35) {
       sidebar_width_ = kSidebarDefaultW;
       last_open_sidebar_w_ = kSidebarDefaultW;
@@ -28460,7 +29468,15 @@ bool UiRenderer::on_pointer_down(float x, float y, uint32_t button, uint32_t mod
           const int nxt = (cur < 0) ? 0 : ((cur + dir + n) % n);
           push_chain_undo();
           set_preset_error({});
-          bridge_->select_preset_by_id(filtered[static_cast<size_t>(nxt)]->id);
+          const std::string target_pid = filtered[static_cast<size_t>(nxt)]->id;
+        if (snap_.preset_dirty && target_pid != snap_.active_preset_id) {
+          pending_preset_switch_id_ = target_pid;
+          active_overlay_ = OverlayKind::kDirtyPresetSwitchModal;
+          build_layout();
+          return true;
+        }
+        push_chain_undo();
+        bridge_->select_preset_by_id(target_pid);
           sync_from_bridge();
           build_layout();
           ensure_active_preset_visible();
@@ -28683,13 +29699,6 @@ bool UiRenderer::on_pointer_down(float x, float y, uint32_t button, uint32_t mod
           }
         }
       }
-      if (button == 2u && layout_.preset_list_rect.contains(x, y)) {
-        context_section_name_.clear();
-        menu_anchor_ = {x, y - 28.0f, 160.0f, 28.0f};
-        active_overlay_ = OverlayKind::kSidebarSectionContextMenu;
-        build_layout();
-        return true;
-      }
       return true;
     } else {
       // Tone3000 Sidebar Tab
@@ -28735,6 +29744,21 @@ bool UiRenderer::on_pointer_down(float x, float y, uint32_t button, uint32_t mod
               break;
             }
           }
+        }
+        return true;
+      }
+      if (button == 1u && !layout_.t3k_grid_size_slider.empty() &&
+          layout_.t3k_grid_size_slider.contains(x, y)) {
+        const UiRect& sr = layout_.t3k_grid_size_slider;
+        const float tx0 = sr.x + 20.0f;
+        const float tw = std::max(16.0f, (sr.x + sr.w - 22.0f) - tx0);
+        const float norm = std::clamp((x - tx0) / tw, 0.0f, 1.0f);
+        const int cols = std::clamp(static_cast<int>(std::lround(5.0f - norm * 3.0f)), 2, 5);
+        dragging_t3k_grid_size_ = true;
+        if (cols != t3k_exp_grid_cols_) {
+          t3k_exp_grid_cols_ = cols;
+          if (bridge_) bridge_->set_t3k_exp_grid_cols(cols);
+          build_layout();
         }
         return true;
       }
@@ -28789,9 +29813,18 @@ bool UiRenderer::on_pointer_down(float x, float y, uint32_t button, uint32_t mod
         if (sel_item) {
           for (const auto& vr : layout_.t3k_insp_variant_rows) {
             if (vr.rect.contains(x, y)) {
-              bridge_->t3k_load_variant(sel_item->id, vr.model_id, 0xFFu, -1);
-              sync_from_bridge();
-              build_layout();
+              // Fix #1 + #3: Record Undo AND allow dragging individual captures from Inspector
+              t3k_pre_load_undo_ = capture_chain_undo_entry();
+              t3k_undo_armed_ = true;
+              drag_t3k_tone_id_ = sel_item->id;
+              drag_t3k_model_id_ = vr.model_id;
+              drag_t3k_title_ = sel_item->title + (vr.label.empty() ? std::string() : (" · " + vr.label));
+              drag_t3k_gear_ = sel_item->gear;
+              drag_t3k_format_ = sel_item->format;
+              drag_t3k_start_x_ = x;
+              drag_t3k_start_y_ = y;
+              drag_t3k_drop_gap_ = -1;
+              dragging_t3k_tone_ = false;
               return true;
             }
           }
@@ -28799,7 +29832,10 @@ bool UiRenderer::on_pointer_down(float x, float y, uint32_t button, uint32_t mod
           const bool is_exp_it = (sel_item->gear == "experimental");
           const bool is_ir_it = (sel_item->format == "ir" || sel_item->gear == "cab" ||
                                  sel_item->gear == "ir" || is_space_it);
-          const bool is_reverb_ir_it = (is_ir_it && (is_space_it || is_exp_it));
+          // Fix #2: Match backend classification (IR pedals/outboard route to Reverb)
+          const bool is_reverb_ir_it =
+              (is_ir_it && (is_space_it || is_exp_it || sel_item->gear == "pedal" ||
+                            sel_item->gear == "outboard"));
           const bool is_cab_it = (is_ir_it && !is_reverb_ir_it);
           const bool is_ped_it =
               (!is_ir_it && (sel_item->gear == "pedal" || sel_item->gear == "outboard" || is_exp_it));
@@ -28810,6 +29846,8 @@ bool UiRenderer::on_pointer_down(float x, float y, uint32_t button, uint32_t mod
           }
           if (!mid_in_tone && !sel_item->models.empty()) mid = sel_item->models.front().id;
           if (!layout_.t3k_insp_primary_btn.empty() && layout_.t3k_insp_primary_btn.contains(x, y)) {
+            t3k_pre_load_undo_ = capture_chain_undo_entry();
+            t3k_undo_armed_ = true;
             const uint8_t tgt = is_reverb_ir_it ? 9u : (is_cab_it ? 1u : (is_ped_it ? 0xFFu : 0u));
             if (!mid.empty()) bridge_->t3k_load_variant(sel_item->id, mid, tgt, -1);
             else bridge_->t3k_select_tone(sel_item->id, true);
@@ -28819,6 +29857,8 @@ bool UiRenderer::on_pointer_down(float x, float y, uint32_t button, uint32_t mod
           }
           if (!layout_.t3k_insp_secondary_btn.empty() &&
               layout_.t3k_insp_secondary_btn.contains(x, y)) {
+            t3k_pre_load_undo_ = capture_chain_undo_entry();
+            t3k_undo_armed_ = true;
             const uint8_t tgt = is_reverb_ir_it ? 1u : (is_cab_it ? 2u : (is_ped_it ? 5u : 7u));
             if (!mid.empty()) bridge_->t3k_load_variant(sel_item->id, mid, tgt, -1);
             else bridge_->t3k_select_tone(sel_item->id, true);
@@ -28897,7 +29937,7 @@ bool UiRenderer::on_pointer_down(float x, float y, uint32_t button, uint32_t mod
               bridge_->t3k_set_format_filter({});
             }
             bridge_->t3k_set_browse_params(snap_.t3k_source, static_cast<uint8_t>(gi),
-                                           snap_.t3k_fav_only, t3k_query_);
+                                           snap_.t3k_fav_only, t3k_effective_query());
             sync_from_bridge();
             build_layout();
             return true;
@@ -29524,30 +30564,30 @@ bool UiRenderer::on_pointer_down(float x, float y, uint32_t button, uint32_t mod
     }
     if (button == 1u && layout_.midi_dock_live_badge.contains(x, y) &&
         snap_.midi_last_note >= 0 && snap_.midi_last_note < 128) {
-      midi_dock_base_octave_ = std::clamp((snap_.midi_last_note / 12) - 1, 1, 6);
+      midi_dock_base_octave_ = std::clamp((snap_.midi_last_note / 12) - 1, -1, 8);
       build_layout();
       return true;
     }
     if (button == 1u && layout_.midi_dock_oct_down_btn.contains(x, y)) {
-      const int vis_min = (std::clamp(midi_dock_base_octave_, 1, 6) + 1) * 12;
+      const int vis_min = (std::clamp(midi_dock_base_octave_, -1, 8) + 1) * 12;
       if (snap_.midi_last_note >= 0 && snap_.midi_last_note < vis_min &&
           snap_.midi_last_note_ms > 0 &&
           (now_steady_ms() - snap_.midi_last_note_ms) < 1200u) {
-        midi_dock_base_octave_ = std::clamp((snap_.midi_last_note / 12) - 1, 1, 6);
+        midi_dock_base_octave_ = std::clamp((snap_.midi_last_note / 12) - 1, -1, 8);
       } else {
-        midi_dock_base_octave_ = std::max(1, midi_dock_base_octave_ - 1);
+        midi_dock_base_octave_ = std::max(-1, midi_dock_base_octave_ - 1);
       }
       build_layout();
       return true;
     }
     if (button == 1u && layout_.midi_dock_oct_up_btn.contains(x, y)) {
-      const int vis_max = (std::clamp(midi_dock_base_octave_, 1, 6) + 1) * 12 + 24;
+      const int vis_max = (std::clamp(midi_dock_base_octave_, -1, 8) + 1) * 12 + 24;
       if (snap_.midi_last_note > vis_max && snap_.midi_last_note < 128 &&
           snap_.midi_last_note_ms > 0 &&
           (now_steady_ms() - snap_.midi_last_note_ms) < 1200u) {
-        midi_dock_base_octave_ = std::clamp((snap_.midi_last_note / 12) - 1, 1, 6);
+        midi_dock_base_octave_ = std::clamp((snap_.midi_last_note / 12) - 1, -1, 8);
       } else {
-        midi_dock_base_octave_ = std::min(6, midi_dock_base_octave_ + 1);
+        midi_dock_base_octave_ = std::min(8, midi_dock_base_octave_ + 1);
       }
       build_layout();
       return true;
@@ -29575,7 +30615,7 @@ bool UiRenderer::on_pointer_down(float x, float y, uint32_t button, uint32_t mod
       return true;
     }
     if (midi_dock_tab_ == 0) {
-      if (button == 1u && layout_.midi_dock_clear_btn.contains(x, y) && bridge_) {
+      if (button == 1u && !snap_.midi_learn_active && layout_.midi_dock_clear_btn.contains(x, y) && bridge_) {
         bridge_->clear_midi_note(midi_selected_note_);
         sync_from_bridge();
         build_layout();
@@ -29874,7 +30914,7 @@ bool UiRenderer::on_pointer_down(float x, float y, uint32_t button, uint32_t mod
         last_click_looper_ruler_time_ = time_sec;
         drag_looper_ruler_start_x_ = x;
         drag_looper_ruler_moved_ = false;
-        const uint64_t click_smp = looper_x_to_sample(x, mods);
+        const uint64_t click_smp = looper_x_to_sample(x, mods, true);
         if (snap_.looper.has_time_selection &&
             snap_.looper.sel_end_samples > snap_.looper.sel_start_samples) {
           const float x1 = looper_sample_to_x(snap_.looper.sel_start_samples);
@@ -29907,6 +30947,11 @@ bool UiRenderer::on_pointer_down(float x, float y, uint32_t button, uint32_t mod
           bridge_->looper_add_layer();
           sync_from_bridge();
           build_layout();
+          if (looper_max_scroll_ > 0.0f) {
+            looper_scroll_ = looper_max_scroll_;
+            looper_scroll_ms_ = now_steady_ms();
+            build_layout();
+          }
           return true;
         }
         for (const auto& lh : layout_.looper_lanes) {
@@ -30037,7 +31082,7 @@ bool UiRenderer::on_pointer_down(float x, float y, uint32_t button, uint32_t mod
             last_click_looper_lane_time_ = time_sec;
             drag_looper_ruler_start_x_ = x;
             drag_looper_ruler_moved_ = false;
-            const uint64_t click_smp = looper_x_to_sample(x, mods);
+            const uint64_t click_smp = looper_x_to_sample(x, mods, true);
             dragging_looper_ruler_mode_ = 1;
             drag_looper_sel_anchor_ = click_smp;
             drag_looper_sel_start_ = click_smp;
@@ -30325,6 +31370,22 @@ bool UiRenderer::on_pointer_down(float x, float y, uint32_t button, uint32_t mod
           drag_mix_fader_moved_ = false;
           bridge_->begin_param_gesture(lv_pid);
           return true;
+        }
+      }
+      if (button == 2u) {
+        for (const auto& kh : layout_.knobs) {
+          if (kh.group_id == 5 && kh.cell_rect.contains(bx, by)) {
+            knob_ctx_ = {};
+            knob_ctx_.is_gate_toggle = false;
+            knob_ctx_.param_id = kh.spec.param_id;
+            knob_ctx_.slot_uid = 0;
+            knob_ctx_.label = kh.spec.label ? kh.spec.label : "Param";
+            knob_ctx_.popover_overlay = OverlayKind::kNone;
+            menu_anchor_ = {x, y - 4.0f, 0.0f, 4.0f};
+            active_overlay_ = OverlayKind::kKnobContextMenu;
+            build_layout();
+            return true;
+          }
         }
       }
       for (const auto& kh : layout_.knobs) {
@@ -31586,8 +32647,9 @@ bool UiRenderer::on_pointer_down(float x, float y, uint32_t button, uint32_t mod
       return true;
     }
     if (layout_.util_looper_btn.contains(x, y) && bridge_) {
-      const bool next_open = !snap_.looper_open;
+      const bool next_open = snap_.community_open ? true : !snap_.looper_open;
       if (next_open) midi_dock_open_ = false;
+      if (snap_.community_open) bridge_->community_set_open(false);
       active_overlay_ = OverlayKind::kNone;
       bridge_->set_looper_open(next_open);
       sync_from_bridge();
@@ -31682,6 +32744,11 @@ bool UiRenderer::on_pointer_move(float x, float y, uint32_t mods) {
   hover_y_ = y;
   hover_mods_ = mods;
   const bool shift = (mods & kModShift) != 0u;
+
+  if (snap_.community_open && handscroll_zone_ == 0u && !dragging_resize_) {
+    update_cursor_hint(x, y, mods);
+    return true;
+  }
 
   if (handscroll_zone_ != 0u) {
     if (handscroll_zone_ == 1u) {
@@ -31811,10 +32878,14 @@ bool UiRenderer::on_pointer_move(float x, float y, uint32_t mods) {
 
   if (dragging_looper_bpm_ && bridge_) {
     const float dy_px = drag_looper_bpm_start_y_ - y;
+    if (std::abs(dy_px) < 3.0f) {
+      update_cursor_hint(x, y, mods);
+      return true;
+    }
     const float scale = ((mods & kModShift) != 0u) ? 0.15f : 0.6f;
     const float next_bpm = std::round(std::clamp(drag_looper_bpm_start_val_ + dy_px * scale, 30.0f, 300.0f));
-    if (std::abs(next_bpm - snap_.looper.bpm) >= 0.5f) {
-      bridge_->looper_set_bpm(next_bpm);
+    if (std::abs(next_bpm - std::round(snap_.looper.bpm)) >= 0.5f) {
+      bridge_->set_metronome_bpm(next_bpm);
       sync_from_bridge();
     }
     update_cursor_hint(x, y, mods);
@@ -31956,6 +33027,20 @@ bool UiRenderer::on_pointer_move(float x, float y, uint32_t mods) {
       build_layout();
     }
     update_cursor_hint(x, y, mods);
+    return true;
+  }
+
+  if (dragging_t3k_grid_size_) {
+    const UiRect& sr = layout_.t3k_grid_size_slider;
+    const float tx0 = sr.x + 20.0f;
+    const float tw = std::max(16.0f, (sr.x + sr.w - 22.0f) - tx0);
+    const float norm = std::clamp((x - tx0) / tw, 0.0f, 1.0f);
+    const int cols = std::clamp(static_cast<int>(std::lround(5.0f - norm * 3.0f)), 2, 5);
+    if (cols != t3k_exp_grid_cols_) {
+      t3k_exp_grid_cols_ = cols;
+      if (bridge_) bridge_->set_t3k_exp_grid_cols(cols);
+      build_layout();
+    }
     return true;
   }
 
@@ -32180,13 +33265,19 @@ bool UiRenderer::on_pointer_move(float x, float y, uint32_t mods) {
     }
     if (dragging_t3k_tone_) {
       const bool is_ir = (drag_t3k_format_ == "ir" || drag_t3k_gear_ == "cab" ||
-                          drag_t3k_gear_ == "ir" || drag_t3k_gear_ == "space");
-      const bool is_pedal = (!is_ir && (drag_t3k_gear_ == "pedal" || drag_t3k_gear_ == "outboard"));
+                          drag_t3k_gear_ == "ir" || drag_t3k_gear_ == "space" ||
+                          drag_t3k_gear_ == "spaces");
+      const bool is_reverb_ir =
+          is_ir && (drag_t3k_gear_ == "space" || drag_t3k_gear_ == "spaces" ||
+                    drag_t3k_gear_ == "pedal" || drag_t3k_gear_ == "outboard" ||
+                    drag_t3k_gear_ == "experimental");
+      const bool is_pedal = (!is_ir && (drag_t3k_gear_ == "pedal" || drag_t3k_gear_ == "outboard" ||
+                                        drag_t3k_gear_ == "experimental"));
       const int prev_gap = drag_t3k_drop_gap_;
       const int prev_dual = drag_dual_drop_target_;
       drag_t3k_drop_gap_ = -1;
       drag_dual_drop_target_ = -1;
-      if (is_pedal && y <= layout_.signal_rail.y + layout_.signal_rail.h + 30.0f &&
+      if ((is_pedal || is_reverb_ir) && y <= layout_.signal_rail.y + layout_.signal_rail.h + 30.0f &&
           x >= layout_.signal_rail.x) {
         if (snap_.dual_enabled && x >= layout_.rail_chain_a_row.x && x <= layout_.rail_mix_node.x) {
           const float lane_mid_y =
@@ -32196,15 +33287,43 @@ bool UiRenderer::on_pointer_move(float x, float y, uint32_t mods) {
         }
         bool on_accept_tile = false;
         for (const auto& rt : layout_.rail_tiles) {
-          if (rt.rect.contains(x, y) &&
-              (rt.type == dsp::ModuleType::kNamPedal || rt.type == dsp::ModuleType::kDrive ||
-               rt.type == dsp::ModuleType::kFuzz || rt.type == dsp::ModuleType::kComp)) {
+          const bool ok_t =
+              is_reverb_ir
+                  ? (rt.type == dsp::ModuleType::kReverb)
+                  : (rt.type == dsp::ModuleType::kNamPedal || rt.type == dsp::ModuleType::kDrive ||
+                     rt.type == dsp::ModuleType::kFuzz || rt.type == dsp::ModuleType::kComp);
+          if (rt.rect.contains(x, y) && ok_t) {
             on_accept_tile = true;
             break;
           }
         }
         if (!on_accept_tile) {
           drag_t3k_drop_gap_ = nearest_rail_gap(x);
+        }
+      } else if (is_pedal && !t3k_expanded_ && layout_.editor_canvas.contains(x, y)) {
+        // T4: Allow dragging a T3K pedal beside another pedal on the Stage to insert it
+        bool on_accept_card = false;
+        for (const auto& card : layout_.visible_cards) {
+          if (card.rect.contains(x, y) &&
+              (card.type == dsp::ModuleType::kNamPedal || card.type == dsp::ModuleType::kDrive ||
+               card.type == dsp::ModuleType::kFuzz || card.type == dsp::ModuleType::kComp)) {
+            on_accept_card = true;
+            break;
+          }
+        }
+        if (!on_accept_card && !layout_.visible_cards.empty()) {
+          int insert_gap = -1;
+          for (const auto& card : layout_.visible_cards) {
+            if (x < card.rect.x + card.rect.w * 0.5f) {
+              insert_gap = active_chain().find_index_by_uid(card.slot_uid);
+              break;
+            }
+          }
+          if (insert_gap < 0) {
+            const int last_idx = active_chain().find_index_by_uid(layout_.visible_cards.back().slot_uid);
+            if (last_idx >= 0) insert_gap = last_idx + 1;
+          }
+          drag_t3k_drop_gap_ = insert_gap;
         }
       }
       if (just_started || drag_t3k_drop_gap_ != prev_gap || drag_dual_drop_target_ != prev_dual) {
@@ -33097,10 +34216,15 @@ bool UiRenderer::on_pointer_up(float x, float y, uint32_t button, uint32_t mods)
       if (mode == 1) {
         if (looper_clip_preview_start_ != looper_clip_orig_start_ || tgt != li) {
           bridge_->looper_move_clip(li, looper_clip_preview_start_, (tgt != li) ? tgt : -1);
-          if (tgt != li && tgt >= 0) looper_clip_selected_layer_ = tgt;
+          if (tgt != li && tgt >= 0) {
+            looper_clip_selected_layer_ = tgt;
+            looper_clip_selected_clip_ = snap_.looper.layers[static_cast<size_t>(tgt)].active_clip;
+          }
         }
       } else if (mode == 6) {
-        bridge_->looper_duplicate_clip(li, looper_clip_preview_start_, (tgt >= 0) ? tgt : li);
+        if (looper_clip_preview_start_ != looper_clip_orig_start_ || (tgt >= 0 && tgt != li)) {
+          bridge_->looper_duplicate_clip(li, looper_clip_preview_start_, (tgt >= 0) ? tgt : li);
+        }
       } else if (mode == 2 || mode == 3) {
         bridge_->looper_trim_clip(li, looper_clip_preview_start_, looper_clip_preview_offset_,
                                   looper_clip_preview_len_);
@@ -33144,6 +34268,11 @@ bool UiRenderer::on_pointer_up(float x, float y, uint32_t button, uint32_t mods)
     }
     build_layout();
     update_cursor_hint(x, y, mods);
+    return true;
+  }
+
+  if (dragging_t3k_grid_size_) {
+    dragging_t3k_grid_size_ = false;
     return true;
   }
 
@@ -33577,6 +34706,13 @@ bool UiRenderer::on_pointer_up(float x, float y, uint32_t button, uint32_t mods)
         build_layout();
       }
     } else if (!was_drag && bridge_) {
+      if (snap_.preset_dirty && pid != snap_.active_preset_id) {
+        pending_preset_switch_id_ = pid;
+        active_overlay_ = OverlayKind::kDirtyPresetSwitchModal;
+        build_layout();
+        update_cursor_hint(x, y, mods);
+        return true;
+      }
       push_chain_undo();
       set_preset_error({});
       bridge_->select_preset_by_id(pid);
@@ -33619,6 +34755,8 @@ bool UiRenderer::on_pointer_up(float x, float y, uint32_t button, uint32_t mods)
           }
         }
         t3k_auditioned_ids_.insert(tid);
+        t3k_pre_load_undo_ = capture_chain_undo_entry();
+        t3k_undo_armed_ = true;
         if (!mid.empty()) {
           bridge_->t3k_load_variant(tid, mid, 0xFFu, -1);
         } else {
@@ -33657,31 +34795,45 @@ bool UiRenderer::on_pointer_up(float x, float y, uint32_t button, uint32_t mods)
           }
         }
       } else {
-        const bool is_ir = (fmt == "ir" || gear == "cab" || gear == "ir" || gear == "space");
-        const bool is_pedal = (!is_ir && (gear == "pedal" || gear == "outboard"));
+        const bool is_ir = (fmt == "ir" || gear == "cab" || gear == "ir" ||
+                            gear == "space" || gear == "spaces");
+        const bool is_reverb_ir =
+            is_ir && (gear == "space" || gear == "spaces" || gear == "experimental" ||
+                      gear == "pedal" || gear == "outboard");
+        const bool is_pedal = (!is_ir && (gear == "pedal" || gear == "outboard" ||
+                                          gear == "experimental"));
         bool dropped = false;
+        t3k_pre_load_undo_ = capture_chain_undo_entry();
+        t3k_undo_armed_ = true;
 
-        // 1. Check Pedalboard cards
-        for (const auto& card : layout_.visible_cards) {
-          if (!card.rect.contains(x, y)) continue;
-          if (is_ir && card.type == dsp::ModuleType::kCab) {
-            const bool is_b =
-                (!card.cab_b_dd.empty() && y >= card.cab_b_dd.y - 4.0f);
-            bridge_->t3k_load_variant(tid, mid, is_b ? 2u : 1u, card.slot_uid);
-            dropped = true;
-            break;
-          }
-          if (!is_ir && !is_pedal && card.type == dsp::ModuleType::kAmp) {
-            bridge_->t3k_load_variant(tid, mid, 0u, card.slot_uid);
-            dropped = true;
-            break;
-          }
-          if (is_pedal &&
-              (card.type == dsp::ModuleType::kNamPedal || card.type == dsp::ModuleType::kDrive ||
-               card.type == dsp::ModuleType::kFuzz || card.type == dsp::ModuleType::kComp)) {
-            bridge_->t3k_load_variant(tid, mid, 3u, card.slot_uid);
-            dropped = true;
-            break;
+        // 1. Check Pedalboard cards (T7: disabled while TONE3000 Expanded covers the Stage)
+        if (!t3k_expanded_) {
+          for (const auto& card : layout_.visible_cards) {
+            if (!card.rect.contains(x, y)) continue;
+            if (is_ir && card.type == dsp::ModuleType::kReverb) {
+              bridge_->t3k_load_variant(tid, mid, 9u, card.slot_uid);
+              dropped = true;
+              break;
+            }
+            if (is_ir && card.type == dsp::ModuleType::kCab) {
+              const bool is_b =
+                  (!card.cab_b_dd.empty() && y >= card.cab_b_dd.y - 4.0f);
+              bridge_->t3k_load_variant(tid, mid, is_b ? 2u : 1u, card.slot_uid);
+              dropped = true;
+              break;
+            }
+            if (!is_ir && !is_pedal && card.type == dsp::ModuleType::kAmp) {
+              bridge_->t3k_load_variant(tid, mid, 0u, card.slot_uid);
+              dropped = true;
+              break;
+            }
+            if (is_pedal &&
+                (card.type == dsp::ModuleType::kNamPedal || card.type == dsp::ModuleType::kDrive ||
+                 card.type == dsp::ModuleType::kFuzz || card.type == dsp::ModuleType::kComp)) {
+              bridge_->t3k_load_variant(tid, mid, 3u, card.slot_uid);
+              dropped = true;
+              break;
+            }
           }
         }
 
@@ -33689,8 +34841,13 @@ bool UiRenderer::on_pointer_up(float x, float y, uint32_t button, uint32_t mods)
         if (!dropped) {
           for (const auto& rt : layout_.rail_tiles) {
             if (!rt.rect.contains(x, y)) continue;
+            if (is_ir && rt.type == dsp::ModuleType::kReverb) {
+              bridge_->t3k_load_variant(tid, mid, 9u, rt.uid);
+              dropped = true;
+              break;
+            }
             if (is_ir && rt.type == dsp::ModuleType::kCab) {
-              bridge_->t3k_load_variant(tid, mid, 1u, rt.uid);
+              bridge_->t3k_load_variant(tid, mid, is_reverb_ir ? 9u : 1u, rt.uid);
               dropped = true;
               break;
             }
@@ -33709,10 +34866,22 @@ bool UiRenderer::on_pointer_up(float x, float y, uint32_t button, uint32_t mods)
           }
         }
 
-        // 3. Check Signal Rail gap insertion for Pedal
-        if (!dropped && is_pedal && drop_gap >= 0) {
-          bridge_->t3k_load_variant(tid, mid, 5u, drop_gap);
+        // 3. Check Signal Rail / Stage gap insertion for Pedal & Reverb IR (T4 + T7 + Spaces)
+        if (!dropped && is_reverb_ir && drop_gap >= 0) {
+          int32_t target_arg = -1;
+          if (snap_.dual_enabled && drag_dual_drop_target_ == 2) target_arg = -3;
+          bridge_->t3k_load_variant(tid, mid, 9u, target_arg);
           dropped = true;
+        } else if (!dropped && is_pedal && drop_gap >= 0) {
+          int32_t target_arg = drop_gap;
+          if (snap_.dual_enabled && drag_dual_drop_target_ == 2) {
+            target_arg = -3;  // Chain B
+          }
+          bridge_->t3k_load_variant(tid, mid, 5u, target_arg);
+          dropped = true;
+        }
+        if (!dropped) {
+          t3k_undo_armed_ = false;
         }
 
         if (dropped) {
@@ -33898,9 +35067,35 @@ bool UiRenderer::on_pointer_up(float x, float y, uint32_t button, uint32_t mods)
           target_idx = (sb == 1u) ? 0 : static_cast<int>(snap_.chain.count);
         }
         push_chain_undo();
-        const int32_t uid = bridge_->add_module_shared(drag_sidebar_mod_type_, sb);
+        int32_t uid = 0;
+        if (!drag_sidebar_saved_pedal_id_.empty()) {
+          // U2: Support dropping Saved Pedals into Pre-Split/Post-Mix shared buses
+          if (!bridge_->load_saved_external_pedal(drag_sidebar_saved_pedal_id_, target_idx)) {
+            show_import_toast("Could not load saved pedal: " + drag_sidebar_saved_pedal_label_);
+          } else {
+            sync_from_bridge();
+            // Move newly added external FX slot to the shared bus
+            if (target_idx >= 0 && target_idx < static_cast<int>(snap_.chain.count)) {
+              uid = snap_.chain.slots[static_cast<size_t>(target_idx)].uid;
+            }
+            if (uid <= 0) {
+              for (int i = static_cast<int>(snap_.chain.count) - 1; i >= 0; --i) {
+                if (snap_.chain.slots[static_cast<size_t>(i)].type == dsp::ModuleType::kExternalFx) {
+                  uid = snap_.chain.slots[static_cast<size_t>(i)].uid;
+                  break;
+                }
+              }
+            }
+            if (uid > 0) {
+              uid = bridge_->move_slot_dual_scope(uid, 0, (sb == 1u) ? 0 : 3);
+              if (target_idx >= 0) bridge_->move_chain_item(uid, target_idx);
+            }
+          }
+        } else {
+          uid = bridge_->add_module_shared(drag_sidebar_mod_type_, sb);
+          if (uid > 0 && target_idx >= 0) bridge_->move_chain_item(uid, target_idx);
+        }
         if (uid > 0) {
-          if (target_idx >= 0) bridge_->move_chain_item(uid, target_idx);
           selected_slot_uid_ = uid;
           selected_uids_ = {uid};
         }
@@ -33910,39 +35105,75 @@ bool UiRenderer::on_pointer_up(float x, float y, uint32_t button, uint32_t mods)
         ensure_selected_tile_visible();
         ensure_card_visible_in_board(selected_slot_uid_);
       } else {
+        // U1: Convert board-local gap index into visual rail unit gap (accounts for fused Amp|Cab)
         const dsp::ModularChainSnapshot& ch = active_chain();
-        std::vector<int> zone_indices;
-        for (uint8_t i = 0; i < ch.count && i < dsp::kMaxChainItems; ++i) {
-          if (!dsp::is_core_module(ch.slots[i].type) &&
-              (!snap_.dual_enabled || ch.slots[i].shared_bus == 0u) &&
-              zone_of_chain_index(static_cast<int>(i)) == drop_zone) {
-            zone_indices.push_back(static_cast<int>(i));
+        const bool joined = ch.is_core_pair_joined();
+        const bool filter_local = (snap_.dual_enabled && !is_editing_chain_b());
+        auto visual_unit_of_uid = [&](int32_t target_uid) -> int {
+          int unit = 0;
+          for (uint8_t i = 0; i < ch.count; ++i) {
+            const auto& s = ch.slots[i];
+            if (filter_local && !dsp::is_core_module(s.type) && s.shared_bus != 0u) continue;
+            if (joined && s.type == dsp::ModuleType::kAmp && i + 1u < ch.count &&
+                ch.slots[i + 1u].type == dsp::ModuleType::kCab) {
+              if (s.uid == target_uid || ch.slots[i + 1u].uid == target_uid) return unit;
+              ++unit;
+              ++i;
+            } else {
+              if (s.uid == target_uid) return unit;
+              ++unit;
+            }
+          }
+          return -1;
+        };
+        int target_vis_gap = -1;
+        if (!layout_.visible_cards.empty()) {
+          const int n = static_cast<int>(layout_.visible_cards.size());
+          const int g = std::clamp(drag_board_drop_gap_, 0, n);
+          if (g < n) {
+            target_vis_gap = visual_unit_of_uid(layout_.visible_cards[static_cast<size_t>(g)].slot_uid);
+          } else {
+            const int u = visual_unit_of_uid(layout_.visible_cards.back().slot_uid);
+            if (u >= 0) target_vis_gap = u + 1;
           }
         }
-        int target_idx = static_cast<int>(ch.count);
-        if (drag_board_drop_gap_ < static_cast<int>(zone_indices.size())) {
-          target_idx = zone_indices[static_cast<size_t>(drag_board_drop_gap_)];
-        } else if (!zone_indices.empty()) {
-          target_idx = zone_indices.back() + 1;
-        } else {
-          const int amp_i = ch.find_first_index(dsp::ModuleType::kAmp);
-          const int cab_i = ch.find_first_index(dsp::ModuleType::kCab);
+        if (target_vis_gap < 0) {
+          int visual_idx = 0;
+          int first_post_gap = -1;
+          int last_pre_gap = 0;
+          int total_units = 0;
+          for (size_t i = 0; i < ch.count; ++i) {
+            const auto& s = ch.slots[i];
+            if (filter_local && !dsp::is_core_module(s.type) && s.shared_bus != 0u) continue;
+            if (joined && s.type == dsp::ModuleType::kCab && i > 0 &&
+                ch.slots[i - 1].type == dsp::ModuleType::kAmp) {
+              continue;
+            }
+            const StageZone z = zone_of_chain_index(static_cast<int>(i));
+            if (z == StageZone::kPreFx) {
+              last_pre_gap = visual_idx + 1;
+            } else if (z == StageZone::kPostFx && first_post_gap < 0) {
+              first_post_gap = visual_idx;
+            }
+            ++visual_idx;
+            ++total_units;
+          }
           if (drop_zone == StageZone::kPreFx) {
-            target_idx = (amp_i >= 0) ? amp_i : 0;
-          } else if (drop_zone == StageZone::kFxLoop) {
-            target_idx = (cab_i >= 0) ? cab_i : ((amp_i >= 0) ? amp_i + 1 : 0);
+            target_vis_gap = (drag_board_drop_gap_ <= 0) ? 0 : last_pre_gap;
+          } else if (drop_zone == StageZone::kPostFx) {
+            target_vis_gap = (drag_board_drop_gap_ <= 0 && first_post_gap >= 0) ? first_post_gap : total_units;
           } else {
-            target_idx = static_cast<int>(ch.count);
+            target_vis_gap = total_units;
           }
         }
         if (!drag_sidebar_saved_pedal_id_.empty() && bridge_) {
           push_chain_undo();
-          if (!bridge_->load_saved_external_pedal(drag_sidebar_saved_pedal_id_, target_idx)) {
+          if (!bridge_->load_saved_external_pedal(drag_sidebar_saved_pedal_id_, target_vis_gap)) {
             show_import_toast("Could not load saved pedal: " + drag_sidebar_saved_pedal_label_);
           }
           sync_from_bridge();
         } else {
-          smart_insert_module(drag_sidebar_mod_type_, target_idx);
+          smart_insert_module(drag_sidebar_mod_type_, target_vis_gap);
         }
         active_zone_ = drop_zone;
         build_layout();
@@ -34110,6 +35341,30 @@ bool UiRenderer::on_pointer_up(float x, float y, uint32_t button, uint32_t mods)
 }
 
 bool UiRenderer::on_scroll(float x, float y, float dx, float dy, uint32_t mods) {
+  if (active_overlay_ == OverlayKind::kSaveAsModal && save_as_folder_max_scroll_ > 0.5f &&
+      save_as_folder_clip_.contains(x, y)) {
+    save_as_folder_scroll_ =
+        std::clamp(save_as_folder_scroll_ - dy * 24.0f, 0.0f, save_as_folder_max_scroll_);
+    build_layout();
+    return true;
+  }
+  // Block background scrolling behind blocking modals and CPU Breakdown popover.
+  if (active_overlay_ == OverlayKind::kCpuBreakdownPopover ||
+      active_overlay_ == OverlayKind::kAudioSettingsModal ||
+      active_overlay_ == OverlayKind::kSaveAsModal ||
+      active_overlay_ == OverlayKind::kConfirmClearLooperModal ||
+      active_overlay_ == OverlayKind::kConfirmResetSceneModal ||
+      active_overlay_ == OverlayKind::kConfirmDeleteSavedPedalModal ||
+      active_overlay_ == OverlayKind::kDirtyPresetSwitchModal ||
+      active_overlay_ == OverlayKind::kDeleteSectionConfirmModal ||
+      active_overlay_ == OverlayKind::kNewBlankConfirmModal ||
+      active_overlay_ == OverlayKind::kRestoreFactoryConfirmModal ||
+      active_overlay_ == OverlayKind::kAboutModal) {
+    return true;
+  }
+  if (active_overlay_ == OverlayKind::kNone && handle_community_scroll(x, y, dy)) {
+    return true;
+  }
   const uint32_t eff_mods = (mods == 0xFFFFFFFFu) ? hover_mods_ : mods;
   const bool shift = (eff_mods & kModShift) != 0u;
   if (active_overlay_ == OverlayKind::kGatePopover ||
@@ -34282,6 +35537,27 @@ bool UiRenderer::on_scroll(float x, float y, float dx, float dy, uint32_t mods) 
       build_layout();
       return true;
     }
+    if (sidebar_tab_ == SidebarTab::kTone3000 && t3k_expanded_ &&
+        !layout_.t3k_grid_size_slider.empty() &&
+        layout_.t3k_grid_size_slider.contains(x, y)) {
+      const int step = (dy > 0.0f) ? -1 : 1;  // scroll up = bigger cards (fewer cols)
+      const int next_c = std::clamp(t3k_exp_grid_cols_ + step, 2, 5);
+      if (next_c != t3k_exp_grid_cols_) {
+        t3k_exp_grid_cols_ = next_c;
+        if (bridge_) bridge_->set_t3k_exp_grid_cols(next_c);
+        build_layout();
+      }
+      return true;
+    }
+    if (sidebar_tab_ == SidebarTab::kTone3000 && t3k_expanded_ &&
+        !layout_.t3k_insp_captures_rect.empty() &&
+        layout_.t3k_insp_captures_rect.contains(x, y) &&
+        layout_.t3k_insp_captures_max_scroll > 0.0f) {
+      t3k_insp_scroll_ = std::clamp(t3k_insp_scroll_ - dy * 28.0f, 0.0f,
+                                    layout_.t3k_insp_captures_max_scroll);
+      build_layout();
+      return true;
+    }
     if (sidebar_tab_ == SidebarTab::kTone3000 && layout_.t3k_list_rect.contains(x, y)) {
       t3k_scroll_ = std::clamp(t3k_scroll_ - dy * 28.0f, 0.0f, t3k_max_scroll_);
       t3k_scroll_ms_ = now_steady_ms();
@@ -34308,9 +35584,19 @@ bool UiRenderer::on_scroll(float x, float y, float dx, float dy, uint32_t mods) 
       build_layout();
       return true;
     }
-    const bool over_timeline = (x >= layout_.looper_ruler_rect.x) &&
-                               (layout_.looper_ruler_rect.contains(x, y) ||
-                                layout_.looper_lanes_rect.contains(x, y));
+    const bool over_ruler = layout_.looper_ruler_rect.contains(x, y);
+    const bool over_lanes = layout_.looper_lanes_rect.contains(x, y);
+    // Plain vertical wheel over lanes scrolls layers vertically when layers overflow.
+    const bool cmd_held = (eff_mods & kModCmd) != 0u;
+    const bool alt_held = (eff_mods & kModAlt) != 0u;
+    if (over_lanes && !over_ruler && !cmd_held && !alt_held && !shift && looper_max_scroll_ > 0.5f &&
+        std::abs(dy) >= std::abs(dx) && std::abs(dy) > 0.01f) {
+      looper_scroll_ = std::clamp(looper_scroll_ - dy * 28.0f, 0.0f, looper_max_scroll_);
+      looper_scroll_ms_ = now_steady_ms();
+      build_layout();
+      return true;
+    }
+    const bool over_timeline = (x >= layout_.looper_ruler_rect.x) && (over_ruler || over_lanes);
     if (over_timeline) {
       const double max_vb = looper_max_view_bars();
       const double content = looper_content_bars();
@@ -34539,6 +35825,7 @@ bool UiRenderer::is_text_input_active() const noexcept {
          active_overlay_ == OverlayKind::kRenameSceneModal ||
              active_overlay_ == OverlayKind::kSaveExtFxPedalModal ||
              active_overlay_ == OverlayKind::kRenameSavedPedalModal ||
+             active_overlay_ == OverlayKind::kRenameSlotLabelModal ||
          active_overlay_ == OverlayKind::kRenameSectionModal ||
          active_overlay_ == OverlayKind::kKnobValueModal ||
          active_overlay_ == OverlayKind::kNewSectionModal ||
@@ -34546,10 +35833,16 @@ bool UiRenderer::is_text_input_active() const noexcept {
          spotlight_search_focused_ || sidebar_search_focused_ || t3k_search_focused_ ||
          metro_timesig_focused_ ||
          (active_overlay_ == OverlayKind::kExtFxPickerPopover && extfx_search_focused_) ||
-         (active_overlay_ == OverlayKind::kExtFxParamPickerPopover && extfx_param_focused_);
+         (active_overlay_ == OverlayKind::kExtFxParamPickerPopover && extfx_param_focused_) ||
+         is_community_text_focused();
 }
 
 std::string UiRenderer::active_text_ref_value() const {
+  if (active_overlay_ == OverlayKind::kNone) {
+    if (const std::string* cf = active_community_text_field_const()) {
+      return *cf;
+    }
+  }
   if (active_overlay_ == OverlayKind::kExtFxPickerPopover && extfx_search_focused_) {
     return extfx_search_query_;
   }
@@ -34597,27 +35890,38 @@ std::string UiRenderer::text_copy_selection() const {
 
 std::string UiRenderer::text_cut_selection() {
   if (!is_text_input_active()) return {};
-  std::string& s = (active_overlay_ == OverlayKind::kExtFxPickerPopover && extfx_search_focused_)
-                       ? extfx_search_query_
-                       : ((active_overlay_ == OverlayKind::kExtFxParamPickerPopover &&
-                           extfx_param_focused_)
-                              ? extfx_param_query_
-                              : ((active_overlay_ == OverlayKind::kPresetPopover &&
-                                  popover_search_focused_)
-                                     ? popover_query_
-                                     : (spotlight_search_focused_
-                                            ? spotlight_query_
-                                            : (sidebar_search_focused_
-                                                   ? sidebar_query_
-                                                   : (t3k_search_focused_
-                                                          ? t3k_query_
-                                                          : (metro_timesig_focused_
-                                                                 ? metro_timesig_text_
-                                                                 : modal_text_))))));
+  std::string* comm_f =
+      (active_overlay_ == OverlayKind::kNone) ? active_community_text_field() : nullptr;
+  std::string& s = comm_f
+                       ? *comm_f
+                       : ((active_overlay_ == OverlayKind::kExtFxPickerPopover && extfx_search_focused_)
+                              ? extfx_search_query_
+                              : ((active_overlay_ == OverlayKind::kExtFxParamPickerPopover &&
+                                  extfx_param_focused_)
+                                     ? extfx_param_query_
+                                     : ((active_overlay_ == OverlayKind::kPresetPopover &&
+                                         popover_search_focused_)
+                                            ? popover_query_
+                                            : (spotlight_search_focused_
+                                                   ? spotlight_query_
+                                                   : (sidebar_search_focused_
+                                                          ? sidebar_query_
+                                                          : (t3k_search_focused_
+                                                                 ? t3k_query_
+                                                                 : (metro_timesig_focused_
+                                                                        ? metro_timesig_text_
+                                                                        : modal_text_)))))));
   const auto [a, b] = ordered_text_selection();
   if (b <= a) return {};
   std::string cut = s.substr(a, b - a);
   replace_text_selection(s, "");
+  if (comm_f) {
+    if (comm_focus_field_ == 1) {
+      comm_scroll_y_ = 0.0f;
+      comm_search_dirty_ms_ = now_steady_ms();
+    }
+    return cut;
+  }
   if (t3k_search_focused_) {
     t3k_scroll_ = 0.0f;
     t3k_search_dirty_ms_ = now_steady_ms();
@@ -34642,41 +35946,59 @@ bool UiRenderer::text_paste(const char* utf8) {
     }
   }
   if (clean.empty()) return false;
-  std::string& s = (active_overlay_ == OverlayKind::kExtFxPickerPopover && extfx_search_focused_)
-                       ? extfx_search_query_
-                       : ((active_overlay_ == OverlayKind::kExtFxParamPickerPopover &&
-                           extfx_param_focused_)
-                              ? extfx_param_query_
-                              : ((active_overlay_ == OverlayKind::kPresetPopover &&
-                                  popover_search_focused_)
-                                     ? popover_query_
-                                     : (spotlight_search_focused_
-                                            ? spotlight_query_
-                                            : (sidebar_search_focused_
-                                                   ? sidebar_query_
-                                                   : (t3k_search_focused_
-                                                          ? t3k_query_
-                                                          : (metro_timesig_focused_
-                                                                 ? metro_timesig_text_
-                                                                 : modal_text_))))));
-  const size_t max_len = metro_timesig_focused_
-                             ? 8u
-                             : ((active_overlay_ == OverlayKind::kSaveAsModal ||
-                                 active_overlay_ == OverlayKind::kRenameModal ||
-                                 active_overlay_ == OverlayKind::kRenameAssetModal ||
-                                 active_overlay_ == OverlayKind::kRenameSceneModal ||
-             active_overlay_ == OverlayKind::kSaveExtFxPedalModal ||
-             active_overlay_ == OverlayKind::kRenameSavedPedalModal ||
-                                 active_overlay_ == OverlayKind::kRenameSectionModal ||
-                                 active_overlay_ == OverlayKind::kKnobValueModal ||
-                                 active_overlay_ == OverlayKind::kNewSectionModal)
-                                    ? 64u
-                                    : 48u);
+  size_t comm_max_len = 64u;
+  std::string* comm_f =
+      (active_overlay_ == OverlayKind::kNone) ? active_community_text_field(&comm_max_len) : nullptr;
+  std::string& s = comm_f
+                       ? *comm_f
+                       : ((active_overlay_ == OverlayKind::kExtFxPickerPopover && extfx_search_focused_)
+                              ? extfx_search_query_
+                              : ((active_overlay_ == OverlayKind::kExtFxParamPickerPopover &&
+                                  extfx_param_focused_)
+                                     ? extfx_param_query_
+                                     : ((active_overlay_ == OverlayKind::kPresetPopover &&
+                                         popover_search_focused_)
+                                            ? popover_query_
+                                            : (spotlight_search_focused_
+                                                   ? spotlight_query_
+                                                   : (sidebar_search_focused_
+                                                          ? sidebar_query_
+                                                          : (t3k_search_focused_
+                                                                 ? t3k_query_
+                                                                 : (metro_timesig_focused_
+                                                                        ? metro_timesig_text_
+                                                                        : modal_text_)))))));
+  const size_t max_len = comm_f
+                             ? comm_max_len
+                             : (metro_timesig_focused_
+                                    ? 8u
+                                    : ((active_overlay_ == OverlayKind::kSaveAsModal ||
+                                        active_overlay_ == OverlayKind::kRenameModal ||
+                                        active_overlay_ == OverlayKind::kRenameAssetModal ||
+                                        active_overlay_ == OverlayKind::kRenameSceneModal ||
+                                        active_overlay_ == OverlayKind::kSaveExtFxPedalModal ||
+                                        active_overlay_ == OverlayKind::kRenameSavedPedalModal ||
+                                        active_overlay_ == OverlayKind::kRenameSlotLabelModal ||
+                                        active_overlay_ == OverlayKind::kRenameSectionModal ||
+                                        active_overlay_ == OverlayKind::kKnobValueModal ||
+                                        active_overlay_ == OverlayKind::kNewSectionModal)
+                                           ? 64u
+                                           : 48u));
   replace_text_selection(s, clean);
   if (s.size() > max_len) {
-    s.resize(max_len);
+    // Trim on a clean UTF-8 boundary
+    size_t keep = max_len;
+    while (keep > 0 && (static_cast<unsigned char>(s[keep]) & 0xC0u) == 0x80u) --keep;
+    s.resize(keep);
     text_cursor_ = std::min(text_cursor_, s.size());
     text_sel_anchor_ = text_cursor_;
+  }
+  if (comm_f) {
+    if (comm_focus_field_ == 1) {
+      comm_scroll_y_ = 0.0f;
+      comm_search_dirty_ms_ = now_steady_ms();
+    }
+    return true;
   }
   sidebar_preset_scroll_ = 0.0f;
   popover_preset_scroll_ = 0.0f;
@@ -34693,23 +36015,27 @@ bool UiRenderer::text_paste(const char* utf8) {
 
 bool UiRenderer::text_delete_word_backward() {
   if (!is_text_input_active()) return false;
-  std::string& s = (active_overlay_ == OverlayKind::kExtFxPickerPopover && extfx_search_focused_)
-                       ? extfx_search_query_
-                       : ((active_overlay_ == OverlayKind::kExtFxParamPickerPopover &&
-                           extfx_param_focused_)
-                              ? extfx_param_query_
-                              : ((active_overlay_ == OverlayKind::kPresetPopover &&
-                                  popover_search_focused_)
-                                     ? popover_query_
-                                     : (spotlight_search_focused_
-                                            ? spotlight_query_
-                                            : (sidebar_search_focused_
-                                                   ? sidebar_query_
-                                                   : (t3k_search_focused_
-                                                          ? t3k_query_
-                                                          : (metro_timesig_focused_
-                                                                 ? metro_timesig_text_
-                                                                 : modal_text_))))));
+  std::string* comm_f =
+      (active_overlay_ == OverlayKind::kNone) ? active_community_text_field() : nullptr;
+  std::string& s = comm_f
+                       ? *comm_f
+                       : ((active_overlay_ == OverlayKind::kExtFxPickerPopover && extfx_search_focused_)
+                              ? extfx_search_query_
+                              : ((active_overlay_ == OverlayKind::kExtFxParamPickerPopover &&
+                                  extfx_param_focused_)
+                                     ? extfx_param_query_
+                                     : ((active_overlay_ == OverlayKind::kPresetPopover &&
+                                         popover_search_focused_)
+                                            ? popover_query_
+                                            : (spotlight_search_focused_
+                                                   ? spotlight_query_
+                                                   : (sidebar_search_focused_
+                                                          ? sidebar_query_
+                                                          : (t3k_search_focused_
+                                                                 ? t3k_query_
+                                                                 : (metro_timesig_focused_
+                                                                        ? metro_timesig_text_
+                                                                        : modal_text_)))))));
   const auto [a, b] = ordered_text_selection();
   if (b > a) {
     replace_text_selection(s, "");
@@ -34721,6 +36047,13 @@ bool UiRenderer::text_delete_word_backward() {
     s.erase(pos, text_cursor_ - pos);
     text_cursor_ = pos;
     text_sel_anchor_ = pos;
+  }
+  if (comm_f) {
+    if (comm_focus_field_ == 1) {
+      comm_scroll_y_ = 0.0f;
+      comm_search_dirty_ms_ = now_steady_ms();
+    }
+    return true;
   }
   if (t3k_search_focused_) {
     t3k_scroll_ = 0.0f;
@@ -34736,6 +36069,15 @@ bool UiRenderer::text_delete_word_backward() {
 }
 
 bool UiRenderer::on_key_down(uint32_t key, uint32_t mods) {
+  if (active_overlay_ == OverlayKind::kNone &&
+      (snap_.community_modal != 0u || snap_.community_open)) {
+    if (handle_community_key_down(key, mods)) return true;
+    // Block all hidden Pedalboard/Sidebar/Looper shortcuts behind Community modal or workspace.
+    if (snap_.community_modal != 0u) return true;
+    const bool cmd_k = (mods & kModCmd) != 0u || (mods & kModCtrl) != 0u;
+    const bool allow_tuner = !cmd_k && !is_community_text_focused() && (key == 't' || key == 'T');
+    if (!allow_tuner) return false;
+  }
   const bool shift = (mods & kModShift) != 0u;
   const bool cmd = (mods & kModCmd) != 0u || (mods & kModCtrl) != 0u;
   const bool blocking_modal =
@@ -34761,9 +36103,20 @@ bool UiRenderer::on_key_down(uint32_t key, uint32_t mods) {
        active_overlay_ == OverlayKind::kAudioBufferMenu ||
        active_overlay_ == OverlayKind::kRenameSceneModal ||
        active_overlay_ == OverlayKind::kSaveExtFxPedalModal ||
-       active_overlay_ == OverlayKind::kRenameSavedPedalModal);
+       active_overlay_ == OverlayKind::kRenameSavedPedalModal ||
+       active_overlay_ == OverlayKind::kRenameSlotLabelModal);
 
   if (key == 27u || key == 0xE01Bu) {
+    if (t3k_filters_open_ && active_overlay_ == OverlayKind::kNone) {
+      t3k_filters_open_ = false;
+      build_layout();
+      return true;
+    }
+    if (t3k_expanded_ && active_overlay_ == OverlayKind::kNone) {
+      t3k_expanded_ = false;
+      build_layout();
+      return true;
+    }
     if (snap_.midi_learn_active && bridge_) {
       bridge_->cancel_midi_learn();
       sync_from_bridge();
@@ -34822,7 +36175,8 @@ bool UiRenderer::on_key_down(uint32_t key, uint32_t mods) {
     }
     if (sidebar_search_focused_ && active_overlay_ == OverlayKind::kNone &&
         spotlight_target_ == SpotlightTarget::kNone) {
-      if (!sidebar_query_.empty()) {
+      const std::string q_eff = sidebar_open_ ? sidebar_query_ : std::string();
+      if (!q_eff.empty()) {
         sidebar_query_.clear();
         sidebar_preset_scroll_ = 0.0f;
         text_cursor_ = 0u;
@@ -34933,6 +36287,11 @@ bool UiRenderer::on_key_down(uint32_t key, uint32_t mods) {
       popover_search_focused_ = false;
       active_overlay_ = OverlayKind::kNone;
     }
+    if (t3k_expanded_) {
+      t3k_expanded_ = false;
+      build_layout();
+      return true;
+    }
     sidebar_open_ = !sidebar_open_;
     if (sidebar_open_) {
       sidebar_width_ = std::clamp(last_open_sidebar_w_, kSidebarMinW, kSidebarMaxW);
@@ -35007,7 +36366,15 @@ bool UiRenderer::on_key_down(uint32_t key, uint32_t mods) {
         const int nxt = (cur < 0) ? (dir > 0 ? 0 : n - 1) : ((cur + dir + n) % n);
         push_chain_undo();
         set_preset_error({});
-        bridge_->select_preset_by_id(filtered[static_cast<size_t>(nxt)]->id);
+        const std::string target_pid = filtered[static_cast<size_t>(nxt)]->id;
+        if (snap_.preset_dirty && target_pid != snap_.active_preset_id) {
+          pending_preset_switch_id_ = target_pid;
+          active_overlay_ = OverlayKind::kDirtyPresetSwitchModal;
+          build_layout();
+          return true;
+        }
+        push_chain_undo();
+        bridge_->select_preset_by_id(target_pid);
         sync_from_bridge();
         build_layout();
         return true;
@@ -35027,7 +36394,15 @@ bool UiRenderer::on_key_down(uint32_t key, uint32_t mods) {
         const int nxt = (cur < 0) ? (dir > 0 ? 0 : n - 1) : ((cur + dir + n) % n);
         push_chain_undo();
         set_preset_error({});
-        bridge_->select_preset_by_id(filtered[static_cast<size_t>(nxt)]->id);
+        const std::string target_pid = filtered[static_cast<size_t>(nxt)]->id;
+        if (snap_.preset_dirty && target_pid != snap_.active_preset_id) {
+          pending_preset_switch_id_ = target_pid;
+          active_overlay_ = OverlayKind::kDirtyPresetSwitchModal;
+          build_layout();
+          return true;
+        }
+        push_chain_undo();
+        bridge_->select_preset_by_id(target_pid);
         sync_from_bridge();
         build_layout();
         ensure_active_preset_visible();
@@ -35091,12 +36466,26 @@ bool UiRenderer::on_key_down(uint32_t key, uint32_t mods) {
                                                             : (metro_timesig_focused_
                                                                    ? metro_timesig_text_
                                                                    : modal_text_))))));
+    auto utf8_prev = [](const std::string& str, size_t pos) -> size_t {
+      if (pos == 0) return 0;
+      size_t p = std::min(pos, str.size()) - 1;
+      while (p > 0 && (static_cast<unsigned char>(str[p]) & 0xC0u) == 0x80u) --p;
+      return p;
+    };
+    auto utf8_next = [](const std::string& str, size_t pos) -> size_t {
+      const size_t n = str.size();
+      if (pos >= n) return n;
+      size_t p = pos + 1;
+      while (p < n && (static_cast<unsigned char>(str[p]) & 0xC0u) == 0x80u) ++p;
+      return p;
+    };
     if (key == 8u || key == 0xE008u) {
       const auto [a, b] = ordered_text_selection();
       if (b > a) replace_text_selection(s, "");
       else if (text_cursor_ > 0 && text_cursor_ <= s.size()) {
-        s.erase(text_cursor_ - 1, 1);
-        --text_cursor_;
+        const size_t prev = utf8_prev(s, text_cursor_);
+        s.erase(prev, text_cursor_ - prev);
+        text_cursor_ = prev;
         text_sel_anchor_ = text_cursor_;
       }
       if (t3k_search_focused_) {
@@ -35115,7 +36504,8 @@ bool UiRenderer::on_key_down(uint32_t key, uint32_t mods) {
       const auto [a, b] = ordered_text_selection();
       if (b > a) replace_text_selection(s, "");
       else if (text_cursor_ < s.size()) {
-        s.erase(text_cursor_, 1);
+        const size_t next = utf8_next(s, text_cursor_);
+        s.erase(text_cursor_, next - text_cursor_);
         text_sel_anchor_ = text_cursor_;
       }
       if (t3k_search_focused_) {
@@ -35139,6 +36529,7 @@ bool UiRenderer::on_key_down(uint32_t key, uint32_t mods) {
                  active_overlay_ == OverlayKind::kRenameSceneModal ||
              active_overlay_ == OverlayKind::kSaveExtFxPedalModal ||
              active_overlay_ == OverlayKind::kRenameSavedPedalModal ||
+             active_overlay_ == OverlayKind::kRenameSlotLabelModal ||
                  active_overlay_ == OverlayKind::kRenameSectionModal ||
                  active_overlay_ == OverlayKind::kKnobValueModal ||
                  active_overlay_ == OverlayKind::kNewSectionModal) {
@@ -35148,7 +36539,7 @@ bool UiRenderer::on_key_down(uint32_t key, uint32_t mods) {
           t3k_search_dirty_ms_ = 0u;
           t3k_scroll_ = 0.0f;
           bridge_->t3k_set_browse_params(snap_.t3k_source, snap_.t3k_gear, snap_.t3k_fav_only,
-                                         t3k_query_);
+                                         t3k_effective_query());
           sync_from_bridge();
         } else if (spotlight_search_focused_ && spotlight_scope_ == "Tone3000" && bridge_) {
           t3k_search_dirty_ms_ = 0u;
@@ -35209,8 +36600,8 @@ bool UiRenderer::on_key_down(uint32_t key, uint32_t mods) {
 
   // Delete / Backspace: musical Scrap during recording/standby, or delete selected Looper clip/layer.
   if ((key == 8u || key == 0xE008u || key == 127u || key == 0xE07Fu) &&
-      snap_.looper_open && active_overlay_ == OverlayKind::kNone && !midi_dock_open_ &&
-      spotlight_target_ == SpotlightTarget::kNone && bridge_) {
+      snap_.looper_open && !snap_.community_open && active_overlay_ == OverlayKind::kNone &&
+      !midi_dock_open_ && spotlight_target_ == SpotlightTarget::kNone && bridge_) {
     const auto st = snap_.looper.state;
     if (st == dsp::LooperState::Recording || st == dsp::LooperState::CountIn ||
         st == dsp::LooperState::CountInAuto || st == dsp::LooperState::Standby) {
@@ -35243,11 +36634,51 @@ bool UiRenderer::on_key_down(uint32_t key, uint32_t mods) {
         return true;
       }
     }
+    if (is_looper_expanded() || last_action_was_looper_) {
+      return true;
+    }
+  }
+
+      if (blocking_modal) {
+        return false;
+      }
+      // U5: Backspace/Delete removes selected non-core module(s) with Undo
+  if ((key == 8u || key == 0xE008u || key == 127u || key == 0xE07Fu) &&
+      active_overlay_ == OverlayKind::kNone && !midi_dock_open_ &&
+      spotlight_target_ == SpotlightTarget::kNone && bridge_) {
+    std::vector<int32_t> to_remove;
+    for (int32_t u : selected_uids_) {
+      if (const auto* sl = find_slot_by_uid(u)) {
+        if (!dsp::is_core_module(sl->type)) to_remove.push_back(u);
+      }
+    }
+    if (to_remove.empty() && selected_slot_uid_ > 0) {
+      if (const auto* sl = find_slot_by_uid(selected_slot_uid_)) {
+        if (!dsp::is_core_module(sl->type)) to_remove.push_back(selected_slot_uid_);
+      }
+    }
+    if (!to_remove.empty()) {
+      push_chain_undo();
+      bool removed_any = false;
+      for (int32_t u : to_remove) {
+        if (bridge_->remove_chain_module(u)) removed_any = true;
+      }
+      if (removed_any) {
+        selected_slot_uid_ = 0;
+        selected_uids_.clear();
+        sync_from_bridge();
+        ensure_valid_selection();
+        build_layout();
+        return true;
+      }
+      undo_stack_.pop_back();
+    }
   }
 
   // Looper DAW shortcuts: '0' Fit View, Cmd+E Split at Playhead, Cmd+D Duplicate Clip
-  if (snap_.looper_open && active_overlay_ == OverlayKind::kNone && !midi_dock_open_ &&
-      spotlight_target_ == SpotlightTarget::kNone && bridge_) {
+  bool handled_looper_dup = false;
+  if (snap_.looper_open && !snap_.community_open && active_overlay_ == OverlayKind::kNone &&
+      !midi_dock_open_ && spotlight_target_ == SpotlightTarget::kNone && bridge_) {
     if (!cmd && key == '0' && (last_action_was_looper_ || layout_.looper_drawer_rect.contains(hover_x_, hover_y_))) {
       looper_fit_view_to_content();
       build_layout();
@@ -35262,7 +36693,8 @@ bool UiRenderer::on_key_down(uint32_t key, uint32_t mods) {
         return true;
       }
     }
-    if (cmd && (key == 'd' || key == 'D')) {
+    if (cmd && (key == 'd' || key == 'D') &&
+        (is_looper_expanded() || last_action_was_looper_ || looper_clip_selected_layer_ >= 0)) {
       const int li = (looper_clip_selected_layer_ >= 0) ? looper_clip_selected_layer_ : snap_.looper.active_layer;
       if (li >= 0 && li < dsp::LooperSnapshot::kMaxLayers && snap_.looper.layers[static_cast<size_t>(li)].has_audio) {
         const auto& lay = snap_.looper.layers[static_cast<size_t>(li)];
@@ -35270,15 +36702,23 @@ bool UiRenderer::on_key_down(uint32_t key, uint32_t mods) {
         bridge_->looper_duplicate_clip(li, lay.start_sample + len, -1);
         sync_from_bridge();
         build_layout();
+        handled_looper_dup = true;
         return true;
       }
+      return true;
     }
-  } else if (cmd && (key == 'd' || key == 'D') && active_overlay_ == OverlayKind::kNone) {
+  }
+  if (!handled_looper_dup && cmd && (key == 'd' || key == 'D') &&
+      active_overlay_ == OverlayKind::kNone) {
     execute_duplicate_selection();
     return true;
   }
 
   if (cmd && (key == 'm' || key == 'M')) {
+    if (active_overlay_ == OverlayKind::kTunerPopover ||
+        active_overlay_ == OverlayKind::kTunerRefMenu) {
+      close_tuner_popover();
+    }
     midi_dock_open_ = !midi_dock_open_;
     if (midi_dock_open_ && snap_.looper_open && bridge_) {
       bridge_->set_looper_open(false);
@@ -35289,6 +36729,10 @@ bool UiRenderer::on_key_down(uint32_t key, uint32_t mods) {
     return true;
   }
   if (cmd && key == ',' && snap_.is_standalone) {
+    if (active_overlay_ == OverlayKind::kTunerPopover ||
+        active_overlay_ == OverlayKind::kTunerRefMenu) {
+      close_tuner_popover();
+    }
     if (bridge_) bridge_->refresh_audio_midi_devices();
     sync_from_bridge();
     audio_setup_first_launch_mode_ = false;
@@ -35299,8 +36743,8 @@ bool UiRenderer::on_key_down(uint32_t key, uint32_t mods) {
     return true;
   }
   if (cmd && (key == 'z' || key == 'Z')) {
-    if (!shift && snap_.looper_open && bridge_ &&
-        (last_action_was_looper_ || layout_.looper_drawer_rect.contains(hover_x_, hover_y_))) {
+    if (!shift && snap_.looper_open && !snap_.community_open && bridge_ &&
+        (is_looper_expanded() || last_action_was_looper_ || layout_.looper_drawer_rect.contains(hover_x_, hover_y_))) {
       const auto st = snap_.looper.state;
       const bool live = (st == dsp::LooperState::Recording || st == dsp::LooperState::CountIn ||
                          st == dsp::LooperState::CountInAuto || st == dsp::LooperState::Standby);
@@ -35313,6 +36757,9 @@ bool UiRenderer::on_key_down(uint32_t key, uint32_t mods) {
         }
         sync_from_bridge();
         build_layout();
+        return true;
+      }
+      if (is_looper_expanded() || last_action_was_looper_) {
         return true;
       }
     }
@@ -35374,7 +36821,7 @@ bool UiRenderer::on_key_down(uint32_t key, uint32_t mods) {
     }
   }
   if (!cmd && !is_text_input_active() && active_overlay_ == OverlayKind::kNone && !midi_dock_open_ &&
-      snap_.looper_open && bridge_) {
+      !snap_.community_open && snap_.community_modal == 0u && snap_.looper_open && bridge_) {
     if (key == 'r' || key == 'R') {
       last_action_was_looper_ = true;
       bridge_->looper_toggle_record();
@@ -35432,6 +36879,7 @@ bool UiRenderer::on_text_input(const char* utf8) {
 }
 
 void UiRenderer::on_files_drag_hover(float x, float y, const UiDragPayload& payload) {
+  if (snap_.community_open || snap_.community_modal != 0u) return;
   file_drag_active_ = true;
   file_drag_payload_ = payload;
   file_drag_is_wav_ = (payload.ir_count > 0 && payload.nam_count == 0);
@@ -35465,6 +36913,7 @@ bool UiRenderer::on_file_drop(float x, float y, const std::string& path_str) {
 bool UiRenderer::on_files_drop(float x, float y, const std::vector<std::string>& paths) {
   on_file_drag_leave();
   if (!bridge_ || paths.empty()) return false;
+  if (snap_.community_open || snap_.community_modal != 0u) return false;
 
   std::error_code ec;
   if (paths.size() == 1u) {

@@ -15,22 +15,22 @@ namespace rt_amp::dsp {
 // Consumes 0% CPU when disabled.
 class Tuner {
  public:
-  static constexpr size_t kRingSize = 1024;
+  static constexpr size_t kRingSize = 2048;
   static constexpr size_t kRingMask = kRingSize - 1u;
   static constexpr size_t kWin = 512;
   static constexpr size_t kHop = 128;
-  static constexpr size_t kMaxLag = 400;
+  static constexpr size_t kMaxLag = 512;
 
   void prepare(double sample_rate) noexcept {
     sample_rate_ = std::max(8000.0, sample_rate);
     decim_ = std::max(1, static_cast<int>(std::lround(sample_rate_ / 12000.0)));
     decim_sr_ = sample_rate_ / static_cast<double>(decim_);
-    aa_hp_c_ = BiquadCoeffs::make_hp2(sample_rate_, 40.0);
+    aa_hp_c_ = BiquadCoeffs::make_hp2(sample_rate_, 25.0);
     aa_lp_c_ = BiquadCoeffs::make_lp2(sample_rate_, 1500.0);
     tau_min_ = std::max<size_t>(4u, static_cast<size_t>(std::floor(decim_sr_ / 1400.0)));
-    tau_max_ = std::min<size_t>(384u, static_cast<size_t>(std::ceil(decim_sr_ / 40.0)));
+    tau_max_ = std::min<size_t>(kMaxLag - 16u, static_cast<size_t>(std::ceil(decim_sr_ / 27.0)));
     if (tau_max_ <= tau_min_ + 2u) {
-      tau_max_ = std::min<size_t>(384u, tau_min_ + 4u);
+      tau_max_ = std::min<size_t>(kMaxLag - 16u, tau_min_ + 4u);
     }
     hold_frames_ = std::max<int>(
         1, static_cast<int>(std::lround(0.40 * decim_sr_ / static_cast<double>(kHop))));
@@ -60,7 +60,7 @@ class Tuner {
   void set_muted(bool muted) noexcept { muted_.store(muted, std::memory_order_relaxed); }
   bool is_muted() const noexcept { return muted_.load(std::memory_order_relaxed); }
   void set_ref_hz(float hz) noexcept {
-    ref_hz_.store(std::clamp(hz, 420.0f, 460.0f), std::memory_order_relaxed);
+    ref_hz_.store(std::clamp(hz, 432.0f, 446.0f), std::memory_order_relaxed);
   }
   float ref_hz() const noexcept { return ref_hz_.load(std::memory_order_relaxed); }
 
@@ -214,7 +214,7 @@ class Tuner {
     }
 
     const double hz = decim_sr_ / better_tau;
-    if (!std::isfinite(hz) || hz < 35.0 || hz > 1500.0) {
+    if (!std::isfinite(hz) || hz < 25.0 || hz > 1500.0) {
       return;
     }
 

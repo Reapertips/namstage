@@ -60,5 +60,11 @@ Source: "..\..\dist\windows\NamStage.clap"; DestDir: "{commoncf64}\CLAP"; Flags:
 Name: "{autoprograms}\NamStage"; Filename: "{app}\NamStage.exe"; Components: standalone
 Name: "{autodesktop}\NamStage"; Filename: "{app}\NamStage.exe"; Tasks: desktopicon; Components: standalone
 
+[Registry]
+Root: HKCR; Subkey: "namstage"; ValueType: string; ValueName: ""; ValueData: "URL:NamStage Rig Link"; Flags: uninsdeletekey; Components: standalone
+Root: HKCR; Subkey: "namstage"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""; Components: standalone
+Root: HKCR; Subkey: "namstage\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: """{app}\NamStage.exe"",0"; Components: standalone
+Root: HKCR; Subkey: "namstage\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\NamStage.exe"" ""%1"""; Components: standalone
+
 [Run]
-Filename: "{app}\NamStage.exe"; Description: "Launch NamStage"; Flags: nowait postinstall skipifsilent; Components: standalone
+Filename: "{app}\NamStage.exe"; Description: "Launch NamStage"; Flags: nowait postinstall skipifsilent runasoriginaluser; Components: standalone

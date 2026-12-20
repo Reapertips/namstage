@@ -31,7 +31,7 @@ Drag up to 32 pedals anywhere in your chain: before the amp, after the cab, or r
 
 ## Built-in TONE3000 Browser
 
-Browse, search, and audition thousands of free community NAM captures and IRs directly from the sidebar (powered by TONE3000). Turn on **Auto-Load** and step through tones with your arrow keys without leaving the app.
+Browse, search, and audition thousands of free community NAM captures and IRs directly from the sidebar (Powered by [TONE3000](https://www.tone3000.com)). Turn on **Auto-Load** and step through tones with your arrow keys without leaving the app.
 
 ## Dual Split & Stereo Mixer
 <img src="docs/screenshots/dual-mixer.png" alt="NamStage Dual Split and Stereo Mixer" width="800">

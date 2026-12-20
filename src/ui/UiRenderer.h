@@ -222,6 +222,10 @@ enum class OverlayKind {
   kRenameSceneModal,
   kSaveExtFxPedalModal,
   kRenameSavedPedalModal,
+  kRenameSlotLabelModal,
+  kDirtyPresetSwitchModal,
+  kConfirmDeleteSavedPedalModal,
+  kConfirmResetSceneModal,
   kT3kSourceMenu,
   kT3kGearMenu,
   kT3kAccountMenu,
@@ -239,6 +243,7 @@ enum class OverlayKind {
   kLooperClipContextMenu,
   kLooperBpmPopover,
   kLooperLayerContextMenu,
+  kConfirmClearLooperModal,
   kKnobValueModal,
   kBoardCanvasMenu,
 };
@@ -359,6 +364,7 @@ struct UiLayout {
   UiRect global_header;
   UiRect hdr_sidebar_toggle_btn;
   UiRect hdr_brand_btn;
+  UiRect hdr_community_btn;
   UiRect hdr_undo_btn;
   UiRect hdr_redo_btn;
   UiRect sidebar_rect;
@@ -479,11 +485,16 @@ struct UiLayout {
   UiRect t3k_view_list_btn;
   UiRect t3k_expand_tab_btn;
   UiRect t3k_collapse_btn;
+  UiRect t3k_grid_size_slider;
   UiRect t3k_expanded_panel_rect;
   UiRect t3k_inspector_rect;
   UiRect t3k_insp_primary_btn;
   UiRect t3k_insp_secondary_btn;
   UiRect t3k_insp_open_web_btn;
+  UiRect t3k_insp_captures_rect;
+  UiRect t3k_insp_scrollbar_track;
+  UiRect t3k_insp_scrollbar_thumb;
+  float t3k_insp_captures_max_scroll = 0.0f;
   std::vector<UiBrowserChipHit> t3k_format_chips;
   UiRect t3k_tags_bar_rect;
   UiRect t3k_tags_toggle_btn;
@@ -948,6 +959,18 @@ struct UiLayout {
   std::vector<ExtFxParamRowHit> extfx_param_rows;
 };
 
+struct CommCardHits {
+  std::string id;
+  std::string slug;
+  std::string author_handle;
+  UiRect card_rect;
+  UiRect author_rect;
+  UiRect star_btn;
+  UiRect audition_btn;
+  UiRect save_btn;
+  UiRect link_btn;
+};
+
 class UiRenderer {
  public:
   explicit UiRenderer(UiHostBridge* bridge);
@@ -955,9 +978,19 @@ class UiRenderer {
 
   void sync_from_bridge();
   void render(BLImage& target, float scale);
+  bool render_community_board_png(std::vector<uint8_t>& out_png,
+                                  const std::string& category = {});
   bool needs_continuous_redraw() const noexcept;
   bool consume_async_redraw() noexcept;
   void set_sync_thumb_decode_for_test(bool sync) noexcept { sync_thumb_decode_ = sync; }
+  void set_community_ui_state_for_test(bool list_view, bool filters_open, bool tags_expanded,
+                                       uint8_t prof_tab = 0, const std::string& selected_id = {}) {
+    comm_list_view_ = list_view;
+    comm_filters_open_ = filters_open;
+    comm_tags_expanded_ = tags_expanded;
+    comm_prof_tab_ = prof_tab;
+    comm_selected_id_ = selected_id;
+  }
   void compute_layout_only() {
     rail_tile_anim_last_ms_ = 0u;
     rail_tile_anim_x_.clear();
@@ -1202,6 +1235,7 @@ class UiRenderer {
   struct ChainUndoEntry {
     dsp::ModularChainSnapshot chain{};
     std::array<std::string, dsp::kMaxChainItems> custom_paths{};
+    std::array<std::string, dsp::kMaxChainItems> custom_labels{};
     std::string custom_amp_nam_path{};
     std::string custom_cab_a_ir_path{};
     std::string custom_cab_b_ir_path{};
@@ -1209,11 +1243,18 @@ class UiRenderer {
     bool has_dual = false;
     dsp::ModularChainSnapshot chain_b{};
     std::array<std::string, dsp::kMaxChainItems> custom_paths_b{};
+    std::array<std::string, dsp::kMaxChainItems> custom_labels_b{};
     std::string custom_b_amp_nam_path{};
     std::string custom_b_cab_a_ir_path{};
     std::string custom_b_cab_b_ir_path{};
     std::string custom_b_reverb_ir_path{};
     int active_edit_chain = 0;
+    int active_scene = 0;
+    std::string active_preset_id{};
+    std::string active_preset_name{};
+    std::string active_preset_folder{};
+    std::string active_preset_tag{};
+    bool preset_dirty = false;
     StageZone active_zone = StageZone::kAmp;
     std::array<double, kParamCount> params{};
     bool has_params = false;
@@ -1263,6 +1304,130 @@ class UiRenderer {
   const PedalCardLayout* find_visible_card(int32_t uid) const noexcept;
   void ensure_selected_tile_visible();
   void ensure_card_visible_in_board(int32_t uid, bool center_card = false);
+
+  // v2.0 Community Rigs view & modal methods (implemented in UiCommunityView.cpp)
+  void draw_community_header_controls(BLContext& ctx);
+  void draw_community_workspace(BLContext& ctx);
+  void draw_community_modals(BLContext& ctx);
+  bool handle_community_pointer_down(float x, float y, uint32_t button, uint32_t mods);
+  bool handle_community_scroll(float x, float y, float dy);
+  bool handle_community_key_down(uint32_t key, uint32_t mods);
+  bool handle_community_text_input(const char* utf8);
+  bool update_community_cursor_hint(float x, float y);
+  std::string* active_community_text_field(size_t* out_max_len = nullptr) noexcept;
+  const std::string* active_community_text_field_const() const noexcept;
+  bool is_community_text_focused() const noexcept {
+    if (comm_focus_field_ == 0) return false;
+    if (comm_focus_field_ == 1) {
+      return snap_.community_open && snap_.community_view == 0u && snap_.community_modal == 0u;
+    }
+    if (comm_focus_field_ == 2 || comm_focus_field_ == 3) return snap_.community_modal == 1u;
+    if (comm_focus_field_ == 4) return snap_.community_modal == 4u;
+    if (comm_focus_field_ >= 5 && comm_focus_field_ <= 9) return snap_.community_modal == 5u;
+    return false;
+  }
+
+  // v2.0 Community Rigs UI state
+  float comm_scroll_y_ = 0.0f;
+  float comm_max_scroll_y_ = 0.0f;
+  float comm_prof_scroll_y_ = 0.0f;
+  float comm_prof_max_scroll_y_ = 0.0f;
+  float comm_feed_area_y_ = 0.0f;
+  float comm_prof_grid_y_ = 0.0f;
+  uint64_t comm_search_dirty_ms_ = 0u;
+  uint8_t comm_last_modal_ = 0u;
+  int comm_focus_field_ = 0;  // 0=none, 1=search, 2=pub_title, 3=pub_note, 4=report_reason, 5..9=edit_profile
+  bool comm_sort_menu_open_ = false;
+  bool comm_filters_open_ = false;
+  bool comm_account_menu_open_ = false;
+  bool comm_list_view_ = false;
+  bool comm_tags_expanded_ = false;
+  uint8_t comm_prof_tab_ = 0;  // 0=Published, 1=Favorites
+  std::string comm_selected_id_;
+  std::vector<std::string> comm_pub_tags_;
+  std::string comm_search_query_;
+  std::string comm_pub_title_;
+  std::string comm_pub_category_ = "dist";
+  std::string comm_pub_note_;
+  std::string comm_report_reason_;
+  bool comm_pub_initialized_ = false;
+  std::unordered_map<std::string, BLImage> comm_board_cache_;
+  std::unordered_map<std::string, BLImage> comm_avatar_cache_;
+  uint64_t comm_pub_preview_decoded_rev_ = 0;
+  BLImage comm_pub_preview_img_{};
+  std::vector<CommCardHits> comm_card_hits_;
+  UiRect comm_search_rect_{};
+  UiRect comm_search_clear_btn_{};
+  UiRect comm_fav_filter_btn_{};
+  std::array<UiRect, 6> comm_cat_pills_{};
+  UiRect comm_sort_btn_{};
+  UiRect comm_sort_menu_rect_{};
+  std::array<UiRect, 4> comm_sort_items_{};
+  UiRect comm_filters_btn_{};
+  UiRect comm_filters_pop_rect_{};
+  UiRect comm_filters_reset_btn_{};
+  std::array<UiRect, 4> comm_fp_compat_{};
+  std::array<UiRect, 4> comm_fp_type_{};
+  std::array<UiRect, 2> comm_fp_creator_{};
+  UiRect comm_fp_featured_{};
+  UiRect comm_view_grid_btn_{};
+  UiRect comm_view_list_btn_{};
+  UiRect comm_tags_toggle_btn_{};
+  std::vector<std::pair<UiRect, std::string>> comm_tag_chips_;
+  UiRect comm_clear_all_btn_{};
+  UiRect comm_insp_aud_btn_{};
+  UiRect comm_insp_save_btn_{};
+  UiRect comm_insp_detail_btn_{};
+  UiRect comm_insp_author_btn_{};
+  UiRect comm_native_toggle_{};
+  UiRect comm_share_btn_{};
+  UiRect comm_account_btn_{};
+  UiRect comm_account_menu_rect_{};
+  std::array<UiRect, 2> comm_account_menu_items_{};
+  UiRect comm_load_more_btn_{};
+  UiRect comm_retry_btn_{};
+  UiRect comm_back_btn_{};
+  UiRect comm_detail_copy_btn_{};
+  UiRect comm_detail_star_btn_{};
+  UiRect comm_detail_report_btn_{};
+  UiRect comm_detail_web_btn_{};
+  UiRect comm_detail_author_btn_{};
+  UiRect comm_detail_audition_btn_{};
+  UiRect comm_detail_save_btn_{};
+  UiRect comm_prof_copy_btn_{};
+  UiRect comm_prof_edit_btn_{};
+  UiRect comm_prof_signout_btn_{};
+  UiRect comm_prof_avatar_rect_{};
+  UiRect comm_prof_name_rect_{};
+  UiRect comm_prof_bio_rect_{};
+  UiRect comm_prof_web_btn_{};
+  UiRect comm_prof_yt_btn_{};
+  UiRect comm_prof_ig_btn_{};
+  UiRect comm_prof_tab_pub_{};
+  UiRect comm_prof_tab_fav_{};
+  bool comm_edit_initialized_ = false;
+  std::string comm_edit_name_;
+  std::string comm_edit_bio_;
+  std::string comm_edit_web_;
+  std::string comm_edit_yt_;
+  std::string comm_edit_ig_;
+  std::array<UiRect, 5> comm_edit_inputs_{};
+  UiRect comm_aud_pill_rect_{};
+  UiRect comm_aud_save_btn_{};
+  UiRect comm_aud_exit_btn_{};
+  UiRect comm_modal_rect_{};
+  UiRect comm_modal_close_btn_{};
+  UiRect comm_modal_primary_btn_{};
+  UiRect comm_modal_secondary_btn_{};
+  UiRect comm_pub_title_rect_{};
+  UiRect comm_pub_note_rect_{};
+  std::array<UiRect, 5> comm_pub_cat_pills_{};
+  std::vector<std::pair<UiRect, std::string>> comm_pub_tag_chips_;
+  UiRect comm_report_input_rect_{};
+  std::string comm_local_toast_{};
+  uint64_t comm_local_toast_until_ms_ = 0;
+  std::string comm_last_snap_toast_{};
+  uint64_t comm_snap_toast_until_ms_ = 0;
 
   void draw_global_header(BLContext& ctx);
   void draw_preset_popover(BLContext& ctx);
@@ -1566,6 +1731,19 @@ class UiRenderer {
   // Embedded TONE3000 Sidebar Browser state
   bool t3k_grid_view_ = false;
   bool t3k_expanded_ = false;
+  int t3k_exp_grid_cols_ = 3;
+  bool t3k_exp_grid_cols_pref_synced_ = false;
+  bool dragging_t3k_grid_size_ = false;
+  float t3k_insp_scroll_ = 0.0f;
+  std::string t3k_insp_scroll_tone_id_;
+  bool t3k_undo_armed_ = false;
+  uint64_t t3k_last_seen_loaded_seq_ = 0;
+  uint64_t last_seen_preset_load_seq_ = 0;
+  ChainUndoEntry t3k_pre_load_undo_{};
+  int32_t last_t3k_synced_sel_uid_ = -1;
+  int32_t photo_pop_uid_ = 0;
+  uint64_t photo_pop_hover_start_ms_ = 0;
+  UiRect photo_pop_anchor_{};
   bool t3k_search_focused_ = false;
   std::string t3k_query_{};
   uint64_t t3k_search_dirty_ms_ = 0;
@@ -1674,6 +1852,8 @@ class UiRenderer {
   bool color_menu_for_saved_pedal_ = false;
   std::string pending_delete_section_{};
   int pending_delete_section_count_ = 0;
+  std::string pending_preset_switch_id_{};
+  int pending_reset_scene_idx_ = -1;
   bool apply_t3k_after_save_as_ = false;
   std::string context_asset_path_{};
   std::string context_asset_label_{};
@@ -1686,6 +1866,9 @@ class UiRenderer {
   std::string modal_text_{};
   std::string modal_category_ = "Distortion";
   std::string modal_tone_tag_ = "high";
+  float save_as_folder_scroll_ = 0.0f;
+  float save_as_folder_max_scroll_ = 0.0f;
+  UiRect save_as_folder_clip_{};
   std::string modal_target_id_{};
   bool save_as_new_folder_return_ = false;
   std::string saved_save_as_text_{};
@@ -1698,6 +1881,9 @@ class UiRenderer {
     std::array<bool, 3> toggles{};
     int32_t mode = 0;
     int32_t seg = 0;
+    int32_t asset_idx = -1;
+    int32_t asset_idx_b = -1;
+    uint8_t color_idx = 0;
     std::string nam_model_path{};
   } copied_module_{};
   size_t text_cursor_ = 0;

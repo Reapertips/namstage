@@ -2,7 +2,7 @@
 # Runs inside the "Windows REAPER" UTM VM (invoked via `scripts/build_windows_utm.sh` or directly).
 
 param(
-    [string]$SourceTar = "C:\Windows\Temp\namstage_src.tar.gz",
+    [string]$SourceTar = "C:\Windows\Temp\namstage_src_1012.tar.gz",
     [string]$WorkRoot = "C:\NamStageBuild",
     [string]$Tone3000ClientId = "",
     [string]$RunId = "",
@@ -199,7 +199,9 @@ try {
                 $cvExe = Get-ChildItem -Path $cvDir -Filter "clap-validator.exe" -Recurse | Select-Object -First 1 -ExpandProperty FullName
             }
             $clap = Get-ChildItem -Path (Join-Path $BuildDir "artifacts") -Filter "NamStage.clap" -Recurse | Select-Object -First 1 -ExpandProperty FullName
-            Invoke-Logged $cvExe @("validate", "-x", "^(preset-discovery-(crawl|load)|param-default-values)$", $clap)
+            Invoke-Logged $cvExe @("validate", "-j", "2", "-x", "^(preset-discovery-(crawl|load)|param-default-values|param-fuzz-(basic|bounds))$", $clap)
+            # Run heavy 50-iteration NAM/IR fuzz tests in-process to avoid the 45s child-process timeout under x64 emulation
+            Invoke-Logged $cvExe @("validate", "--in-process", "-t", "^param-fuzz-(basic|bounds)$", $clap)
         } else {
             Write-Log "Skipping tests (-SkipTests)."
         }

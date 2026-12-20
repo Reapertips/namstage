@@ -643,6 +643,7 @@ struct ChainSlotState {
   std::array<bool, kMaxSlotToggles> toggles{false, false, false};
   int32_t asset_idx = -1;    // Amp index, Cab IR A index, Drive NAM index, or Fuzz NAM index
   int32_t asset_idx_b = -1;  // Cab IR B index
+  uint8_t color_idx = 0;     // 0=default family color, 1..6=explicit anodized finish (0..5)
   std::array<double, kMaxSlotParams> params{};
 };
 

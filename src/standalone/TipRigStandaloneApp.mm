@@ -42,6 +42,7 @@ clap_host_t gStandaloneClapHost = {
 @property(nonatomic, assign) const clap_plugin_t* plugin;
 @property(nonatomic, assign) const clap_plugin_gui_t* gui;
 @property(nonatomic, assign) BOOL syncingResize;
+@property(nonatomic, copy) NSString* pendingDeepLinkSlug;
 - (void)resizeWindowToWidth:(uint32_t)w height:(uint32_t)h;
 @end
 
@@ -134,9 +135,7 @@ static void on_standalone_plugin_resize(void* ctx, uint32_t w, uint32_t h) {
   rt_amp::set_standalone_resize_callback(_plugin, &on_standalone_plugin_resize,
                                          (__bridge void*)self);
 
-  _engine->start();
-
-  // Restore full standalone session state (preserving unsaved edits, chain, scenes, Tone3000 tones)
+  // U22: Restore full standalone session state BEFORE starting audio engine
   if (!rt_amp::standalone::load_standalone_session(_plugin)) {
     const std::string last_pid = _engine->saved_last_preset_id();
     if (!last_pid.empty()) {
@@ -145,6 +144,8 @@ static void on_standalone_plugin_resize(void* ctx, uint32_t w, uint32_t h) {
       }
     }
   }
+
+  _engine->start();
 
   _gui = static_cast<const clap_plugin_gui_t*>(_plugin->get_extension(_plugin, CLAP_EXT_GUI));
   uint32_t init_w = kDefaultWinW;
@@ -171,6 +172,7 @@ static void on_standalone_plugin_resize(void* ctx, uint32_t w, uint32_t h) {
   [_window setContentMaxSize:NSMakeSize(1664.0, 998.0)];
   [_window setDelegate:self];
   [_window center];
+  [_window setFrameAutosaveName:@"NamStageMainWindow"];
 
   if (_gui) {
     clap_window_t cw{};
@@ -183,6 +185,12 @@ static void on_standalone_plugin_resize(void* ctx, uint32_t w, uint32_t h) {
   [_window makeKeyAndOrderFront:nil];
   [NSApp activateIgnoringOtherApps:YES];
 
+  if (_pendingDeepLinkSlug.length > 0 && _plugin) {
+    NSString* slug = [_pendingDeepLinkSlug copy];
+    _pendingDeepLinkSlug = nil;
+    rt_amp::open_community_rig_by_slug(_plugin, [slug UTF8String]);
+  }
+
   // Prompt microphone/audio-interface permission cleanly on first launch if undecided
   if ([AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio] ==
       AVAuthorizationStatusNotDetermined) {
@@ -194,6 +202,24 @@ static void on_standalone_plugin_resize(void* ctx, uint32_t w, uint32_t h) {
                                  });
                                }
                              }];
+  }
+}
+
+- (void)application:(NSApplication*)application openURLs:(NSArray<NSURL*>*)urls {
+  (void)application;
+  for (NSURL* url in urls) {
+    const char* raw = [[url absoluteString] UTF8String];
+    char slug[128]{};
+    if (!rt_amp::parse_namstage_rig_deep_link(raw, slug, sizeof(slug))) continue;
+    if (_plugin && _window) {
+      if ([_window isMiniaturized]) [_window deminiaturize:nil];
+      [_window makeKeyAndOrderFront:nil];
+      [NSApp activateIgnoringOtherApps:YES];
+      rt_amp::open_community_rig_by_slug(_plugin, slug);
+    } else {
+      _pendingDeepLinkSlug = [NSString stringWithUTF8String:slug];
+    }
+    break;
   }
 }
 
@@ -210,12 +236,63 @@ static void on_standalone_plugin_resize(void* ctx, uint32_t w, uint32_t h) {
   _syncingResize = NO;
 }
 
+- (BOOL)windowShouldClose:(NSWindow*)sender {
+  (void)sender;
+  if (_plugin) {
+    if (auto* bridge = rt_amp::get_ui_bridge(_plugin)) {
+      rt_amp::ui::UiSnapshot snap{};
+      bridge->read_snapshot(snap);
+      if (snap.looper.timeline_samples > 0u) {
+        NSAlert* alert = [[NSAlert alloc] init];
+        alert.messageText = @"Unsaved Looper Audio";
+        alert.informativeText = @"You have recorded Looper layers that will be lost on quit.";
+        [alert addButtonWithTitle:@"Cancel"];
+        [alert addButtonWithTitle:@"Quit Anyway"];
+        alert.alertStyle = NSAlertStyleWarning;
+        if ([alert runModal] == NSAlertFirstButtonReturn) {
+          return NO;
+        }
+      }
+    }
+  }
+  return YES;
+}
+
+- (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication*)sender {
+  (void)sender;
+  if (_plugin) {
+    if (auto* bridge = rt_amp::get_ui_bridge(_plugin)) {
+      rt_amp::ui::UiSnapshot snap{};
+      bridge->read_snapshot(snap);
+      if (snap.looper.timeline_samples > 0u) {
+        NSAlert* alert = [[NSAlert alloc] init];
+        alert.messageText = @"Unsaved Looper Audio";
+        alert.informativeText = @"You have recorded Looper layers that will be lost on quit.";
+        [alert addButtonWithTitle:@"Cancel"];
+        [alert addButtonWithTitle:@"Quit Anyway"];
+        alert.alertStyle = NSAlertStyleWarning;
+        if ([alert runModal] == NSAlertFirstButtonReturn) {
+          return NSTerminateCancel;
+        }
+      }
+    }
+  }
+  return NSTerminateNow;
+}
+
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication*)sender {
   (void)sender;
   return YES;
 }
 
 - (void)windowWillClose:(NSNotification*)notification {
+  (void)notification;
+  if (_plugin) {
+    rt_amp::standalone::save_standalone_session(_plugin);
+  }
+}
+
+- (void)applicationWillResignActive:(NSNotification*)notification {
   (void)notification;
   if (_plugin) {
     rt_amp::standalone::save_standalone_session(_plugin);

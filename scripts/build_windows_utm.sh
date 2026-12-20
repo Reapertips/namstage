@@ -135,6 +135,8 @@ COPYFILE_DISABLE=1 tar -czf "$SRC_TAR" \
   --exclude='dist' \
   --exclude='_claude' \
   --exclude='__pycache__' \
+  --exclude='website' \
+  --exclude='.wrangler' \
   --exclude='presets/Preset batch 1' \
   --exclude='.DS_Store' \
   --exclude='*.dmg' \
@@ -144,7 +146,7 @@ COPYFILE_DISABLE=1 tar -czf "$SRC_TAR" \
   .
 
 echo "=== [2/4] Pushing source & build script to '$VM_NAME' ==="
-"$UTMCTL" file push "$VM_NAME" 'C:\Windows\Temp\namstage_src.tar.gz' < "$SRC_TAR"
+"$UTMCTL" file push "$VM_NAME" 'C:\Windows\Temp\namstage_src_1012.tar.gz' < "$SRC_TAR"
 "$UTMCTL" file push "$VM_NAME" 'C:\Windows\Temp\build_windows_local.ps1' < "$SCRIPT_DIR/build_windows_local.ps1"
 
 # Resolve TONE3000 publishable key (env var -> local KEYS file) so Windows builds never silently ship mock-only

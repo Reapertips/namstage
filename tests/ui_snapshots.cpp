@@ -5528,9 +5528,19 @@ int main(int argc, char** argv) {
       ui.on_pointer_up(x, y, 1u, rt_amp::ui::kModCmd);
       ui.compute_layout_only();
       const size_t fx_pre_del = bsnap().chain.fx_count();
-      // Backspace/Delete must NOT delete rig modules (safety fix); explicit Batch Remove button still works.
-      CHECK(!ui.on_key_down(8u, 0u));
+      // R3: Backspace/Delete removes selected non-core rig modules (with Undo); explicit Batch Remove also works.
+      CHECK(ui.on_key_down(8u, 0u));
+      CHECK(bsnap().chain.fx_count() == fx_pre_del - 2u);
+      CHECK(ui.on_key_down('z', rt_amp::ui::kModCmd));
       CHECK(bsnap().chain.fx_count() == fx_pre_del);
+      // Re-select both to verify explicit Batch Remove button still works.
+      CHECK(find_tile_center(comp_uid, x, y));
+      ui.on_pointer_down(x, y, 1u, 0u, 5.65);
+      ui.on_pointer_up(x, y, 1u, 0u);
+      CHECK(find_tile_center(drv_uid, x, y));
+      ui.on_pointer_down(x, y, 1u, rt_amp::ui::kModCmd, 5.68);
+      ui.on_pointer_up(x, y, 1u, rt_amp::ui::kModCmd);
+      ui.compute_layout_only();
       const auto rm_btn = ui.layout().multi_bar_remove_btn;
       CHECK(!rm_btn.empty());
       ui.on_pointer_down(rm_btn.x + rm_btn.w * 0.5f, rm_btn.y + rm_btn.h * 0.5f, 1u, 0u, 5.7);
@@ -5958,8 +5968,18 @@ int main(int argc, char** argv) {
     CHECK(ui.active_overlay() == rt_amp::ui::OverlayKind::kPresetPopover);
     CHECK(ui.is_text_input_active());
     const std::string pre_before = bsnap().active_preset_id;
-    CHECK(ui.on_key_down(0xE038u, 0u));
-    CHECK(bsnap().active_preset_id != pre_before);
+    if (bsnap().preset_dirty) {
+      // Q1=2: Arrow switch on dirty preset triggers confirmation modal rather than losing edits.
+      CHECK(ui.on_key_down(0xE038u, 0u));
+      CHECK(ui.active_overlay() == rt_amp::ui::OverlayKind::kDirtyPresetSwitchModal);
+      CHECK(bsnap().active_preset_id == pre_before);
+      CHECK(ui.on_key_down(27u, 0u));  // Cancel dirty switch
+      CHECK(ui.on_key_down('f', rt_amp::ui::kModCmd));  // Reopen popover for search/Esc test
+      CHECK(ui.active_overlay() == rt_amp::ui::OverlayKind::kPresetPopover);
+    } else {
+      CHECK(ui.on_key_down(0xE038u, 0u));
+      CHECK(bsnap().active_preset_id != pre_before);
+    }
     CHECK(ui.on_text_input("crunch"));
     CHECK(ui.on_key_down(27u, 0u));  // Step 1: clear query, keep popover open
     CHECK(ui.active_overlay() == rt_amp::ui::OverlayKind::kPresetPopover);
@@ -5988,8 +6008,10 @@ int main(int argc, char** argv) {
           break;
         }
       }
-      // Backspace/Delete must NOT accidentally delete rig FX modules
-      CHECK(!ui.on_key_down(8u, 0u));
+      // R3: Backspace/Delete deletes selected non-core FX module (Undo restores it)
+      CHECK(ui.on_key_down(8u, 0u));
+      CHECK(bsnap().chain.find_index_by_uid(fx_uid) < 0);
+      CHECK(ui.on_key_down('z', rt_amp::ui::kModCmd));
       CHECK(bsnap().chain.find_index_by_uid(fx_uid) >= 0);
     }
     if (amp_uid > 0) {

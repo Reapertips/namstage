@@ -687,9 +687,12 @@ bool validate_and_diagnose_payload(const std::vector<uint8_t>& body,
   }
 }
 
-std::string pick_model_download_url(const nlohmann::json& j, Tone3000Category cat, std::string& out_ext) {
+std::string pick_model_download_url(const nlohmann::json& j, Tone3000Category cat,
+                                    std::string& out_ext,
+                                    std::string* out_variant_id = nullptr) {
   const std::string want_ext = (cat == Tone3000Category::kIr) ? ".wav" : ".nam";
   out_ext = want_ext;
+  if (out_variant_id) out_variant_id->clear();
 
   auto explicit_dl_from_obj = [&](const nlohmann::json& obj) -> std::string {
     return extract_tone_field_str(obj, {"model_url", "download_url", "file_url"});
@@ -698,6 +701,7 @@ std::string pick_model_download_url(const nlohmann::json& j, Tone3000Category ca
   auto check_models = [&](const nlohmann::json& arr) -> std::string {
     if (!arr.is_array()) return {};
     std::string fallback_url;
+    std::string fallback_id;
     for (const auto& item : arr) {
       if (!item.is_object()) continue;
       std::string u = explicit_dl_from_obj(item);
@@ -713,11 +717,17 @@ std::string pick_model_download_url(const nlohmann::json& j, Tone3000Category ca
       if (u.empty() || is_webpage_url(u)) continue;
       const std::string ul = ascii_lower(u);
       const std::string nm = ascii_lower(extract_tone_field_str(item, {"name", "file_name", "format"}));
+      const std::string vid = extract_tone_field_str(item, {"id", "model_id", "variant_id"});
       if (ul.find(want_ext) != std::string::npos || nm.find(want_ext.substr(1)) != std::string::npos) {
+        if (out_variant_id) *out_variant_id = vid;
         return u;
       }
-      if (fallback_url.empty()) fallback_url = u;
+      if (fallback_url.empty()) {
+        fallback_url = u;
+        fallback_id = vid;
+      }
     }
+    if (out_variant_id && !fallback_url.empty()) *out_variant_id = fallback_id;
     return fallback_url;
   };
 
@@ -1223,7 +1233,8 @@ void Tone3000Client::run_worker(Tone3000Request req, std::string client_id, Tone
   }
 
   std::string file_ext;
-  std::string dl_url = pick_model_download_url(meta_json, req.category, file_ext);
+  std::string variant_id;
+  std::string dl_url = pick_model_download_url(meta_json, req.category, file_ext, &variant_id);
   auto query_models_endpoint = [&](const std::string& extra_query) -> std::string {
     const std::string models_url =
         api_base + "/models?tone_id=" + url_encode(cb.tone_id) + "&page_size=100" + extra_query;
@@ -1234,10 +1245,10 @@ void Tone3000Client::run_worker(Tone3000Request req, std::string client_id, Tone
       if (mj.is_array()) {
         nlohmann::json wrap = nlohmann::json::object();
         wrap["models"] = mj;
-        return pick_model_download_url(wrap, req.category, file_ext);
+        return pick_model_download_url(wrap, req.category, file_ext, &variant_id);
       }
       if (mj.is_object()) {
-        return pick_model_download_url(mj, req.category, file_ext);
+        return pick_model_download_url(mj, req.category, file_ext, &variant_id);
       }
     }
     return {};
@@ -1379,6 +1390,9 @@ void Tone3000Client::run_worker(Tone3000Request req, std::string client_id, Tone
     nlohmann::json sidecar = {
         {"source", "tone3000"},
         {"tone_id", cb.tone_id},
+        {"variant_id", variant_id},
+        {"model_id", variant_id},
+        {"format", (file_ext == ".wav") ? "ir" : "nam"},
         {"title", tone_title},
         {"creator", creator},
         {"category", category_key(req.category)},
@@ -2236,11 +2250,41 @@ bool Tone3000Client::download_model_variant(const Tone3000Endpoints& endpoints,
     return false;
   }
 
-  const std::filesystem::path final_path = download_dir / (clean_base + file_ext);
-  if (std::filesystem::exists(final_path, ec) && std::filesystem::file_size(final_path, ec) > 32u) {
+  std::filesystem::path final_path = download_dir / (clean_base + file_ext);
+  auto meta_matches = [&](const std::filesystem::path& p) -> bool {
+    std::error_code mec;
+    if (!std::filesystem::exists(p, mec) || std::filesystem::file_size(p, mec) <= 32u) {
+      return false;
+    }
+    std::filesystem::path mp = p;
+    mp += ".t3kmeta";
+    if (!std::filesystem::exists(mp, mec)) {
+      // Legacy file without sidecar: treat as matching only if tone.id is empty
+      return tone.id.empty();
+    }
+    std::ifstream mfs(mp, std::ios::binary);
+    const auto mj = nlohmann::json::parse(mfs, nullptr, false);
+    if (!mj.is_object()) return false;
+    const std::string mt = mj.value("tone_id", std::string());
+    const std::string mm = mj.value("model_id", mj.value("variant_id", std::string()));
+    if (!tone.id.empty() && mt != tone.id) return false;
+    if (!variant.id.empty() && !mm.empty() && mm != variant.id) return false;
+    return true;
+  };
+  if (meta_matches(final_path)) {
     out_saved_path = final_path;
     if (on_progress) on_progress(1.0f);
     return true;
+  }
+  if (std::filesystem::exists(final_path, ec) && !tone.id.empty()) {
+    std::string disambig = sanitize_filename(
+        tone.id + (variant.id.empty() ? std::string() : ("_" + variant.id)), "id");
+    final_path = download_dir / (clean_base + "_" + disambig + file_ext);
+    if (meta_matches(final_path)) {
+      out_saved_path = final_path;
+      if (on_progress) on_progress(1.0f);
+      return true;
+    }
   }
 
   const std::string bearer = should_send_bearer(dl_url, api_base) ? access_token : std::string();
@@ -2304,12 +2348,16 @@ bool Tone3000Client::download_model_variant(const Tone3000Endpoints& endpoints,
         {"source", "tone3000"},
         {"tone_id", tone.id},
         {"model_id", variant.id},
+        {"variant_id", variant.id},
+        {"format", variant.format.empty() ? ((file_ext == ".wav") ? "ir" : "nam") : variant.format},
         {"title", tone.title},
         {"variant", variant.name},
         {"creator", tone.creator},
         {"license", tone.license},
         {"category", category_key(cat)},
         {"gear", tone.gear},
+        {"thumbnail_url", tone.thumbnail_url},
+        {"models_count", std::max(tone.models_count, static_cast<int>(tone.models.size()))},
     };
     std::ofstream mfs(meta_path, std::ios::binary | std::ios::trunc);
     if (mfs) mfs << sidecar.dump(2);

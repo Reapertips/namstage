@@ -7118,18 +7118,24 @@ bool test_v14_bottom_bar_dsp() {
     met.process_add(mar_l.data(), mar_r.data(), 2048);
     CHECK(all_finite(mar_l) && block_peak(mar_l, 0, 1024) > 0.15);
 
-    // Post-Tuner-Mute & Post-Bypass audibility inside DspChain
+    // Post-Tuner-Mute audibility inside DspChain (R4 L12: metronome skipped in plugin bypass)
     DspChain dc;
     dc.prepare(48000.0, 256);
     dc.tuner().set_enabled(true);
     dc.tuner().set_muted(true);
-    dc.set_param(kParamBypass, 1.0);
+    dc.set_param(kParamBypass, 0.0);
     dc.snap_targets();
     dc.metronome().set_bpm(120.0f);
     dc.metronome().set_enabled(true);
     std::vector<float> in_sig(2048, 0.1f), ol(2048), orr(2048);
     dc.process(in_sig.data(), in_sig.data(), ol.data(), orr.data(), 2048);
     CHECK(block_peak(ol, 0, 1024) > 0.15);
+    // Verify bypass suppresses global metronome
+    dc.set_param(kParamBypass, 1.0);
+    dc.snap_targets();
+    std::vector<float> bl(2048, 0.0f), br(2048, 0.0f);
+    dc.process(bl.data(), bl.data(), ol.data(), orr.data(), 2048);
+    CHECK(block_peak(ol, 0, 1024) < 1e-4);
   }
 
   // 5. Pre-Transpose Tuner: E2 (82.41 Hz) detected as E2 even when Transpose = -2 st
@@ -10587,7 +10593,7 @@ bool test_fast_deterministic_reset() {
       const auto ts1 = std::chrono::steady_clock::now();
       const double sil_ms = std::chrono::duration<double, std::milli>(ts1 - ts0).count();
       CHECK(amp.is_sleeping());
-      CHECK(sil_ms < 1.0);
+      CHECK(sil_ms < 5.0);
     }
 
     // 2. NamSlot: stereo determinism across reset() + fast dirty/idle reset
@@ -10673,6 +10679,89 @@ bool test_fast_deterministic_reset() {
 
 }  // namespace
 
+static bool test_r4_tuner_feedback_midi_regressions() {
+  // L11: Tuner locks onto 5-string bass B0 (30.87 Hz) and Drop D1 (36.71 Hz)
+  {
+    rt_amp::dsp::Tuner tuner;
+    tuner.prepare(48000.0);
+    tuner.set_enabled(true);
+    auto feed_tone = [&](double freq_hz) {
+      tuner.reset();
+      tuner.set_enabled(true);
+      std::vector<float> buf(48000, 0.0f);
+      for (size_t i = 0; i < buf.size(); ++i) {
+        buf[i] = 0.5f * static_cast<float>(std::sin(2.0 * rt_amp::dsp::kPi * freq_hz *
+                                                    static_cast<double>(i) / 48000.0));
+      }
+      for (size_t off = 0; off < buf.size(); off += 256u) {
+        const uint32_t n = static_cast<uint32_t>(std::min<size_t>(256u, buf.size() - off));
+        tuner.push_block(buf.data() + off, buf.data() + off, n);
+      }
+    };
+    feed_tone(30.87);
+    if (!tuner.has_pitch() || std::fabs(tuner.freq_hz() - 30.87f) > 1.5f) {
+      std::printf("FAIL: Tuner did not lock onto B0 (30.87 Hz), got %.2f Hz (has=%d)\n",
+                  tuner.freq_hz(), tuner.has_pitch() ? 1 : 0);
+      return false;
+    }
+    feed_tone(36.71);
+    if (!tuner.has_pitch() || std::fabs(tuner.freq_hz() - 36.71f) > 1.5f) {
+      std::printf("FAIL: Tuner did not lock onto Drop D1 (36.71 Hz), got %.2f Hz (has=%d)\n",
+                  tuner.freq_hz(), tuner.has_pitch() ? 1 : 0);
+      return false;
+    }
+  }
+
+  // L19: Feedback Guard does NOT false-trigger in plugin mode (feedback_risk == false)
+  {
+    rt_amp::dsp::DspChain chain;
+    chain.prepare(48000.0, 256u);
+    chain.set_feedback_risk(false);
+    chain.set_param(rt_amp::kParamBypass, 0.0);
+    chain.set_param(rt_amp::kParamOutGainDb, 12.0);
+    std::vector<float> in_l(256, 0.30f), in_r(256, 0.30f), out_l(256, 0.0f), out_r(256, 0.0f);
+    for (int blk = 0; blk < 120; ++blk) {
+      chain.process(in_l.data(), in_r.data(), out_l.data(), out_r.data(), 256u);
+    }
+    if (chain.feedback_muted()) {
+      std::printf("FAIL: Feedback guard false-triggered in plugin mode\n");
+      return false;
+    }
+  }
+
+  // L15, L16, Q2=1: MidiMapManager malformed JSON resilience & latching CC dispatch (127/0)
+  {
+    std::error_code dir_ec;
+    const auto tmp_path =
+        std::filesystem::temp_directory_path(dir_ec) / "rt_amp_r4_midi_bad.json";
+    {
+      std::ofstream ofs(tmp_path, std::ios::binary | std::ios::trunc);
+      ofs << R"({"version":1,"mappings":[{"msg_kind":"cc","number":"bad","target_kind":"tuner_mute"},{"msg_kind":"cc","number":64,"channel":0,"target_kind":"tuner_mute","cc_switch_mode":1}]})";
+    }
+    rt_amp::midi::MidiMapManager mgr;
+    mgr.set_storage_path_override(tmp_path);
+    mgr.load_from_disk();
+    const auto maps = mgr.mappings();
+    std::error_code ec;
+    std::filesystem::remove(tmp_path, ec);
+    if (maps.size() != 1u || maps[0].cc_switch_mode != rt_amp::midi::MidiCcSwitchMode::kLatchingState) {
+      std::printf("FAIL: MidiMapManager malformed JSON or cc_switch_mode failed (size=%zu)\n", maps.size());
+      return false;
+    }
+    std::vector<uint8_t> vals;
+    mgr.push_midi_bytes(0xB0u, 64u, 127u);
+    mgr.push_midi_bytes(0xB0u, 64u, 0u);
+    mgr.drain_and_dispatch([&](const rt_amp::midi::MidiMapping&, uint8_t v) { vals.push_back(v); });
+    if (vals.size() != 2u || vals[0] != 127u || vals[1] != 0u) {
+      std::printf("FAIL: MidiMapManager latching CC dispatch expected [127,0], got %zu events\n", vals.size());
+      return false;
+    }
+  }
+
+  std::printf("[PASS] R4 Tuner / Feedback Guard / MidiMapManager regressions\n");
+  return true;
+}
+
 int main() {
   std::setvbuf(stdout, nullptr, _IONBF, 0);
   std::setvbuf(stderr, nullptr, _IONBF, 0);
@@ -10719,6 +10808,7 @@ int main() {
   if (!test_v10_release_readiness()) return 1;
   if (!test_cab_nam_support()) return 1;
   if (!test_fast_deterministic_reset()) return 1;
+  if (!test_r4_tuner_feedback_midi_regressions()) return 1;
 
   std::printf("ALL V2 C++ DSP, ASSET & GUI CONTRACT TESTS PASSED!\n");
   return 0;

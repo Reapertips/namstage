@@ -41,6 +41,14 @@ enum class MidiTargetKind : uint8_t {
   kLooperUndoLayer = 20,
   kLooperClear = 21,
   kLooperDrawerToggle = 22,
+  kTapTempo = 23,
+  kMetronomeToggle = 24,
+};
+
+enum class MidiCcSwitchMode : uint8_t {
+  kMomentary = 0,
+  kLatchingState = 1,
+  kToggleBothEdges = 2,
 };
 
 struct MidiMapping {
@@ -58,6 +66,7 @@ struct MidiMapping {
   int slot_param_idx = -1;           // ChainSlotState::params[] index when >= 0
   double param_min = 0.0;
   double param_max = 1.0;
+  MidiCcSwitchMode cc_switch_mode = MidiCcSwitchMode::kMomentary;
 };
 
 struct IncomingMidiEvent {
@@ -106,10 +115,16 @@ class MidiMapManager {
   void bind_action_to_note(int midi_note, MidiTargetKind target_kind, const std::string& label);
   void clear_note(int midi_note);
   void clear_preset(const std::string& preset_id);
+  void remap_preset_id(const std::string& old_id, const std::string& new_id,
+                       const std::string& new_name, const std::string& new_cat);
+  void remap_folder_prefix(const std::string& old_folder, const std::string& new_folder);
   void clear_slot(int32_t slot_uid);
   void clear_action(MidiTargetKind target_kind);
   void clear_param(uint32_t param_id, int32_t slot_uid, int slot_param_idx);
   void remove_mapping_at(size_t index);
+  void set_mapping_cc_mode(size_t index, MidiCcSwitchMode mode);
+  void set_mapping_channel(size_t index, int channel);
+  void set_mapping_range(size_t index, double min_val, double max_val);
 
   // Drains incoming lock-free queue, handles Learn capture or triggers recall callbacks.
   using DispatchCallback = std::function<void(const MidiMapping&, uint8_t raw_value)>;

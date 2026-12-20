@@ -112,22 +112,28 @@ bool is_safe_browser_url(const std::string& url) {
 
 bool platform_open_browser(const std::string& url) {
   if (!is_safe_browser_url(url)) return false;
-  __block bool opened = false;
   @autoreleasepool {
     NSString* str = [NSString stringWithUTF8String:url.c_str()];
     NSURL* nsurl = str ? [NSURL URLWithString:str] : nil;
     if (!nsurl) return false;
     if ([NSThread isMainThread]) {
-      opened = [[NSWorkspace sharedWorkspace] openURL:nsurl] == YES;
-    } else {
-      dispatch_sync(dispatch_get_main_queue(), ^{
-        @autoreleasepool {
-          opened = [[NSWorkspace sharedWorkspace] openURL:nsurl] == YES;
-        }
-      });
+      return [[NSWorkspace sharedWorkspace] openURL:nsurl] == YES;
     }
+    // Use dispatch_async so background OAuth/community workers can never AB-BA deadlock
+    // with the main thread joining workers during plugin/app shutdown.
+#if !__has_feature(objc_arc)
+    [nsurl retain];
+#endif
+    dispatch_async(dispatch_get_main_queue(), ^{
+      @autoreleasepool {
+        [[NSWorkspace sharedWorkspace] openURL:nsurl];
+#if !__has_feature(objc_arc)
+        [nsurl release];
+#endif
+      }
+    });
+    return true;
   }
-  return opened;
 }
 
 bool platform_open_file(const std::string& file_path) {

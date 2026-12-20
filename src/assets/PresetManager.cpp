@@ -622,10 +622,34 @@ bool PresetManager::delete_folder(const std::string& folder_name, std::string& o
   return true;
 }
 
+bool PresetManager::preset_exists_at(const std::string& folder, const std::string& name) const {
+  const std::string clean_folder =
+      (folder.empty() || is_reserved_view_folder(folder))
+          ? std::string("Distortion")
+          : sanitize_filename(folder);
+  const std::string clean_name = sanitize_filename(name);
+  if (clean_name.empty()) return false;
+  std::error_code ec;
+  return std::filesystem::exists(root_dir_ / clean_folder / (clean_name + ".rtamp"), ec);
+}
+
+std::string PresetManager::unique_preset_name(const std::string& folder,
+                                              const std::string& base_name) const {
+  const std::string trimmed = trim_copy(base_name);
+  const std::string root = trimmed.empty() ? std::string("Imported Rig") : trimmed;
+  if (!preset_exists_at(folder, root)) return root;
+  for (int i = 2; i < 1000; ++i) {
+    const std::string cand = root + " " + std::to_string(i);
+    if (!preset_exists_at(folder, cand)) return cand;
+  }
+  return root + " Copy";
+}
+
 bool PresetManager::save_user_preset(const std::string& folder, const std::string& name,
                                      const std::string& color_tag,
                                      const nlohmann::json& state_json,
-                                     std::string& out_id, std::string& out_error) {
+                                     std::string& out_id, std::string& out_error,
+                                     bool allow_overwrite) {
   const std::string clean_folder =
       (folder.empty() || is_reserved_view_folder(folder))
           ? std::string("Distortion")
@@ -645,6 +669,10 @@ bool PresetManager::save_user_preset(const std::string& folder, const std::strin
   }
 
   const auto target_path = target_dir / (clean_name + ".rtamp");
+  if (!allow_overwrite && std::filesystem::exists(target_path, ec)) {
+    out_error = "A preset with that name already exists in " + clean_folder + ".";
+    return false;
+  }
   const std::string resolved_tag =
       color_tag.empty() ? default_tag_for_folder(clean_folder) : color_tag;
   nlohmann::json payload = state_json;
@@ -685,11 +713,28 @@ bool PresetManager::overwrite_user_preset(const std::string& id,
     return false;
   }
   nlohmann::json payload = state_json;
-  payload["preset_meta"] = {
+  std::string existing_override;
+  {
+    nlohmann::json old_j;
+    std::string dummy_err;
+    if (load_user_preset_json(id, old_j, dummy_err) && old_j.contains("preset_meta") &&
+        old_j["preset_meta"].is_object()) {
+      existing_override = old_j["preset_meta"].value("overrides_factory_id", std::string());
+    }
+  }
+  if (existing_override.empty() && state_json.contains("preset_meta") &&
+      state_json["preset_meta"].is_object()) {
+    existing_override = state_json["preset_meta"].value("overrides_factory_id", std::string());
+  }
+  nlohmann::json meta = {
       {"name", e->name},
       {"folder", e->folder},
       {"tag", e->tag.empty() ? std::string("amber") : e->tag},
   };
+  if (!existing_override.empty()) {
+    meta["overrides_factory_id"] = existing_override;
+  }
+  payload["preset_meta"] = std::move(meta);
   std::ofstream out(e->file_path, std::ios::trunc);
   if (!out.is_open()) {
     out_error = "Failed to open preset file for writing.";
@@ -709,9 +754,16 @@ bool PresetManager::rename_user_preset(const std::string& id, const std::string&
     return false;
   }
   const std::string clean_stem = sanitize_filename(new_name);
+  if (clean_stem.empty()) {
+    out_error = "Preset name cannot be empty.";
+    return false;
+  }
   const auto new_path = e->file_path.parent_path() / (clean_stem + ".rtamp");
   std::error_code ec;
-  if (new_path != e->file_path && std::filesystem::exists(new_path, ec)) {
+  const bool same_inode =
+      (new_path != e->file_path) && std::filesystem::exists(new_path, ec) &&
+      std::filesystem::equivalent(e->file_path, new_path, ec);
+  if (new_path != e->file_path && !same_inode && std::filesystem::exists(new_path, ec)) {
     out_error = "A preset with that name already exists in this folder.";
     return false;
   }
@@ -738,7 +790,21 @@ bool PresetManager::rename_user_preset(const std::string& id, const std::string&
   }
 
   if (new_path != e->file_path) {
-    std::filesystem::rename(e->file_path, new_path, ec);
+    if (same_inode) {
+      // APFS case-only rename: two-step via unique temporary filename
+      const auto tmp_path =
+          e->file_path.parent_path() / (clean_stem + ".__case_tmp__.rtamp");
+      std::filesystem::rename(e->file_path, tmp_path, ec);
+      if (!ec) {
+        std::filesystem::rename(tmp_path, new_path, ec);
+        if (ec) {
+          std::error_code rec;
+          std::filesystem::rename(tmp_path, e->file_path, rec);
+        }
+      }
+    } else {
+      std::filesystem::rename(e->file_path, new_path, ec);
+    }
     if (ec) {
       out_error = "Rename failed: " + ec.message();
       return false;
@@ -796,18 +862,17 @@ bool PresetManager::save_or_override_preset(const std::string& id,
       {"overrides_factory_id", id},
   };
 
-  hidden_presets_.insert(id);
-  save_hidden_presets();
-
-  if (!save_user_preset(folder, name, tag, payload, out_new_id, out_error)) {
+  if (!save_user_preset(folder, name, tag, payload, out_new_id, out_error, true)) {
     return false;
   }
+  hidden_presets_.insert(id);
+  save_hidden_presets();
   if (was_fav) {
     favorites_.erase(id);
     favorites_.insert(out_new_id);
     save_favorites();
-    rescan();
   }
+  rescan();
   return true;
 }
 
@@ -885,11 +950,16 @@ bool PresetManager::move_preset_to_category(const std::string& id, const std::st
     if (!load_user_preset_json(id, payload, out_error)) {
       return false;
     }
-    payload["preset_meta"] = {
+    nlohmann::json meta = {
         {"name", e->name},
         {"folder", clean_folder},
         {"tag", new_tag},
     };
+    if (payload.contains("preset_meta") && payload["preset_meta"].is_object() &&
+        payload["preset_meta"].contains("overrides_factory_id")) {
+      meta["overrides_factory_id"] = payload["preset_meta"]["overrides_factory_id"];
+    }
+    payload["preset_meta"] = std::move(meta);
     if (payload.contains("active_preset_tag")) {
       payload["active_preset_tag"] = new_tag;
     }
@@ -960,11 +1030,16 @@ bool PresetManager::move_preset_to_category(const std::string& id, const std::st
       out_error = "A preset with that filename already exists in " + clean_folder + ".";
       return false;
     }
-    payload["preset_meta"] = {
+    nlohmann::json meta = {
         {"name", name},
         {"folder", clean_folder},
         {"tag", new_tag},
     };
+    if (payload.contains("preset_meta") && payload["preset_meta"].is_object() &&
+        payload["preset_meta"].contains("overrides_factory_id")) {
+      meta["overrides_factory_id"] = payload["preset_meta"]["overrides_factory_id"];
+    }
+    payload["preset_meta"] = std::move(meta);
     if (payload.contains("active_preset_tag")) {
       payload["active_preset_tag"] = new_tag;
     }
@@ -1042,6 +1117,21 @@ void PresetManager::restore_factory_defaults() {
   hidden_presets_.clear();
   save_hidden_presets();
   rescan();
+  // Disambiguate user overrides whose folder+name now collides with a restored factory preset
+  std::set<std::string> factory_keys;
+  for (const auto& e : entries_) {
+    if (e.is_factory) factory_keys.insert(e.folder + "\n" + e.name);
+  }
+  bool changed = false;
+  for (auto& e : entries_) {
+    if (!e.is_factory && factory_keys.count(e.folder + "\n" + e.name) > 0) {
+      if (e.name.size() < 7u || e.name.compare(e.name.size() - 7u, 7u, " (User)") != 0) {
+        e.name += " (User)";
+        changed = true;
+      }
+    }
+  }
+  (void)changed;
 }
 
 bool PresetManager::duplicate_preset(const std::string& source_id,

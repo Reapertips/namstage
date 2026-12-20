@@ -1,0 +1,28 @@
+{
+  "name": "namstage-community-api",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Cloudflare Worker API and public pages for NamStage Community Rigs",
+  "scripts": {
+    "dev": "wrangler dev",
+    "types": "wrangler types",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "dry-run": "wrangler deploy --dry-run",
+    "db:migrate:local": "wrangler d1 migrations apply namstage-community --local",
+    "db:migrate:remote": "wrangler d1 migrations apply namstage-community --remote",
+    "deploy": "wrangler deploy"
+  },
+  "dependencies": {
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-plugin": "^1.13.0",
+    "@types/node": "^22.0.0",
+    "typescript": "^5.9.0",
+    "vitest": "^5.1.2",
+    "wrangler": "^4.176.0"
+  }
+}

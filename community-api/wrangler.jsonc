@@ -1,0 +1,46 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "namstage-community-api",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-19",
+  "compatibility_flags": ["nodejs_compat"],
+  "observability": {
+    "enabled": true,
+    "logs": {
+      "enabled": true,
+      "head_sampling_rate": 1
+    },
+    "traces": {
+      "enabled": true,
+      "head_sampling_rate": 0.01
+    }
+  },
+  "routes": [
+    { "pattern": "api.namstage.com", "custom_domain": true },
+    { "pattern": "namstage.com/rigs/*", "zone_name": "namstage.com" },
+    { "pattern": "namstage.com/@*", "zone_name": "namstage.com" },
+    { "pattern": "namstage.com/terms", "zone_name": "namstage.com" },
+    { "pattern": "namstage.com/terms/", "zone_name": "namstage.com" }
+  ],
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "namstage-community",
+      "database_id": "9b673305-4ca5-45be-bcb7-e27e74b22cd5",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "r2_buckets": [
+    {
+      "binding": "MEDIA_BUCKET",
+      "bucket_name": "namstage-community-media"
+    }
+  ],
+  "vars": {
+    "APP_ORIGIN": "https://namstage.com",
+    "API_ORIGIN": "https://api.namstage.com",
+    "EMAIL_FROM": "NamStage <auth@namstage.com>",
+    "TURNSTILE_SITE_KEY": "0x4AAAAAAG4PDoH_SgK6y9eG",
+    "AUTH_DEV_MODE": "false"
+  }
+}

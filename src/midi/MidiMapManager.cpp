@@ -61,6 +61,8 @@ const char* target_kind_to_str(MidiTargetKind t) noexcept {
     case MidiTargetKind::kLooperUndoLayer: return "looper_undo_layer";
     case MidiTargetKind::kLooperClear: return "looper_clear";
     case MidiTargetKind::kLooperDrawerToggle: return "looper_drawer_toggle";
+    case MidiTargetKind::kTapTempo: return "tap_tempo";
+    case MidiTargetKind::kMetronomeToggle: return "metronome_toggle";
     case MidiTargetKind::kPreset:
     default:
       return "preset";
@@ -90,6 +92,8 @@ MidiTargetKind str_to_target_kind(const std::string& s) noexcept {
   if (s == "looper_undo_layer") return MidiTargetKind::kLooperUndoLayer;
   if (s == "looper_clear") return MidiTargetKind::kLooperClear;
   if (s == "looper_drawer_toggle") return MidiTargetKind::kLooperDrawerToggle;
+  if (s == "tap_tempo") return MidiTargetKind::kTapTempo;
+  if (s == "metronome_toggle") return MidiTargetKind::kMetronomeToggle;
   return MidiTargetKind::kPreset;
 }
 
@@ -173,6 +177,8 @@ std::string midi_target_display_label(const MidiMapping& m) {
     case MidiTargetKind::kLooperUndoLayer: return "Looper: Undo Layer";
     case MidiTargetKind::kLooperClear: return "Looper: Clear All";
     case MidiTargetKind::kLooperDrawerToggle: return "Looper: Toggle Drawer";
+    case MidiTargetKind::kTapTempo: return "Tap Tempo";
+    case MidiTargetKind::kMetronomeToggle: return "Metronome Toggle";
     case MidiTargetKind::kPreset:
     default:
       return "Preset: " + (m.preset_name.empty() ? m.preset_id : m.preset_name);
@@ -246,22 +252,28 @@ void MidiMapManager::load_from_disk() {
   std::vector<MidiMapping> loaded;
   for (const auto& item : j["mappings"]) {
     if (!item.is_object()) continue;
-    MidiMapping m;
-    m.msg_kind = str_to_msg_kind(item.value("msg_kind", std::string("note")));
-    m.channel = std::clamp(item.value("channel", 0), 0, 16);
-    m.number = std::clamp(item.value("number", 60), 0, 127);
-    m.target_kind = str_to_target_kind(item.value("target_kind", std::string("preset")));
-    m.preset_id = item.value("preset_id", std::string());
-    m.preset_name = item.value("preset_name", std::string());
-    m.preset_category = item.value("preset_category", std::string());
-    m.slot_uid = item.value("slot_uid", 0);
-    m.slot_label = item.value("slot_label", std::string());
-    m.slot_module_type = static_cast<uint8_t>(std::clamp(item.value("slot_module_type", 255), 0, 255));
-    m.param_id = item.value("param_id", static_cast<uint32_t>(0xFFFFFFFFu));
-    m.slot_param_idx = item.value("slot_param_idx", -1);
-    m.param_min = item.value("param_min", 0.0);
-    m.param_max = item.value("param_max", 1.0);
-    loaded.push_back(std::move(m));
+    try {
+      MidiMapping m;
+      m.msg_kind = str_to_msg_kind(item.value("msg_kind", std::string("note")));
+      m.channel = std::clamp(item.value("channel", 0), 0, 16);
+      m.number = std::clamp(item.value("number", 60), 0, 127);
+      m.target_kind = str_to_target_kind(item.value("target_kind", std::string("preset")));
+      m.preset_id = item.value("preset_id", std::string());
+      m.preset_name = item.value("preset_name", std::string());
+      m.preset_category = item.value("preset_category", std::string());
+      m.slot_uid = item.value("slot_uid", 0);
+      m.slot_label = item.value("slot_label", std::string());
+      m.slot_module_type = static_cast<uint8_t>(std::clamp(item.value("slot_module_type", 255), 0, 255));
+      m.param_id = item.value("param_id", static_cast<uint32_t>(0xFFFFFFFFu));
+      m.slot_param_idx = item.value("slot_param_idx", -1);
+      m.param_min = item.value("param_min", 0.0);
+      m.param_max = item.value("param_max", 1.0);
+      const int cc_mode = std::clamp(item.value("cc_switch_mode", 0), 0, 2);
+      m.cc_switch_mode = static_cast<MidiCcSwitchMode>(cc_mode);
+      loaded.push_back(std::move(m));
+    } catch (const std::exception&) {
+      continue;
+    }
   }
   std::lock_guard<std::mutex> lk(mutex_);
   mappings_ = std::move(loaded);
@@ -291,6 +303,7 @@ void MidiMapManager::save_to_disk() const {
           {"slot_param_idx", m.slot_param_idx},
           {"param_min", m.param_min},
           {"param_max", m.param_max},
+          {"cc_switch_mode", static_cast<int>(m.cc_switch_mode)},
       });
     }
   }
@@ -479,6 +492,9 @@ void MidiMapManager::upsert_mapping_locked(const MidiMapping& m) {
                          if (existing.target_kind != MidiTargetKind::kParamControl) return false;
                          if (m.slot_param_idx >= 0) {
                            if (existing.slot_param_idx != m.slot_param_idx) return false;
+                           if (m.slot_uid != 0 && existing.slot_uid != 0) {
+                             return existing.slot_uid == m.slot_uid;
+                           }
                            if (m.slot_uid != 0 && existing.slot_uid == m.slot_uid) return true;
                            return m.slot_module_type != 0xFFu &&
                                   existing.slot_module_type == m.slot_module_type;
@@ -586,6 +602,48 @@ void MidiMapManager::clear_preset(const std::string& preset_id) {
   if (changed) save_to_disk();
 }
 
+void MidiMapManager::remap_preset_id(const std::string& old_id, const std::string& new_id,
+                                     const std::string& new_name, const std::string& new_cat) {
+  if (old_id.empty() || new_id.empty()) return;
+  bool changed = false;
+  {
+    std::lock_guard<std::mutex> lk(mutex_);
+    for (auto& m : mappings_) {
+      if (m.target_kind == MidiTargetKind::kPreset && m.preset_id == old_id) {
+        m.preset_id = new_id;
+        if (!new_name.empty()) m.preset_name = new_name;
+        if (!new_cat.empty()) m.preset_category = new_cat;
+        changed = true;
+      }
+    }
+  }
+  if (changed) save_to_disk();
+}
+
+void MidiMapManager::remap_folder_prefix(const std::string& old_folder,
+                                         const std::string& new_folder) {
+  if (old_folder.empty() || new_folder.empty() || old_folder == new_folder) return;
+  const std::string old_pfx = "user:" + old_folder + "/";
+  const std::string new_pfx = "user:" + new_folder + "/";
+  bool changed = false;
+  {
+    std::lock_guard<std::mutex> lk(mutex_);
+    for (auto& m : mappings_) {
+      if (m.target_kind == MidiTargetKind::kPreset) {
+        if (m.preset_id.rfind(old_pfx, 0) == 0) {
+          m.preset_id = new_pfx + m.preset_id.substr(old_pfx.size());
+          m.preset_category = new_folder;
+          changed = true;
+        } else if (m.preset_category == old_folder) {
+          m.preset_category = new_folder;
+          changed = true;
+        }
+      }
+    }
+  }
+  if (changed) save_to_disk();
+}
+
 void MidiMapManager::clear_slot(int32_t slot_uid) {
   bool changed = false;
   {
@@ -644,6 +702,43 @@ void MidiMapManager::remove_mapping_at(size_t index) {
     std::lock_guard<std::mutex> lk(mutex_);
     if (index < mappings_.size()) {
       mappings_.erase(mappings_.begin() + static_cast<std::ptrdiff_t>(index));
+      changed = true;
+    }
+  }
+  if (changed) save_to_disk();
+}
+
+void MidiMapManager::set_mapping_cc_mode(size_t index, MidiCcSwitchMode mode) {
+  bool changed = false;
+  {
+    std::lock_guard<std::mutex> lk(mutex_);
+    if (index < mappings_.size()) {
+      mappings_[index].cc_switch_mode = mode;
+      changed = true;
+    }
+  }
+  if (changed) save_to_disk();
+}
+
+void MidiMapManager::set_mapping_channel(size_t index, int channel) {
+  bool changed = false;
+  {
+    std::lock_guard<std::mutex> lk(mutex_);
+    if (index < mappings_.size()) {
+      mappings_[index].channel = std::clamp(channel, 0, 16);
+      changed = true;
+    }
+  }
+  if (changed) save_to_disk();
+}
+
+void MidiMapManager::set_mapping_range(size_t index, double min_val, double max_val) {
+  bool changed = false;
+  {
+    std::lock_guard<std::mutex> lk(mutex_);
+    if (index < mappings_.size()) {
+      mappings_[index].param_min = min_val;
+      mappings_[index].param_max = max_val;
       changed = true;
     }
   }
@@ -718,8 +813,9 @@ bool MidiMapManager::drain_and_dispatch(const DispatchCallback& cb) {
           if (m.target_kind == MidiTargetKind::kParamControl) {
             to_dispatch.push_back({m, ev.value});
           } else {
-            // Discrete actions fire on NoteOn, CC >= 64, or ProgramChange.
-            if (ev.kind == MidiMsgKind::kCc && ev.value < 64u) {
+            if (ev.kind == MidiMsgKind::kCc &&
+                m.cc_switch_mode == MidiCcSwitchMode::kMomentary &&
+                ev.value < 64u) {
               break;
             }
             to_dispatch.push_back({m, ev.value});

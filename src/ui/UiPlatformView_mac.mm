@@ -717,6 +717,27 @@ class MacPlatformView final : public UiPlatformView {
     return false;
   }
 
+  bool open_image_dialog(std::string& out_path) override {
+    out_path.clear();
+    NSOpenPanel* panel = [NSOpenPanel openPanel];
+    [panel setCanChooseFiles:YES];
+    [panel setCanChooseDirectories:NO];
+    [panel setAllowsMultipleSelection:NO];
+    [panel setTitle:@"Choose Profile Photo"];
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    [panel setAllowedFileTypes:@[ @"png", @"PNG", @"jpg", @"JPG", @"jpeg", @"JPEG", @"webp", @"WEBP" ]];
+#pragma clang diagnostic pop
+    if ([panel runModal] == NSModalResponseOK) {
+      NSURL* url = [[panel URLs] firstObject];
+      if (url && [url path]) {
+        out_path = std::string([[url path] UTF8String]);
+        return !out_path.empty();
+      }
+    }
+    return false;
+  }
+
   bool open_folder(const std::string& dir_path) override {
     if (dir_path.empty()) {
       return false;
@@ -1084,20 +1105,24 @@ class MacPlatformView final : public UiPlatformView {
                                            } else if (cmd && ch_nomod &&
                                                       [ch_nomod isEqualToString:@"c"]) {
                                              const std::string txt = renderer_->text_copy_selection();
-                                             NSPasteboard* pb = [NSPasteboard generalPasteboard];
-                                             [pb clearContents];
-                                             [pb setString:[NSString
-                                                               stringWithUTF8String:txt.c_str()]
-                                                   forType:NSPasteboardTypeString];
+                                             if (!txt.empty()) {
+                                               NSPasteboard* pb = [NSPasteboard generalPasteboard];
+                                               [pb clearContents];
+                                               [pb setString:[NSString
+                                                                 stringWithUTF8String:txt.c_str()]
+                                                     forType:NSPasteboardTypeString];
+                                             }
                                              consumed = true;
                                            } else if (cmd && ch_nomod &&
                                                       [ch_nomod isEqualToString:@"x"]) {
                                              const std::string txt = renderer_->text_cut_selection();
-                                             NSPasteboard* pb = [NSPasteboard generalPasteboard];
-                                             [pb clearContents];
-                                             [pb setString:[NSString
-                                                               stringWithUTF8String:txt.c_str()]
-                                                   forType:NSPasteboardTypeString];
+                                             if (!txt.empty()) {
+                                               NSPasteboard* pb = [NSPasteboard generalPasteboard];
+                                               [pb clearContents];
+                                               [pb setString:[NSString
+                                                                 stringWithUTF8String:txt.c_str()]
+                                                     forType:NSPasteboardTypeString];
+                                             }
                                              consumed = true;
                                              redraw = true;
                                            } else if (cmd && ch_nomod &&
@@ -1116,6 +1141,9 @@ class MacPlatformView final : public UiPlatformView {
                                                  [ch_nomod characterAtIndex:0]);
                                              redraw = renderer_->on_key_down(ch, mmods);
                                              consumed = redraw;
+                                           } else if (kc == 48) {
+                                             redraw = renderer_->on_key_down(PUGL_KEY_TAB, mmods);
+                                             consumed = true;
                                            } else if (kc == 51) {
                                              if (opt) {
                                                redraw = renderer_->text_delete_word_backward();
@@ -1170,6 +1198,12 @@ class MacPlatformView final : public UiPlatformView {
                                                       ([ch_nomod isEqualToString:@"z"] ||
                                                        [ch_nomod isEqualToString:@"b"] ||
                                                        [ch_nomod isEqualToString:@"f"] ||
+                                                        [ch_nomod isEqualToString:@"d"] ||
+                                                        [ch_nomod isEqualToString:@"m"] ||
+                                                        [ch_nomod isEqualToString:@"e"] ||
+                                                        (renderer_->snapshot().is_standalone &&
+                                                         ([ch_nomod isEqualToString:@"s"] ||
+                                                          [ch_nomod isEqualToString:@","])) ||
                                                        (shift && [ch_nomod isEqualToString:@"s"]))) {
                                              const uint32_t ch = static_cast<uint32_t>(
                                                  [ch_nomod characterAtIndex:0]);
@@ -1188,11 +1222,20 @@ class MacPlatformView final : public UiPlatformView {
                                                       renderer_->snapshot().looper_open) {
                                              redraw = renderer_->on_key_down(' ', mmods);
                                              consumed = redraw;
+                                           } else if (!cmd && !ctrl && !opt && kc == 115 &&
+                                                      renderer_->snapshot().looper_open) {
+                                             redraw = renderer_->on_key_down(PUGL_KEY_HOME, mmods);
+                                             consumed = redraw;
                                            } else if (!cmd && !ctrl && !opt && ch_nomod &&
                                                       ([ch_nomod isEqualToString:@"b"] ||
                                                        [ch_nomod isEqualToString:@"t"] ||
                                                        [ch_nomod isEqualToString:@"r"] ||
                                                        [ch_nomod isEqualToString:@"l"] ||
+                                                       (renderer_->snapshot().looper_open &&
+                                                        ([ch_nomod isEqualToString:@"w"] ||
+                                                         [ch_nomod isEqualToString:@"m"] ||
+                                                         [ch_nomod isEqualToString:@"s"] ||
+                                                         [ch_nomod isEqualToString:@"0"])) ||
                                                        ([ch_nomod length] == 1 &&
                                                         [ch_nomod characterAtIndex:0] >= '1' &&
                                                         [ch_nomod characterAtIndex:0] <= '8'))) {

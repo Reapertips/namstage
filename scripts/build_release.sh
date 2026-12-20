@@ -75,6 +75,7 @@ if [ "$DO_MACOS" = "1" ]; then
     env HOME="$TEST_HOME" "$BUILD_ROOT/arm64/rt_amp_dsp_tests"
     arch -x86_64 env HOME="$TEST_HOME" "$BUILD_ROOT/x86_64/rt_amp_dsp_tests"
     env HOME="$TEST_HOME" "$BUILD_ROOT/arm64/rt_amp_looper_tests"
+    env HOME="$TEST_HOME" "$BUILD_ROOT/arm64/rt_amp_community_tests"
     env HOME="$TEST_HOME" "$BUILD_ROOT/arm64/rt_amp_ui_snapshots"
     env HOME="$TEST_HOME" "$BUILD_ROOT/arm64/rt_amp_calibrate" --verify
     if [ -x "$TOOLS_DIR/clap-validator" ]; then

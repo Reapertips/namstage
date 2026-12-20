@@ -47,9 +47,12 @@ class PresetManager {
   void cleanup_deleted_folder(const std::string& folder_name);
   bool is_custom_user_folder(const std::string& folder_name) const;
 
+  bool preset_exists_at(const std::string& folder, const std::string& name) const;
+  std::string unique_preset_name(const std::string& folder, const std::string& base_name) const;
   bool save_user_preset(const std::string& folder, const std::string& name,
                         const std::string& color_tag, const nlohmann::json& state_json,
-                        std::string& out_id, std::string& out_error);
+                        std::string& out_id, std::string& out_error,
+                        bool allow_overwrite = false);
 
   bool overwrite_user_preset(const std::string& id, const nlohmann::json& state_json,
                              std::string& out_error);

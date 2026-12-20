@@ -16,6 +16,7 @@
 #include <cstdio>
 #include <cstring>
 #include <memory>
+#include <string>
 
 namespace {
 
@@ -66,7 +67,15 @@ void on_standalone_plugin_resize(void* ctx, uint32_t w, uint32_t h) {
 
 }  // namespace
 
-int main(int /*argc*/, char** /*argv*/) {
+int main(int argc, char** argv) {
+  std::string startup_slug;
+  for (int i = 1; i < argc; ++i) {
+    char slug[128]{};
+    if (rt_amp::parse_namstage_rig_deep_link(argv[i], slug, sizeof(slug))) {
+      startup_slug = slug;
+      break;
+    }
+  }
   std::signal(SIGINT, on_sigint);
   std::signal(SIGTERM, on_sigint);
 
@@ -168,6 +177,10 @@ int main(int /*argc*/, char** /*argv*/) {
   XMapWindow(dpy, win);
   gui->show(plugin);
   XFlush(dpy);
+
+  if (!startup_slug.empty()) {
+    rt_amp::open_community_rig_by_slug(plugin, startup_slug.c_str());
+  }
 
   engine->start();
 
