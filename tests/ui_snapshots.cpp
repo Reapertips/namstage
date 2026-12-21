@@ -1097,6 +1097,15 @@ class MockUiBridge final : public rt_amp::ui::UiHostBridge {
     snap_.preset_dirty = true;
   }
 
+  void set_slot_color(int32_t uid, uint8_t color_idx) override {
+    int idx = -1;
+    auto* ch = chain_for_uid_mut(uid, &idx);
+    if (!ch || idx < 0) return;
+    ch->slots[static_cast<size_t>(idx)].color_idx =
+        static_cast<uint8_t>(std::min<uint8_t>(color_idx, 6u));
+    snap_.preset_dirty = true;
+  }
+
   void set_slot_param(int32_t uid, size_t param_idx, double value) override {
     int idx = -1;
     auto* ch = chain_for_uid_mut(uid, &idx);
@@ -2676,6 +2685,147 @@ static bool export_website_pedals(const fs::path& out_dir) {
 }
 
 int main(int argc, char** argv) {
+  if (argc >= 3 && std::string_view(argv[1]) == "--export-amp-color-audit") {
+    std::error_code ec;
+    const fs::path out_dir(argv[2]);
+    fs::create_directories(out_dir, ec);
+    const fs::path temp_presets = out_dir / "_tmp_presets";
+    fs::remove_all(temp_presets, ec);
+    MockUiBridge bridge(temp_presets);
+    rt_amp::ui::UiRenderer ui(&bridge);
+    bridge.load_master(0);
+    ui.sync_from_bridge();
+
+    const auto find_amp_slot = [&]() -> rt_amp::dsp::ChainSlotState* {
+      for (uint8_t i = 0; i < bridge.snap_.chain.count; ++i) {
+        if (bridge.snap_.chain.slots[i].type == rt_amp::dsp::ModuleType::kAmp) {
+          return &bridge.snap_.chain.slots[i];
+        }
+      }
+      return nullptr;
+    };
+    auto* amp = find_amp_slot();
+    if (!amp) {
+      std::fprintf(stderr, "Missing amp slot\n");
+      return 1;
+    }
+    const int32_t amp_uid = amp->uid;
+
+    // 1. Render all 5 Auto tone categories + Graphite Neutral + Bypassed
+    struct ToneCase {
+      const char* file;
+      const char* preset_id;
+      const char* preset_name;
+      const char* folder;
+      const char* tag;
+      int amp_idx;
+      uint8_t color_idx;
+      bool enabled;
+      bool custom_nam;
+    };
+    const ToneCase cases[] = {
+        {"01_auto_dist.png", "factory:dist_5153", "5153 Natural Amp Wall", "Distortion", "high", 1, 0u, true, false},
+        {"02_auto_crunch.png", "factory:crunch_citrus", "Citrus Vintage Grit", "Crunch", "amber", 8, 0u, true, false},
+        {"03_auto_lead.png", "factory:lead_solo", "Liquid Singing Lead", "Lead", "lead", 12, 0u, true, false},
+        {"04_auto_clean.png", "factory:clean_deluxe", "Crystal Studio Clean", "Clean", "emerald", 17, 0u, true, false},
+        {"05_auto_special.png", "factory:special_cloud", "Velvet Cloud Special", "Special", "special", 19, 0u, true, false},
+        {"06_blank_t3k_graphite.png", "blank", "Custom T3K Capture", "Clean", "blank", 1, 0u, true, true},
+        {"07_manual_plum_on_dist.png", "factory:dist_5153", "5153 Natural Amp Wall", "Distortion", "high", 1, 5u, true, false},
+        {"08_bypassed_dist.png", "factory:dist_5153", "5153 Natural Amp Wall", "Distortion", "high", 1, 0u, false, false},
+    };
+    for (const auto& tc : cases) {
+      bridge.snap_.active_preset_id = tc.preset_id;
+      bridge.snap_.active_preset_name = tc.preset_name;
+      bridge.snap_.active_preset_folder = tc.folder;
+      bridge.snap_.active_preset_tag = tc.tag;
+      bridge.snap_.custom_amp_nam_name = tc.custom_nam ? "Boutique Tube NAM" : "";
+      bridge.snap_.custom_amp_nam_path = tc.custom_nam ? "/custom/boutique.nam" : "";
+      amp = find_amp_slot();
+      amp->asset_idx = tc.amp_idx;
+      amp->color_idx = tc.color_idx;
+      amp->enabled = tc.enabled;
+      ui.sync_from_bridge();
+      ui.compute_layout_only();
+      if (!render_png(ui, out_dir / tc.file)) return 1;
+    }
+
+    // 2. Test right-click on Amp Head -> Amp Color -> pick Emerald -> Undo restores Auto
+    bridge.snap_.active_preset_id = "factory:dist_5153";
+    bridge.snap_.active_preset_name = "5153 Natural Amp Wall";
+    bridge.snap_.active_preset_folder = "Distortion";
+    bridge.snap_.active_preset_tag = "high";
+    bridge.snap_.custom_amp_nam_name.clear();
+    bridge.snap_.custom_amp_nam_path.clear();
+    amp = find_amp_slot();
+    amp->asset_idx = 1;
+    amp->color_idx = 0u;
+    amp->enabled = true;
+    ui.sync_from_bridge();
+    ui.compute_layout_only();
+
+    // Right-click Amp rail tile
+    const rt_amp::ui::UiLayout::RailTileHit* amp_tile = nullptr;
+    for (const auto& rt : ui.layout().rail_tiles) {
+      if (rt.uid == amp_uid) {
+        amp_tile = &rt;
+        break;
+      }
+    }
+    if (!amp_tile) {
+      std::fprintf(stderr, "Amp rail tile not found\n");
+      return 1;
+    }
+    ui.on_pointer_down(amp_tile->rect.x + amp_tile->rect.w * 0.5f,
+                       amp_tile->rect.y + amp_tile->rect.h * 0.5f, 2u, 0u, 1.0);
+    ui.compute_layout_only();
+    if (!render_png(ui, out_dir / "09_amp_context_menu.png")) return 1;
+
+    // Click "Amp Color ->" row (action_kind=5, item_index=16)
+    const rt_amp::ui::UiMenuItemHit* color_row = nullptr;
+    for (const auto& mi : ui.layout().menu_items) {
+      if (mi.action_kind == 5 && mi.item_index == 16) {
+        color_row = &mi;
+        break;
+      }
+    }
+    if (!color_row) {
+      std::fprintf(stderr, "Amp Color -> row missing in amp context menu!\n");
+      return 1;
+    }
+    ui.on_pointer_down(color_row->rect.x + color_row->rect.w * 0.5f,
+                       color_row->rect.y + color_row->rect.h * 0.5f, 1u, 0u, 2.0);
+    ui.compute_layout_only();
+    if (!render_png(ui, out_dir / "10_amp_color_submenu.png")) return 1;
+
+    // Click "Emerald (Clean)" row (action_kind=32, item_index=4)
+    const rt_amp::ui::UiMenuItemHit* emerald_row = nullptr;
+    for (const auto& mi : ui.layout().menu_items) {
+      if (mi.action_kind == 32 && mi.item_index == 4) {
+        emerald_row = &mi;
+        break;
+      }
+    }
+    if (!emerald_row) {
+      std::fprintf(stderr, "Emerald (Clean) row missing in amp color submenu!\n");
+      return 1;
+    }
+    ui.on_pointer_down(emerald_row->rect.x + emerald_row->rect.w * 0.5f,
+                       emerald_row->rect.y + emerald_row->rect.h * 0.5f, 1u, 0u, 3.0);
+    if (find_amp_slot()->color_idx != 4u) {
+      std::fprintf(stderr, "Expected amp color_idx=4 after clicking Emerald, got %u\n",
+                   static_cast<unsigned>(find_amp_slot()->color_idx));
+      return 1;
+    }
+    // Cmd+Z undo should restore color_idx back to 0 (Auto)
+    if (!ui.on_key_down('z', rt_amp::ui::kModCmd) || find_amp_slot()->color_idx != 0u) {
+      std::fprintf(stderr, "Expected Cmd+Z to restore amp color_idx=0, got %u\n",
+                   static_cast<unsigned>(find_amp_slot()->color_idx));
+      return 1;
+    }
+    fs::remove_all(temp_presets, ec);
+    std::printf("[PASS] Amp Tone Color Option A audit + interaction + undo!\n");
+    return 0;
+  }
   if (argc >= 3 && std::string_view(argv[1]) == "--export-website-pedals") {
     return export_website_pedals(fs::path(argv[2])) ? 0 : 1;
   }

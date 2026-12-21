@@ -505,6 +505,80 @@ inline ModuleFamilyPalette extfx_color_palette(uint8_t idx) noexcept {
   }
 }
 
+// Amp Head Option A Anodized Tone Finishes (slot.color_idx: 0=Auto, 1..5=Tone, 6=Graphite Neutral)
+struct AmpToneFinish {
+  uint32_t shell_top;
+  uint32_t shell_mid1;
+  uint32_t shell_mid2;
+  uint32_t shell_bot;
+  uint32_t shell_edge_tint;
+  uint32_t face_bounce;
+  uint32_t seam_mid;
+  uint32_t arc_lo;
+  uint32_t arc_hi;
+  uint32_t val;
+  uint32_t badge_bg;
+  uint32_t badge_brd;
+  uint32_t badge_txt;
+  uint32_t dot;
+};
+
+inline constexpr uint8_t kAmpFinishAuto = 0u;
+inline constexpr uint8_t kAmpFinishOxblood = 1u;
+inline constexpr uint8_t kAmpFinishAmber = 2u;
+inline constexpr uint8_t kAmpFinishCobalt = 3u;
+inline constexpr uint8_t kAmpFinishEmerald = 4u;
+inline constexpr uint8_t kAmpFinishPlum = 5u;
+inline constexpr uint8_t kAmpFinishGraphite = 6u;
+
+inline const char* amp_tone_finish_label(uint8_t finish_idx) noexcept {
+  switch (finish_idx) {
+    case kAmpFinishOxblood: return "Oxblood (Distortion)";
+    case kAmpFinishAmber: return "Amber (Crunch)";
+    case kAmpFinishCobalt: return "Cobalt (Lead)";
+    case kAmpFinishEmerald: return "Emerald (Clean)";
+    case kAmpFinishPlum: return "Plum (Special)";
+    case kAmpFinishGraphite:
+    default: return "Graphite (Neutral)";
+  }
+}
+
+inline AmpToneFinish amp_tone_finish(uint8_t finish_idx) noexcept {
+  switch (finish_idx) {
+    case kAmpFinishOxblood:  // Distortion
+      return {0xFF473034u, 0xFF382528u, 0xFF2B1D20u, 0xFF221719u,
+              0x33DE8086u, 0x0E9E3840u, 0x47DC7278u,
+              0xFFB8545Au, 0xFFE2787Fu, 0xFFEB9CA1u,
+              0x30C96A6Eu, 0x7AE2787Fu, 0xFFF0A4A9u, colors::kDotDist};
+    case kAmpFinishAmber:    // Crunch
+      return {0xFF44392Cu, 0xFF362D23u, 0xFF29221Bu, 0xFF211B16u,
+              0x33E0B662u, 0x0EA87C2Eu, 0x47DCB256u,
+              0xFFB58932u, 0xFFDBB056u, 0xFFE6C67Du,
+              0x30C59B43u, 0x7ADBB056u, 0xFFE8CA82u, colors::kDotCrunch};
+    case kAmpFinishCobalt:   // Lead
+      return {0xFF2E3849u, 0xFF242C3Au, 0xFF1C232Eu, 0xFF161C25u,
+              0x3682A8FAu, 0x0E3E6CD4u, 0x47769EF8u,
+              0xFF436FD8u, 0xFF749BF7u, 0xFF92B4FCu,
+              0x333C6BE5u, 0x80749BF7u, 0xFF94B6FFu, colors::kDotLead};
+    case kAmpFinishEmerald:  // Clean
+      return {0xFF2B3E35u, 0xFF22312Au, 0xFF1B2620u, 0xFF151E1Au,
+              0x3074CA9Au, 0x0E3A9266u, 0x4768BE8Eu,
+              0xFF449267u, 0xFF62BA8Au, 0xFF86CEA5u,
+              0x305AA87Au, 0x7A62BA8Au, 0xFF8CD1AAu, colors::kDotClean};
+    case kAmpFinishPlum:     // Special
+      return {0xFF3C3248u, 0xFF2F2739u, 0xFF241E2Cu, 0xFF1D1823u,
+              0x36B69AECu, 0x0E8262BEu, 0x47AC90E4u,
+              0xFF8467BBu, 0xFFAA8EE2u, 0xFFC3AEEDu,
+              0x339B85C9u, 0x80AA8EE2u, 0xFFC6B3F0u, colors::kDotSpecial};
+    case kAmpFinishGraphite:
+    default:                 // Neutral Graphite
+      return {0xFF353431u, 0xFF2B2A28u, 0xFF232220u, 0xFF1E1D1Bu,
+              0x2EFFFFFFu, 0x00000000u, 0x34FFFFFFu,
+              colors::kKnobArcAmp, colors::kKnobArcAmpHi, colors::kAcc2,
+              colors::kAccBg, colors::kAccBorder, colors::kAcc2, 0xFF8A8880u};
+  }
+}
+
 namespace colors_compat {
 }  // namespace colors_compat
 

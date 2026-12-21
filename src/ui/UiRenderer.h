@@ -1684,9 +1684,12 @@ class UiRenderer {
                                   bool spotlight_highlight, double dpr,
                                   float& out_pad_x, float& out_pad_top, float& out_pad_bot,
                                   uint8_t color_override = 0);
+  uint8_t resolve_amp_auto_finish_idx(const dsp::ChainSlotState& slot) const noexcept;
+  uint8_t resolve_amp_finish_idx(const dsp::ChainSlotState& slot) const noexcept;
   BLImage* get_cached_core_shell(bool is_amp, float w, float h, bool eff_on,
                                  bool spotlight_highlight, double dpr,
-                                 float& out_pad_x, float& out_pad_top, float& out_pad_bot);
+                                 float& out_pad_x, float& out_pad_top, float& out_pad_bot,
+                                 uint8_t finish_idx = kAmpFinishGraphite);
   BLImage fx_backdrop_cache_{};
   int fx_bd_w_px_ = 0;
   int fx_bd_h_px_ = 0;

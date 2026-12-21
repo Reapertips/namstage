@@ -12249,9 +12249,16 @@ void UiRenderer::draw_signal_rail(BLContext& ctx) {
           ctx.set_stroke_width(1.2);
           ctx.stroke_path(half_p, rgba(colors::kZoneRing));
         }
-        const uint32_t cat_col =
+        const auto* sl_ptr = find_slot_by_uid(h.uid);
+        const auto& sl = sl_ptr ? *sl_ptr : snap_.chain.slots[0];
+        uint32_t cat_col =
             h.enabled ? module_cat_color(dsp::module_desc(h.type).category) : 0xFF5A5853u;
-        const auto& sl = (h.uid == snap_.chain.slots[0].uid) ? snap_.chain.slots[0] : *find_slot_by_uid(h.uid);
+        if (h.enabled && is_amp_half && h.type == dsp::ModuleType::kAmp) {
+          const uint8_t amp_fin = resolve_amp_finish_idx(sl);
+          if (amp_fin != kAmpFinishGraphite) {
+            cat_col = amp_tone_finish(amp_fin).dot;
+          }
+        }
         const bool ico_hov = h.power_rect.contains(hover_x_, hover_y_);
         if (ico_hov) {
           ctx.fill_round_rect(BLRoundRect(h.power_rect.x, h.power_rect.y, h.power_rect.w, h.power_rect.h, 5.5f),
@@ -12346,8 +12353,13 @@ void UiRenderer::draw_signal_rail(BLContext& ctx) {
     const auto* sl = find_slot_by_uid(rt.uid);
     uint32_t cat_col =
         eff_on ? module_cat_color(dsp::module_desc(rt.type).category) : 0xFF5A5853u;
-    if (eff_on && rt.type == dsp::ModuleType::kExternalFx && sl &&
-        sl->inst_idx < snap_.ext_fx_meta.size()) {
+    if (eff_on && rt.type == dsp::ModuleType::kAmp && sl) {
+      const uint8_t amp_fin = resolve_amp_finish_idx(*sl);
+      if (amp_fin != kAmpFinishGraphite) {
+        cat_col = amp_tone_finish(amp_fin).dot;
+      }
+    } else if (eff_on && rt.type == dsp::ModuleType::kExternalFx && sl &&
+               sl->inst_idx < snap_.ext_fx_meta.size()) {
       cat_col = extfx_color_palette(snap_.ext_fx_meta[sl->inst_idx].color_idx).val;
     } else if (eff_on && sl && sl->color_idx >= 1u && sl->color_idx <= 6u) {
       cat_col = extfx_color_palette(sl->color_idx - 1u).val;
@@ -12615,7 +12627,15 @@ void UiRenderer::draw_knob(BLContext& ctx, const UiKnobHit& kh, bool enabled, fl
                   : (kh.spec.param_id == drag_param_id_)));
   const bool hov = dragging_knob_ ? is_dragged_knob : kh.cell_rect.contains(hover_x_, hover_y_);
 
-  const ModuleFamilyPalette pal = module_family_palette(kh.spec.family_type);
+  ModuleFamilyPalette pal = module_family_palette(kh.spec.family_type);
+  if (kh.spec.family_type == dsp::ModuleType::kAmp && kh.group_id == 0 && kh.spec.slot_uid > 0) {
+    if (const auto* amp_sl = find_slot_by_uid(kh.spec.slot_uid)) {
+      const AmpToneFinish fin = amp_tone_finish(resolve_amp_finish_idx(*amp_sl));
+      pal.arc_lo = fin.arc_lo;
+      pal.arc_hi = fin.arc_hi;
+      pal.val = fin.val;
+    }
+  }
 
   // Shared v6 flagship CNC warm-charcoal knob style across Amp, Cab, and Pedal cards
   const bool is_amp_hero_knob =
@@ -13275,10 +13295,71 @@ BLImage* UiRenderer::get_cached_pedal_shell(dsp::ModuleType type, float w, float
   return &entry.img;
 }
 
+uint8_t UiRenderer::resolve_amp_auto_finish_idx(const dsp::ChainSlotState& slot) const noexcept {
+  const auto finish_from_factory_cat = [](assets::AssetCategory cat) -> uint8_t {
+    switch (cat) {
+      case assets::AssetCategory::kDist: return kAmpFinishOxblood;
+      case assets::AssetCategory::kCrunch: return kAmpFinishAmber;
+      case assets::AssetCategory::kLead: return kAmpFinishCobalt;
+      case assets::AssetCategory::kSpecial: return kAmpFinishPlum;
+      case assets::AssetCategory::kClean:
+      default: return kAmpFinishEmerald;
+    }
+  };
+  const auto finish_from_preset_rank = [](int rank) -> uint8_t {
+    switch (rank) {
+      case 0: return kAmpFinishOxblood;
+      case 1: return kAmpFinishAmber;
+      case 2: return kAmpFinishCobalt;
+      case 3: return kAmpFinishEmerald;
+      case 4: return kAmpFinishPlum;
+      default: return kAmpFinishGraphite;
+    }
+  };
+
+  const bool in_b = (snap_.dual_enabled && snap_.chain_b.find_index_by_uid(slot.uid) >= 0);
+  const std::string& cust_nam = in_b ? snap_.custom_b_amp_nam_name : snap_.custom_amp_nam_name;
+  const bool has_custom_nam = !cust_nam.empty();
+  const bool has_preset_cat =
+      !snap_.active_preset_id.empty() && snap_.active_preset_id != "blank" &&
+      snap_.active_preset_tag != "blank" &&
+      (!snap_.active_preset_tag.empty() || !snap_.active_preset_folder.empty());
+
+  if (in_b) {
+    if (!has_custom_nam && slot.asset_idx >= 0 &&
+        static_cast<size_t>(slot.asset_idx) < assets::factory_amp_count()) {
+      return finish_from_factory_cat(assets::factory_amp(static_cast<size_t>(slot.asset_idx)).category);
+    }
+    if (has_preset_cat) {
+      return finish_from_preset_rank(
+          canonical_preset_cat(snap_.active_preset_tag, snap_.active_preset_folder).rank);
+    }
+    return kAmpFinishGraphite;
+  }
+
+  if (has_preset_cat) {
+    return finish_from_preset_rank(
+        canonical_preset_cat(snap_.active_preset_tag, snap_.active_preset_folder).rank);
+  }
+  if (!has_custom_nam && slot.asset_idx >= 0 &&
+      static_cast<size_t>(slot.asset_idx) < assets::factory_amp_count()) {
+    return finish_from_factory_cat(assets::factory_amp(static_cast<size_t>(slot.asset_idx)).category);
+  }
+  return kAmpFinishGraphite;
+}
+
+uint8_t UiRenderer::resolve_amp_finish_idx(const dsp::ChainSlotState& slot) const noexcept {
+  if (slot.color_idx >= kAmpFinishOxblood && slot.color_idx <= kAmpFinishGraphite) {
+    return slot.color_idx;
+  }
+  return resolve_amp_auto_finish_idx(slot);
+}
+
 BLImage* UiRenderer::get_cached_core_shell(bool is_amp, float w, float h, bool eff_on,
                                             bool spotlight_highlight, double dpr,
                                             float& out_pad_x, float& out_pad_top,
-                                            float& out_pad_bot) {
+                                            float& out_pad_bot, uint8_t finish_idx) {
+  const uint8_t eff_fin = is_amp ? finish_idx : kAmpFinishGraphite;
   const int w_q = std::max(1, static_cast<int>(std::lround(w * 2.0f)));
   const int h_q = std::max(1, static_cast<int>(std::lround(h * 2.0f)));
   const int dpr_q = std::clamp(static_cast<int>(std::lround(dpr * 100.0)), 100, 400);
@@ -13287,7 +13368,8 @@ BLImage* UiRenderer::get_cached_core_shell(bool is_amp, float w, float h, bool e
                        ((static_cast<uint64_t>(h_q) & 0x3FFFu) << 22) |
                        ((static_cast<uint64_t>(dpr_q) & 0x3FFu) << 36) |
                        (eff_on ? (1ULL << 46) : 0ULL) |
-                       (spotlight_highlight ? (1ULL << 47) : 0ULL);
+                       (spotlight_highlight ? (1ULL << 47) : 0ULL) |
+                       ((static_cast<uint64_t>(eff_fin) & 0xFu) << 48);
   ++shell_cache_tick_;
   auto it = core_shell_cache_.find(key);
   if (it != core_shell_cache_.end() && !it->second.img.is_empty()) {
@@ -13372,16 +13454,17 @@ BLImage* UiRenderer::get_cached_core_shell(bool is_amp, float w, float h, bool e
                          rgba(0xFF0E0E0Du));
   }
 
+  const AmpToneFinish fin = amp_tone_finish(eff_fin);
   BLGradient frame_g(BLLinearGradientValues(r.x, r.y, r.x, r.y + r.h));
-  frame_g.add_stop(0.0, rgba(eff_on ? 0xFF353431u : scale_rgb_opaque(0xFF353431u, 0.84f)));
-  frame_g.add_stop(0.18, rgba(eff_on ? 0xFF2B2A28u : scale_rgb_opaque(0xFF2B2A28u, 0.84f)));
-  frame_g.add_stop(0.72, rgba(eff_on ? 0xFF232220u : scale_rgb_opaque(0xFF232220u, 0.84f)));
-  frame_g.add_stop(1.0, rgba(eff_on ? 0xFF1E1D1Bu : scale_rgb_opaque(0xFF1E1D1Bu, 0.84f)));
+  frame_g.add_stop(0.0, rgba(eff_on ? fin.shell_top : scale_rgb_opaque(fin.shell_top, 0.84f)));
+  frame_g.add_stop(0.18, rgba(eff_on ? fin.shell_mid1 : scale_rgb_opaque(fin.shell_mid1, 0.84f)));
+  frame_g.add_stop(0.72, rgba(eff_on ? fin.shell_mid2 : scale_rgb_opaque(fin.shell_mid2, 0.84f)));
+  frame_g.add_stop(1.0, rgba(eff_on ? fin.shell_bot : scale_rgb_opaque(fin.shell_bot, 0.84f)));
   sctx.fill_round_rect(BLRoundRect(r.x, r.y, r.w, r.h, kFrameRadius), frame_g);
   draw_powder_coat_overlay(sctx, r.x, r.y, r.w, r.h, kFrameRadius);
 
   BLGradient top_spec(BLLinearGradientValues(r.x, r.y + 1.5f, r.x, r.y + r.h - 1.5f));
-  top_spec.add_stop(0.0, rgba(eff_on ? 0x2EFFFFFFu : 0x14FFFFFFu));
+  top_spec.add_stop(0.0, rgba(eff_on ? fin.shell_edge_tint : 0x14FFFFFFu));
   top_spec.add_stop(0.14, rgba(eff_on ? 0x0EFFFFFFu : 0x05FFFFFFu));
   top_spec.add_stop(0.62, rgba(0x00FFFFFFu));
   top_spec.add_stop(1.0, rgba(0x28000000u));
@@ -14436,6 +14519,8 @@ void UiRenderer::draw_amp_card(BLContext& ctx, const PedalCardLayout& card,
   }();
 
   // Cached outer amp head shell + soft floor shadows + wall drop shadow + feet + powder-coat + bevels
+  const uint8_t amp_fin_idx = resolve_amp_finish_idx(slot);
+  const AmpToneFinish amp_fin = amp_tone_finish(amp_fin_idx);
   const float mid_x = r.x + r.w * 0.5f;
   {
     const BLMatrix2D tm = ctx.final_transform();
@@ -14443,7 +14528,7 @@ void UiRenderer::draw_amp_card(BLContext& ctx, const PedalCardLayout& card,
                                   1.0, 3.0);
     float pad_x = 0.0f, pad_top = 0.0f, pad_bot = 0.0f;
     if (BLImage* cached = get_cached_core_shell(true, r.w, r.h, eff_on, spotlight_highlight, dpr,
-                                                pad_x, pad_top, pad_bot)) {
+                                                pad_x, pad_top, pad_bot, amp_fin_idx)) {
       const float dst_w = static_cast<float>(cached->width()) / static_cast<float>(dpr);
       const float dst_h = static_cast<float>(cached->height()) / static_cast<float>(dpr);
       ctx.blit_image(BLRect(r.x - pad_x, r.y - pad_top, dst_w, dst_h), *cached);
@@ -14525,6 +14610,14 @@ void UiRenderer::draw_amp_card(BLContext& ctx, const PedalCardLayout& card,
     ctx.fill_round_rect(BLRoundRect(bay.x, bay.y, bay.w, bay.h, kBayRadius), face_g);
   }
 
+  // Whisper ~5% ambient bounce from anodized shell onto top edge of brushed faceplate (Option A)
+  if (eff_on && amp_fin.face_bounce != 0u) {
+    BLGradient bounce_g(BLLinearGradientValues(bay.x, face_y, bay.x, face_y + 54.0f));
+    bounce_g.add_stop(0.0, rgba(amp_fin.face_bounce));
+    bounce_g.add_stop(1.0, rgba(0x00000000u));
+    ctx.fill_round_rect(BLRoundRect(bay.x, bay.y, bay.w, bay.h, kBayRadius), bounce_g);
+  }
+
   // Subtle lower recess vignette along bottom of faceplate (rounded to match kBayRadius)
   BLGradient face_bot_vig(BLLinearGradientValues(bay.x, bay.y + bay.h - 14.0f, bay.x, bay.y + bay.h));
   face_bot_vig.add_stop(0.0, rgba(0x00000000u));
@@ -14534,8 +14627,16 @@ void UiRenderer::draw_amp_card(BLContext& ctx, const PedalCardLayout& card,
 
   // Crisp separator groove + satin top chamfer between grille and control faceplate
   ctx.fill_rect(BLRect(bay.x + 1.0f, bay.y + grille_h, bay.w - 2.0f, 1.0f), rgba(0xD8040404u));
-  ctx.fill_rect(BLRect(bay.x + 1.0f, face_y, bay.w - 2.0f, 1.0f),
-                rgba(eff_on ? 0x34FFFFFFu : 0x12FFFFFFu));
+  if (eff_on && amp_fin_idx != kAmpFinishGraphite) {
+    BLGradient seam_g(BLLinearGradientValues(bay.x + 1.0f, face_y, bay.x + bay.w - 1.0f, face_y));
+    seam_g.add_stop(0.0, rgba(0x1FFFFFFFu));
+    seam_g.add_stop(0.5, rgba(amp_fin.seam_mid));
+    seam_g.add_stop(1.0, rgba(0x1FFFFFFFu));
+    ctx.fill_rect(BLRect(bay.x + 1.0f, face_y, bay.w - 2.0f, 1.0f), seam_g);
+  } else {
+    ctx.fill_rect(BLRect(bay.x + 1.0f, face_y, bay.w - 2.0f, 1.0f),
+                  rgba(eff_on ? 0x34FFFFFFu : 0x12FFFFFFu));
+  }
 
   // Etched vertical group dividers on faceplate: Gain/Tight | EQ | Master
   const float div_x[2] = {std::round(mid_x - 131.0f), std::round(mid_x + 215.0f)};
@@ -14650,8 +14751,17 @@ void UiRenderer::draw_amp_card(BLContext& ctx, const PedalCardLayout& card,
                  eff_on ? colors::kText : colors::kSoft, -1, max_title_w);
 
   float bx_tag = gx + title_w + 8.0f;
-  draw_engine_badge(ctx, bx_tag, hdr_cy, true, 40.0f, 20.0f);
-  draw_micro_text_line(ctx, bx_tag + 20.0f, hdr_cy, "NAM", 11.0f, 700, colors::kAcc2, 0);
+  {
+    const float bw = 40.0f, bh = 20.0f;
+    const float by = hdr_cy - bh * 0.5f;
+    ctx.fill_round_rect(BLRoundRect(bx_tag, by, bw, bh, 5.0f),
+                        rgba(eff_on ? amp_fin.badge_bg : colors::kDspBg));
+    ctx.set_stroke_width(1.0);
+    ctx.stroke_round_rect(BLRoundRect(bx_tag + 0.5f, by + 0.5f, bw - 1.0f, bh - 1.0f, 5.0f),
+                          rgba(eff_on ? amp_fin.badge_brd : colors::kDspBorder));
+    draw_micro_text_line(ctx, bx_tag + 20.0f, hdr_cy, "NAM", 11.0f, 700,
+                         eff_on ? amp_fin.badge_txt : colors::kMuted, 0);
+  }
   bx_tag += 46.0f;
   if (amp_full_rig) {
     const UiRect fr{bx_tag, hdr_cy - 10.0f, 54.0f, 20.0f};
@@ -16207,8 +16317,19 @@ void UiRenderer::draw_dual_signal_rail(BLContext& ctx) {
               : colors::kDim;
       const uint32_t sub_col =
           eff ? (audible ? colors::kMuted : colors::kDim) : 0xFF54524Du;
-      const uint32_t cat_col =
+      uint32_t cat_col =
           eff ? module_cat_color(dsp::module_desc(h.type).category) : 0xFF5A5853u;
+      if (eff && h.type == dsp::ModuleType::kAmp && sl) {
+        const uint8_t amp_fin = resolve_amp_finish_idx(*sl);
+        if (amp_fin != kAmpFinishGraphite) {
+          cat_col = amp_tone_finish(amp_fin).dot;
+        }
+      } else if (eff && h.type == dsp::ModuleType::kExternalFx && sl &&
+                 sl->inst_idx < snap_.ext_fx_meta.size()) {
+        cat_col = extfx_color_palette(snap_.ext_fx_meta[sl->inst_idx].color_idx).val;
+      } else if (eff && sl && sl->color_idx >= 1u && sl->color_idx <= 6u) {
+        cat_col = extfx_color_palette(sl->color_idx - 1u).val;
+      }
       const std::string title = rail_tile_title_for_slot(h.type, sl, snap_);
       const std::string sub = sl ? rail_tile_subtitle(*sl, snap_) : std::string();
 
@@ -19446,6 +19567,9 @@ void UiRenderer::draw_menu_popup(BLContext& ctx) {
       if (copied_module_.valid && copied_module_.type == sl->type) {
         rows.push_back({"Paste Settings", 5, 8, false, false, false, {}});
       }
+      if (sl->type == dsp::ModuleType::kAmp) {
+        rows.push_back({"Amp Color ->", 5, 16, false, false, true, {}});
+      }
     }
     if (!core) {
       rows.push_back({"Duplicate\t\xE2\x8C\x98" "D", 5, 1, false, false, true, {}});
@@ -19514,35 +19638,49 @@ void UiRenderer::draw_menu_popup(BLContext& ctx) {
     rows.push_back({"Pedal Color ->", 34, 4, false, false, false, {}, false, 0u, -1, {}});
     rows.push_back({"Delete Saved Pedal", 34, 1, false, true, true, {}, false, 0u, -1, {}});
   } else if (active_overlay_ == OverlayKind::kExtFxColorSubmenu) {
-    uint8_t cur_col = 0;
-    if (color_menu_for_saved_pedal_) {
-      for (const auto& sp : snap_.ext_fx_saved_pedals) {
-        if (sp.id == context_saved_pedal_id_) {
-          cur_col = sp.color_idx % 6u;
-          break;
+    const auto* sl_color = color_menu_for_saved_pedal_ ? nullptr : find_slot_by_uid(menu_slot_uid_);
+    if (sl_color && sl_color->type == dsp::ModuleType::kAmp) {
+      const uint8_t auto_fin = resolve_amp_auto_finish_idx(*sl_color);
+      const uint32_t auto_dot = amp_tone_finish(auto_fin).dot;
+      rows.push_back({"AMP COLOR", 0, -1, false, false, false, {}, true, 0u, -1, {}});
+      rows.push_back({"Auto (Match Tone)", 32, kAmpFinishAuto, sl_color->color_idx == kAmpFinishAuto,
+                      false, false, {}, false, auto_dot, -1, {}});
+      for (uint8_t fi = kAmpFinishOxblood; fi <= kAmpFinishPlum; ++fi) {
+        rows.push_back({amp_tone_finish_label(fi), 32, static_cast<int>(fi),
+                        sl_color->color_idx == fi, false, fi == kAmpFinishOxblood,
+                        {}, false, amp_tone_finish(fi).dot, -1, {}});
+      }
+      rows.push_back({amp_tone_finish_label(kAmpFinishGraphite), 32, kAmpFinishGraphite,
+                      sl_color->color_idx == kAmpFinishGraphite, false, true,
+                      {}, false, amp_tone_finish(kAmpFinishGraphite).dot, -1, {}});
+    } else {
+      uint8_t cur_col = 0;
+      if (color_menu_for_saved_pedal_) {
+        for (const auto& sp : snap_.ext_fx_saved_pedals) {
+          if (sp.id == context_saved_pedal_id_) {
+            cur_col = sp.color_idx % 6u;
+            break;
+          }
+        }
+      } else if (sl_color) {
+        if (sl_color->type == dsp::ModuleType::kExternalFx &&
+            sl_color->inst_idx < snap_.ext_fx_meta.size()) {
+          cur_col = snap_.ext_fx_meta[sl_color->inst_idx].color_idx % 6u;
+        } else if (sl_color->color_idx >= 1u && sl_color->color_idx <= 6u) {
+          cur_col = (sl_color->color_idx - 1u) % 6u;
+        } else {
+          cur_col = 255u;  // Default family color
         }
       }
-    } else if (const auto* sl = find_slot_by_uid(menu_slot_uid_)) {
-      if (sl->type == dsp::ModuleType::kExternalFx && sl->inst_idx < snap_.ext_fx_meta.size()) {
-        cur_col = snap_.ext_fx_meta[sl->inst_idx].color_idx % 6u;
-      } else if (sl->color_idx >= 1u && sl->color_idx <= 6u) {
-        cur_col = (sl->color_idx - 1u) % 6u;
-      } else {
-        cur_col = 255u;  // Default family color
+      rows.push_back({"PEDAL COLOR", 0, -1, false, false, false, {}, true, 0u, -1, {}});
+      for (uint8_t ci = 0; ci < kNumExtFxColors; ++ci) {
+        const ModuleFamilyPalette p = extfx_color_palette(ci);
+        rows.push_back({extfx_color_name(ci), 32, static_cast<int>(ci), cur_col == ci, false, false,
+                        {}, false, p.val, -1, {}});
       }
-    }
-    rows.push_back({"PEDAL COLOR", 0, -1, false, false, false, {}, true, 0u, -1, {}});
-    for (uint8_t ci = 0; ci < kNumExtFxColors; ++ci) {
-      const ModuleFamilyPalette p = extfx_color_palette(ci);
-      rows.push_back({extfx_color_name(ci), 32, static_cast<int>(ci), cur_col == ci, false, false,
-                      {}, false, p.val, -1, {}});
-    }
-    if (!color_menu_for_saved_pedal_) {
-      if (const auto* sl = find_slot_by_uid(menu_slot_uid_)) {
-        if (sl->type != dsp::ModuleType::kExternalFx) {
-          rows.push_back({"Family Default", 32, 99, sl->color_idx == 0u, false, true,
-                          {}, false, 0u, -1, {}});
-        }
+      if (sl_color && sl_color->type != dsp::ModuleType::kExternalFx) {
+        rows.push_back({"Family Default", 32, 99, sl_color->color_idx == 0u, false, true,
+                        {}, false, 0u, -1, {}});
       }
     }
   } else if (active_overlay_ == OverlayKind::kTunerRefMenu) {
@@ -19981,7 +20119,9 @@ void UiRenderer::draw_menu_popup(BLContext& ctx) {
                                                                             ? 228.0f
                                                                             : (is_cat_mod_menu
                                                                                    ? 208.0f
-                                                                                   : 196.0f))))))));
+                                                                                   : (active_overlay_ == OverlayKind::kExtFxColorSubmenu
+                                                                                          ? 216.0f
+                                                                                          : 196.0f)))))))));
 
   std::vector<float> row_y_offsets(rows.size(), 0.0f);
   std::vector<float> row_heights(rows.size(), base_row_h);
@@ -27171,7 +27311,13 @@ void UiRenderer::execute_menu_action(const UiMenuItemHit& item) {
     } else if (const auto* sl = find_slot_by_uid(menu_slot_uid_)) {
       if (sl->type == dsp::ModuleType::kExternalFx) {
         bridge_->set_external_pedal_color(menu_slot_uid_, static_cast<uint8_t>(item.item_index));
+      } else if (sl->type == dsp::ModuleType::kAmp) {
+        push_chain_undo();
+        const uint8_t next_col =
+            static_cast<uint8_t>(std::clamp(item.item_index, 0, static_cast<int>(kAmpFinishGraphite)));
+        bridge_->set_slot_color(menu_slot_uid_, next_col);
       } else {
+        push_chain_undo();
         const uint8_t next_col = (item.item_index == 99)
                                      ? 0u
                                      : static_cast<uint8_t>((item.item_index % 6) + 1);
