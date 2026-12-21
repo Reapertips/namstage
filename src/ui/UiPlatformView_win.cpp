@@ -514,8 +514,10 @@ class WinPlatformView final : public UiPlatformView {
     client_scale(sx, sy);
     out_scale = std::clamp(sx, 0.5, 4.0);
     if (renderer_) {
+      const double dpi = std::max(1.0, current_win_dpi_scale());
       renderer_->set_viewport_size(static_cast<float>(cw / out_scale),
-                                   static_cast<float>(ch / out_scale));
+                                   static_cast<float>(ch / out_scale),
+                                   static_cast<float>(out_scale / dpi));
     }
   }
 
@@ -544,9 +546,11 @@ class WinPlatformView final : public UiPlatformView {
     client_scale(sx, sy);
     const double render_scale = std::clamp(sx, 0.5, 4.0);
 
+    const double dpi = std::max(1.0, current_win_dpi_scale());
     renderer_->sync_from_bridge();
     renderer_->set_viewport_size(static_cast<float>(static_cast<double>(cw) / render_scale),
-                                 static_cast<float>(static_cast<double>(ch) / render_scale));
+                                 static_cast<float>(static_cast<double>(ch) / render_scale),
+                                 static_cast<float>(render_scale / dpi));
     renderer_->render(backbuffer_, static_cast<float>(render_scale), cw, ch);
 
     BLImageData data{};

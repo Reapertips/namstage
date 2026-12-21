@@ -593,6 +593,19 @@ struct UiLayout {
     bool active = false;
   };
   std::vector<ZoneTabHit> zone_tabs;
+  struct BoardZoneHeader {
+    StageZone zone = StageZone::kAmp;
+    const char* label = "";
+    float x = 0.0f;
+    float y = 0.0f;
+    float w = 0.0f;
+    bool active = false;
+  };
+  std::vector<BoardZoneHeader> board_zone_headers;
+  std::vector<float> board_zone_divider_x;
+  UiRect board_scrubber_track;
+  UiRect board_scrubber_thumb;
+  UiRect board_scrubber_hit;
   UiRect multi_bar_rect;
   UiRect multi_bar_count_rect;
   UiRect multi_bar_bypass_btn;
@@ -605,6 +618,7 @@ struct UiLayout {
   UiRect board_add_right_btn;
   UiRect board_add_left_btn;
   std::array<float, dsp::kMaxChainItems + 1> board_gap_x{};
+  std::array<float, dsp::kMaxChainItems + 1> board_gap_half_w{};
   int board_gap_count = 0;
   UiRect board_gap_add_btn;
   UiRect board_drop_slot_rect;
@@ -979,7 +993,7 @@ class UiRenderer {
   ~UiRenderer();
 
   void sync_from_bridge();
-  void set_viewport_size(float w, float h);
+  void set_viewport_size(float w, float h, float effective_zoom = -1.0f);
   float viewport_width() const noexcept { return viewport_w_; }
   float viewport_height() const noexcept { return viewport_h_; }
   void render(BLImage& target, float scale, int exact_px_w = 0, int exact_px_h = 0);
@@ -1117,11 +1131,17 @@ class UiRenderer {
   void set_active_zone(StageZone z);
   void set_board_scroll(float px) {
     board_scroll_x_ = std::max(0.0f, px);
+    board_scroll_target_x_ = board_scroll_x_;
+    board_scroll_vel_x_ = 0.0f;
+    board_scroll_gliding_ = false;
+    board_center_pending_ = false;
     build_layout();
   }
   float board_scroll() const noexcept { return board_scroll_x_; }
+  float board_scroll_target() const noexcept { return board_scroll_target_x_; }
   float board_max_scroll() const noexcept { return board_max_scroll_; }
   bool is_dragging_resize() const noexcept { return dragging_resize_; }
+  void cancel_resize_drag() noexcept { dragging_resize_ = false; }
 
   // v1.3 MIDI Dock & Audio Settings test helpers
   void open_midi_dock(bool list_tab = false) {
@@ -1308,7 +1328,9 @@ class UiRenderer {
   void apply_bass_driver_preset(int32_t uid, int mode);
   const PedalCardLayout* find_visible_card(int32_t uid) const noexcept;
   void ensure_selected_tile_visible();
-  void ensure_card_visible_in_board(int32_t uid, bool center_card = false);
+  void ensure_card_visible_in_board(int32_t uid, bool center_card = true, bool animate = true);
+  float compute_board_center_scroll(int32_t uid) const noexcept;
+  void glide_board_to(float target_x, bool animate = true) noexcept;
 
   // v2.0 Community Rigs view & modal methods (implemented in UiCommunityView.cpp)
   void draw_community_header_controls(BLContext& ctx);
@@ -1822,11 +1844,29 @@ class UiRenderer {
 
   void touch_rail_scroll_activity() noexcept;
 
-  // 4-Zone Pedalboard stage state
+  // Continuous Signal Chain stage state
   StageZone active_zone_ = StageZone::kAmp;
   float board_scroll_x_ = 0.0f;
+  float board_scroll_target_x_ = 0.0f;
+  float board_scroll_vel_x_ = 0.0f;
+  bool board_scroll_gliding_ = false;
+  uint64_t board_scroll_anim_last_ms_ = 0u;
+  bool board_center_pending_ = true;
+  bool board_center_animate_ = false;
+  bool dragging_board_scrubber_ = false;
+  float drag_scrubber_start_x_ = 0.0f;
+  float drag_scrubber_start_scroll_ = 0.0f;
+  bool board_pan_active_ = false;
+  uint32_t board_pan_button_ = 0u;
+  float board_pan_start_x_ = 0.0f;
+  float board_pan_start_scroll_ = 0.0f;
+  float board_pan_last_x_ = 0.0f;
+  uint64_t board_pan_last_ms_ = 0u;
+  bool board_pan_moved_ = false;
   float board_max_scroll_ = 0.0f;
   float board_content_w_ = 0.0f;
+  float board_world_total_w_ = 0.0f;
+  float board_left_pad_ = 0.0f;
   int32_t pressed_stomp_uid_ = 0;
   std::unordered_map<int32_t, int> eq_tabs_{};
   std::unordered_map<int32_t, int> mb_active_bands_{};
@@ -2065,6 +2105,7 @@ class UiRenderer {
   double panic_flash_until_ms_ = 0.0;
   float viewport_w_ = static_cast<float>(kWinWidth);
   float viewport_h_ = static_cast<float>(kWinHeight);
+  float effective_ui_zoom_ = -1.0f;
   float current_sidebar_max_w() const noexcept {
     return std::clamp(viewport_w_ - 680.0f, kSidebarMaxW, kSidebarWideMaxW);
   }

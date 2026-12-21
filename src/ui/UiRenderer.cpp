@@ -1571,7 +1571,9 @@ bool UiRenderer::needs_continuous_redraw() const noexcept {
       dragging_mix_fader_ || sidebar_dragging_ || dragging_resize_ || dragging_rail_height_ ||
       dragging_looper_height_ || dragging_looper_bpm_ || looper_clip_drag_mode_ != 0 ||
       dragging_looper_vol_layer_ >= 0 || dragging_looper_ruler_mode_ != 0 ||
-      dragging_section_ || dragging_preset_midi_ || handscroll_zone_ != 0u) {
+      dragging_section_ || dragging_preset_midi_ || handscroll_zone_ != 0u ||
+      dragging_board_scrubber_ || board_pan_active_ || board_scroll_gliding_ ||
+      std::abs(board_scroll_vel_x_) > 8.0f) {
     return true;
   }
   if (sidebar_anim_last_ms_ != 0u || rail_gap_anim_last_ms_ != 0u ||
@@ -1677,8 +1679,9 @@ void UiRenderer::sync_from_bridge() {
     } else {
       active_zone_ = StageZone::kAmp;
     }
-    // T13: Scroll newly loaded/stacked pedal into view instead of jumping to 0
-    ensure_card_visible_in_board(selected_slot_uid_, true);
+    // T13: Smoothly glide & center newly loaded/stacked pedal on the continuous stage
+    board_center_pending_ = true;
+    board_center_animate_ = true;
   }
   if (bridge_ && selected_slot_uid_ != last_t3k_synced_sel_uid_) {
     last_t3k_synced_sel_uid_ = selected_slot_uid_;
@@ -1696,7 +1699,10 @@ void UiRenderer::sync_from_bridge() {
         selected_slot_uid_ = active_chain().slots[static_cast<size_t>(amp_i)].uid;
         selected_uids_ = {selected_slot_uid_};
       }
-      board_scroll_x_ = 0.0f;
+      board_scroll_vel_x_ = 0.0f;
+      board_scroll_gliding_ = false;
+      board_center_pending_ = true;
+      board_center_animate_ = false;
     }
   } else if (!snap_.active_preset_id.empty()) {
     last_seen_preset_id_ = snap_.active_preset_id;
@@ -2272,7 +2278,6 @@ void UiRenderer::set_active_zone(StageZone z) {
   }
   if (active_zone_ != z) {
     active_zone_ = z;
-    board_scroll_x_ = 0.0f;
   }
   const dsp::ModularChainSnapshot& zone_ch =
       (active_zone_ == StageZone::kPreSplit || active_zone_ == StageZone::kPostMix) ? snap_.chain
@@ -2292,6 +2297,10 @@ void UiRenderer::set_active_zone(StageZone z) {
         break;
       }
     }
+  }
+  if (active_zone_ != StageZone::kMix && selected_slot_uid_ > 0) {
+    build_layout();
+    ensure_card_visible_in_board(selected_slot_uid_, true, false);
   }
   if (t3k_search_dirty_ms_ != 0u && now_steady_ms() - t3k_search_dirty_ms_ >= 280u) {
     t3k_search_dirty_ms_ = 0u;
@@ -2384,6 +2393,10 @@ void UiRenderer::select_slot_uid(int32_t uid) {
   if (uid > 0) selected_uids_.push_back(uid);
   ensure_valid_selection();
   active_zone_ = zone_of_slot(selected_slot_uid_);
+  if (selected_slot_uid_ > 0 && !(snap_.dual_enabled && active_zone_ == StageZone::kMix)) {
+    board_center_pending_ = true;
+    board_center_animate_ = false;
+  }
   if (t3k_search_dirty_ms_ != 0u && now_steady_ms() - t3k_search_dirty_ms_ >= 280u) {
     t3k_search_dirty_ms_ = 0u;
     if (bridge_) {
@@ -3867,8 +3880,11 @@ bool UiRenderer::spotlight_supports_tone3000() const noexcept {
          spotlight_target_ == SpotlightTarget::kReverbIr;
 }
 
-void UiRenderer::set_viewport_size(float w, float h) {
+void UiRenderer::set_viewport_size(float w, float h, float effective_zoom) {
   if (!std::isfinite(w) || !std::isfinite(h)) return;
+  if (std::isfinite(effective_zoom) && effective_zoom > 0.1f) {
+    effective_ui_zoom_ = effective_zoom;
+  }
   const float nw = std::clamp(w, kMinViewportW, kMaxViewportW);
   const float nh = std::clamp(h, kMinViewportH, kMaxViewportH);
   if (std::abs(nw - viewport_w_) < 0.25f && std::abs(nh - viewport_h_) < 0.25f) return;
@@ -5765,9 +5781,14 @@ void UiRenderer::build_layout() {
   }
 
   // -------------------------------------------------------------------------
-  // 3. Editor Canvas: 4-Zone Pedalboard Stage (744 x 458)
+  // 3. Editor Canvas: Continuous Full-Chain Stage
   // -------------------------------------------------------------------------
   layout_.zone_tabs.clear();
+  layout_.board_zone_headers.clear();
+  layout_.board_zone_divider_x.clear();
+  layout_.board_scrubber_track = {};
+  layout_.board_scrubber_thumb = {};
+  layout_.board_scrubber_hit = {};
   layout_.visible_cards.clear();
   layout_.board_scroll_left_btn = {};
   layout_.board_scroll_right_btn = {};
@@ -5815,23 +5836,16 @@ void UiRenderer::build_layout() {
                                  layout_.editor_canvas.w - 48.0f, 24.0f};
   layout_.resize_grip_rect = {layout_.width - 18.0f, layout_.height - 18.0f, 18.0f, 18.0f};
   {
-    const float board_top_lim = layout_.editor_canvas.y + 39.0f;
+    const float board_top_lim =
+        layout_.editor_canvas.y + (is_multi_select_active() ? 38.0f : 32.0f);
     const float board_bot_lim =
-        snap_.looper_open ? (layout_.editor_canvas.y + layout_.editor_canvas.h - 6.0f)
-                          : (layout_.tooltip_rect.y - 8.0f);
-    const float min_scale = snap_.looper_open ? 0.56f : 0.80f;
+        snap_.looper_open ? (layout_.editor_canvas.y + layout_.editor_canvas.h - 20.0f)
+                          : (layout_.tooltip_rect.y - 20.0f);
+    const float min_scale = snap_.looper_open ? 0.56f : 0.78f;
     const float avail_board_h = std::max(80.0f, board_bot_lim - board_top_lim);
-    const bool is_hero_core =
-        !snap_.looper_open && (active_zone_ == StageZone::kAmp || active_zone_ == StageZone::kCab);
-    float max_board_scale = 1.0f;
-    if (is_hero_core && avail_board_h > 420.0f && layout_.editor_canvas.w > 760.0f) {
-      const float h_boost = 1.0f + std::clamp((avail_board_h - 420.0f) / 1400.0f, 0.0f, 0.14f);
-      const float w_cap = std::clamp(layout_.editor_canvas.w / 720.0f, 1.0f, 1.14f);
-      max_board_scale = std::min(h_boost, w_cap);
-    }
-    layout_.board_scale = std::clamp(avail_board_h / 336.0f, min_scale, max_board_scale);
+    layout_.board_scale = std::clamp(avail_board_h / 348.0f, min_scale, 1.0f);
     layout_.board_pivot_x = layout_.editor_canvas.x + layout_.editor_canvas.w * 0.5f;
-    layout_.board_pivot_y = 0.5f * (board_top_lim + board_bot_lim);
+    layout_.board_pivot_y = std::round(0.5f * (board_top_lim + board_bot_lim));
   }
 
   // Count modules per zone on active chain + Shared Pre-Split / Post-Mix
@@ -5906,51 +5920,8 @@ void UiRenderer::build_layout() {
       layout_.multi_bar_remove_btn = {bx0, zy, w_rem, 24.0f};
       bx0 += w_rem + kBarGap;
       layout_.multi_bar_clear_btn = {bx0, zy, kCloseW, 24.0f};
-    } else {
-      struct ZSpec { StageZone z; const char* lbl; int cnt; float w; };
-      std::vector<ZSpec> zs;
-      const bool tight_dual = snap_.dual_enabled && (pre_split_cnt > 0 || post_mix_cnt > 0);
-      const float lbl_px = tight_dual ? 11.0f : 12.0f;
-      const float pad_w = tight_dual ? 14.0f : 18.0f;
-      auto add_zs = [&](StageZone z, const char* lbl, int cnt) {
-        char cbuf[16]{};
-        float tw = measure_text(lbl, lbl_px, 700) + pad_w;
-        if (cnt >= 0) {
-          std::snprintf(cbuf, sizeof(cbuf), "%d", cnt);
-          tw += measure_text(cbuf, lbl_px, 600) + 4.0f;
-        }
-        zs.push_back({z, lbl, cnt, tw});
-      };
-      if (snap_.dual_enabled && pre_split_cnt > 0) {
-        add_zs(StageZone::kPreSplit, "Pre-Split", pre_split_cnt);
-      }
-      if (has_any_core) {
-        add_zs(StageZone::kPreFx, "Pre FX", pre_cnt);
-        if (has_amp_tab) add_zs(StageZone::kAmp, "Amp", -1);
-        if (loop_cnt > 0) add_zs(StageZone::kFxLoop, "FX Loop", loop_cnt);
-        if (has_cab_tab) add_zs(StageZone::kCab, "Cab", -1);
-        add_zs(StageZone::kPostFx, "Post FX", post_cnt);
-      } else {
-        add_zs(StageZone::kPostFx, "FX", post_cnt);
-      }
-      if (snap_.dual_enabled) add_zs(StageZone::kMix, "Mix", -1);
-      if (snap_.dual_enabled && post_mix_cnt > 0) {
-        add_zs(StageZone::kPostMix, "Post-Mix", post_mix_cnt);
-      }
-
-      const float kTabGap = tight_dual ? 7.0f : 9.0f;
-      float total_tabs_w = 0.0f;
-      for (size_t i = 0; i < zs.size(); ++i) {
-        total_tabs_w += zs[i].w;
-        if (i + 1u < zs.size()) total_tabs_w += kTabGap;
-      }
-      const float zx_init = layout_.editor_canvas.x + (layout_.editor_canvas.w - total_tabs_w) * 0.5f;
-      float zx = zx_init;
-      for (const auto& s : zs) {
-        layout_.zone_tabs.push_back({s.z, {zx, zy, s.w, 24.0f}, s.lbl, s.cnt, active_zone_ == s.z});
-        zx += s.w + kTabGap;
-      }
     }
+    // Continuous stage: no top floating zone tabs (clean open sky above hardware).
   }
 
   // Dual Chain Mixer Panel (replaces pedalboard cards when active_zone_ == kMix in Dual mode)
@@ -6091,21 +6062,49 @@ void UiRenderer::build_layout() {
     layout_.dual_mixer_copy_ab_btn = {layout_.dual_mixer_swap_ab_btn.x - 5.0f - w_copy_ab, bar_y,
                                       w_copy_ab, bh};
   } else {
-    // Collect all slots in active_zone_ on active chain (shared Pre-Split / Post-Mix come from snap_.chain)
-    const dsp::ModularChainSnapshot& src_ch =
-        (active_zone_ == StageZone::kPreSplit || active_zone_ == StageZone::kPostMix) ? snap_.chain
-                                                                                      : act_ch;
-    std::vector<const dsp::ChainSlotState*> zone_slots;
-    for (uint8_t i = 0; i < src_ch.count && i < dsp::kMaxChainItems; ++i) {
-      const auto& s = src_ch.slots[i];
-      StageZone sz = StageZone::kAmp;
+    // Continuous Full-Chain Stage: collect EVERY slot along the active signal path in signal-flow order
+    auto slot_stage_zone = [&](const dsp::ChainSlotState& s) -> StageZone {
       if (snap_.dual_enabled && !dsp::is_core_module(s.type) && s.shared_bus != 0u) {
-        sz = (s.shared_bus == 1u) ? StageZone::kPreSplit : StageZone::kPostMix;
-      } else if (src_ch.slots[i].shared_bus == 0u || dsp::is_core_module(s.type) || !snap_.dual_enabled) {
-        sz = zone_of_slot(s.uid);
+        return (s.shared_bus == 1u) ? StageZone::kPreSplit : StageZone::kPostMix;
       }
-      if (sz == active_zone_) {
+      return zone_of_slot(s.uid);
+    };
+    auto zone_header_label = [&](StageZone z) -> const char* {
+      switch (z) {
+        case StageZone::kPreSplit: return "PRE-SPLIT";
+        case StageZone::kPreFx: return "PRE FX";
+        case StageZone::kAmp: return "AMP";
+        case StageZone::kFxLoop: return "FX LOOP";
+        case StageZone::kCab: return "CABINET";
+        case StageZone::kPostFx: return has_any_core ? "POST FX" : "FX";
+        case StageZone::kPostMix: return "POST-MIX";
+        default: return "FX";
+      }
+    };
+
+    std::vector<const dsp::ChainSlotState*> zone_slots;
+    if (snap_.dual_enabled) {
+      for (uint8_t i = 0; i < snap_.chain.count && i < dsp::kMaxChainItems; ++i) {
+        const auto& s = snap_.chain.slots[i];
+        if (!dsp::is_core_module(s.type) && s.shared_bus == 1u) {
+          zone_slots.push_back(&s);
+        }
+      }
+      const bool filter_a_local = !is_editing_chain_b();
+      for (uint8_t i = 0; i < act_ch.count && i < dsp::kMaxChainItems; ++i) {
+        const auto& s = act_ch.slots[i];
+        if (filter_a_local && !dsp::is_core_module(s.type) && s.shared_bus != 0u) continue;
         zone_slots.push_back(&s);
+      }
+      for (uint8_t i = 0; i < snap_.chain.count && i < dsp::kMaxChainItems; ++i) {
+        const auto& s = snap_.chain.slots[i];
+        if (!dsp::is_core_module(s.type) && s.shared_bus == 2u) {
+          zone_slots.push_back(&s);
+        }
+      }
+    } else {
+      for (uint8_t i = 0; i < snap_.chain.count && i < dsp::kMaxChainItems; ++i) {
+        zone_slots.push_back(&snap_.chain.slots[i]);
       }
     }
 
@@ -6128,17 +6127,8 @@ void UiRenderer::build_layout() {
     return {186.0f, 336.0f};
   };
 
-  const bool is_board_fx_zone =
-      (active_zone_ == StageZone::kPreFx || active_zone_ == StageZone::kPostFx ||
-       active_zone_ == StageZone::kFxLoop ||
-       (snap_.dual_enabled &&
-        (active_zone_ == StageZone::kPreSplit || active_zone_ == StageZone::kPostMix)));
-  const int board_fx_cnt =
-      (active_zone_ == StageZone::kPreSplit || active_zone_ == StageZone::kPostMix)
-          ? snap_.chain.fx_count()
-          : act_ch.fx_count();
-  const bool board_can_add =
-      is_board_fx_zone && (board_fx_cnt < static_cast<int>(dsp::kMaxFxSlots));
+  const int board_fx_cnt = act_ch.fx_count();
+  const bool board_can_add = (board_fx_cnt < static_cast<int>(dsp::kMaxFxSlots));
 
   auto is_drag_hidden_board_uid = [&](int32_t u) -> bool {
     if (!dragging_board_card_) return false;
@@ -6171,7 +6161,7 @@ void UiRenderer::build_layout() {
   }
 
   const bool sidebar_board_drop =
-      dragging_sidebar_mod_ && is_board_fx_zone && board_can_add && drag_board_drop_gap_ >= 0;
+      dragging_sidebar_mod_ && board_can_add && drag_board_drop_gap_ >= 0;
   const bool show_board_drop_slot =
       (dragging_board_card_ && !drag_board_delete_ && drag_board_drop_gap_ >= 0) ||
       sidebar_board_drop;
@@ -6179,10 +6169,18 @@ void UiRenderer::build_layout() {
       show_board_drop_slot ? std::clamp(drag_board_drop_gap_, 0, static_cast<int>(render_slots.size()))
                            : -1;
 
+  constexpr float kBoardZoneQuietGap = 54.0f;
+  auto gap_between_slots = [&](size_t idx) -> float {
+    if (idx + 1u >= render_slots.size()) return 0.0f;
+    const StageZone z0 = slot_stage_zone(*render_slots[idx]);
+    const StageZone z1 = slot_stage_zone(*render_slots[idx + 1u]);
+    return (z0 != z1) ? kBoardZoneQuietGap : kBoardCardGap;
+  };
+
   float rem_row_w = 0.0f;
   for (size_t i = 0; i < render_slots.size(); ++i) {
     rem_row_w += card_size_for_slot(*render_slots[i]).first;
-    if (i + 1u < render_slots.size()) rem_row_w += kBoardCardGap;
+    if (i + 1u < render_slots.size()) rem_row_w += gap_between_slots(i);
   }
   float total_row_w = rem_row_w;
   if (show_board_drop_slot) {
@@ -6190,42 +6188,93 @@ void UiRenderer::build_layout() {
   }
   board_content_w_ = total_row_w;
 
-  const float left_pad =
-      (board_can_add && !dragging_board_card_ && !render_slots.empty()) ? 46.0f : 14.0f;
-  const float right_pad =
-      (board_can_add && !dragging_board_card_ && !render_slots.empty()) ? 56.0f : 14.0f;
-  // U4: Account for board_scale when computing Stage overflow & scroll bounds
   const float eff_scale = std::max(0.25f, layout_.board_scale);
-  const float board_zone_w =
-      std::max(280.0f, (layout_.editor_canvas.w - (left_pad + right_pad)) / eff_scale);
-  const bool board_overflows = (total_row_w > board_zone_w + 0.5f);
-  board_max_scroll_ = board_overflows ? std::max(0.0f, total_row_w - board_zone_w) : 0.0f;
+  const float stage_view_w = std::max(280.0f, layout_.editor_canvas.w / eff_scale);
+  const float vis_left = layout_.board_pivot_x - stage_view_w * 0.5f;
+  const bool board_overflows = (!render_slots.empty() && total_row_w > stage_view_w - 96.0f);
+
+  float left_pad = 56.0f;
+  float right_pad = 64.0f;
+  if (board_overflows) {
+    const float first_w = card_size_for_slot(*render_slots.front()).first;
+    const float last_w = card_size_for_slot(*render_slots.back()).first;
+    left_pad = std::max(56.0f, (stage_view_w - first_w) * 0.5f);
+    right_pad = std::max(64.0f, (stage_view_w - last_w) * 0.5f);
+    board_left_pad_ = left_pad;
+    board_world_total_w_ = left_pad + total_row_w + right_pad;
+    board_max_scroll_ = std::max(0.0f, board_world_total_w_ - stage_view_w);
+  } else {
+    board_left_pad_ = 0.0f;
+    board_world_total_w_ = total_row_w;
+    board_max_scroll_ = 0.0f;
+    board_scroll_x_ = 0.0f;
+    board_scroll_target_x_ = 0.0f;
+    board_scroll_vel_x_ = 0.0f;
+    board_scroll_gliding_ = false;
+  }
+
+  // Handle pending center-on-selected (first launch, preset load, or newly loaded module)
+  if (board_center_pending_ && !render_slots.empty()) {
+    board_center_pending_ = false;
+    if (board_overflows && board_max_scroll_ > 0.5f) {
+      int32_t target_uid = selected_slot_uid_;
+      if (target_uid <= 0) {
+        const int amp_i = act_ch.find_first_index(dsp::ModuleType::kAmp);
+        target_uid = (amp_i >= 0) ? act_ch.slots[static_cast<size_t>(amp_i)].uid
+                                  : render_slots.front()->uid;
+      }
+      float rel_x = 0.0f;
+      for (size_t i = 0; i < render_slots.size(); ++i) {
+        const float cw = card_size_for_slot(*render_slots[i]).first;
+        if (render_slots[i]->uid == target_uid) {
+          const float dest =
+              std::clamp(left_pad + rel_x + cw * 0.5f - stage_view_w * 0.5f, 0.0f, board_max_scroll_);
+          glide_board_to(dest, board_center_animate_);
+          break;
+        }
+        rel_x += cw + gap_between_slots(i);
+      }
+    }
+    board_center_animate_ = false;
+  }
+
   board_scroll_x_ = board_overflows ? std::clamp(board_scroll_x_, 0.0f, board_max_scroll_) : 0.0f;
+  board_scroll_target_x_ =
+      board_overflows ? std::clamp(board_scroll_target_x_, 0.0f, board_max_scroll_) : 0.0f;
 
-  const float scroll_btn_y = std::round(layout_.editor_canvas.y + layout_.editor_canvas.h * 0.415f);
-  if (board_overflows && board_scroll_x_ > 4.0f) {
-    layout_.board_scroll_left_btn = {layout_.editor_canvas.x + 8.0f, scroll_btn_y, 30.0f, 52.0f};
-  }
-  if (board_overflows && (board_max_scroll_ - board_scroll_x_) > 4.0f) {
-    layout_.board_scroll_right_btn = {layout_.editor_canvas.x + layout_.editor_canvas.w - 38.0f,
-                                      scroll_btn_y, 30.0f, 52.0f};
+  // Slim Neutral Scrubber (Option A2) centered cleanly near bottom of editor canvas
+  if (board_overflows && board_max_scroll_ > 0.5f) {
+    const float sw = std::clamp(layout_.editor_canvas.w * 0.42f, 200.0f, 520.0f);
+    const float sx = std::round(layout_.editor_canvas.x + (layout_.editor_canvas.w - sw) * 0.5f);
+    const float sy = std::round(
+        (snap_.looper_open ? (layout_.editor_canvas.y + layout_.editor_canvas.h)
+                           : layout_.tooltip_rect.y) -
+        14.0f);
+    layout_.board_scrubber_track = {sx, sy, sw, 10.0f};
+    layout_.board_scrubber_hit = {sx - 6.0f, sy - 6.0f, sw + 12.0f, 22.0f};
+    const float inner_w = std::max(1.0f, sw - 4.0f);
+    const float vis_ratio =
+        std::clamp(stage_view_w / std::max(stage_view_w, board_world_total_w_), 0.12f, 1.0f);
+    const float thumb_w = std::max(44.0f, std::round(inner_w * vis_ratio));
+    const float frac = std::clamp(board_scroll_x_ / std::max(1.0f, board_max_scroll_), 0.0f, 1.0f);
+    const float thumb_x = sx + 2.0f + std::round((inner_w - thumb_w) * frac);
+    layout_.board_scrubber_thumb = {thumb_x, sy + 2.0f, thumb_w, 6.0f};
   }
 
-  float bx = board_overflows
-                 ? (layout_.editor_canvas.x + left_pad - board_scroll_x_)
-                 : (layout_.editor_canvas.x + (layout_.editor_canvas.w - total_row_w) * 0.5f);
+  const float scroll_btn_y = std::round(layout_.board_pivot_y - 26.0f);
+  float bx = board_overflows ? (vis_left + left_pad - board_scroll_x_)
+                             : (layout_.board_pivot_x - total_row_w * 0.5f);
 
   // Record stable un-animated midpoints for hysteresis-free live drop gap detection
   board_live_unit_count_ = 0;
   {
-    float stable_x = board_overflows
-                         ? (layout_.editor_canvas.x + left_pad - board_scroll_x_)
-                         : (layout_.editor_canvas.x + (layout_.editor_canvas.w - rem_row_w) * 0.5f);
+    float stable_x = board_overflows ? (vis_left + left_pad - board_scroll_x_)
+                                     : (layout_.board_pivot_x - rem_row_w * 0.5f);
     for (size_t i = 0; i < render_slots.size() && i < dsp::kMaxChainItems; ++i) {
       const float cw = card_size_for_slot(*render_slots[i]).first;
       board_live_mid_x_[i] = stable_x + cw * 0.5f;
       board_live_unit_count_ = static_cast<int>(i + 1u);
-      stable_x += cw + kBoardCardGap;
+      stable_x += cw + gap_between_slots(i);
     }
   }
 
@@ -6235,8 +6284,8 @@ void UiRenderer::build_layout() {
   layout_.board_gap_add_btn = {};
   layout_.board_drop_slot_rect = {};
   if (zone_slots.empty()) {
-    layout_.empty_zone_add_btn = {layout_.editor_canvas.x + (layout_.editor_canvas.w - 136.0f) * 0.5f,
-                                  scroll_btn_y + 6.0f, 136.0f, 32.0f};
+    layout_.empty_zone_add_btn = {layout_.board_pivot_x - 68.0f, scroll_btn_y + 10.0f, 136.0f,
+                                  32.0f};
   }
 
   float board_anim_alpha = 1.0f;
@@ -6257,7 +6306,7 @@ void UiRenderer::build_layout() {
     const auto& desc = dsp::module_desc(slot.type);
     const auto [card_w, card_h] = card_size_for_slot(slot);
     const float target_cx = bx;
-    bx += card_w + kBoardCardGap;
+    bx += card_w + gap_between_slots(si_slot);
 
     float cx = target_cx;
     if (dragging_board_card_ && board_card_anim_last_ms_ != 0u) {
@@ -7046,26 +7095,52 @@ void UiRenderer::build_layout() {
         bx, std::round(layout_.board_pivot_y - drag_slot_h * 0.5f), drag_slot_w, drag_slot_h};
   }
 
-  // Pedalboard inline circular (+) buttons: trailing right (+), leftmost (+), and inter-pedal (+)
+  // Build razor-straight top zone headers & Quiet Space vertical divider X coordinates
+  if (!layout_.visible_cards.empty() && layout_.visible_cards.size() == render_slots.size()) {
+    const float hdr_y = std::round(layout_.board_pivot_y - 344.0f * 0.5f - 18.0f);
+    size_t run_start = 0u;
+    while (run_start < render_slots.size()) {
+      const StageZone z = slot_stage_zone(*render_slots[run_start]);
+      size_t run_end = run_start;
+      while (run_end + 1u < render_slots.size() &&
+             slot_stage_zone(*render_slots[run_end + 1u]) == z) {
+        ++run_end;
+      }
+      const float x0 = layout_.visible_cards[run_start].rect.x;
+      const float x1 = layout_.visible_cards[run_end].rect.x + layout_.visible_cards[run_end].rect.w;
+      layout_.board_zone_headers.push_back(
+          {z, zone_header_label(z), x0, hdr_y, std::max(0.0f, x1 - x0), z == active_zone_});
+      if (run_end + 1u < render_slots.size()) {
+        const float next_x0 = layout_.visible_cards[run_end + 1u].rect.x;
+        layout_.board_zone_divider_x.push_back(0.5f * (x1 + next_x0));
+      }
+      run_start = run_end + 1u;
+    }
+  }
+
+  // Pedalboard inline circular (+) buttons: trailing right (+), leftmost (+), and inter-card (+)
   if (board_can_add && !dragging_board_card_ && !layout_.visible_cards.empty()) {
     const auto& last_c = layout_.visible_cards.back().rect;
-    const float add_r_x = board_overflows
-                              ? (last_c.x + last_c.w + 16.0f)
-                              : std::min(last_c.x + last_c.w + 16.0f,
-                                         layout_.editor_canvas.x + layout_.editor_canvas.w - 42.0f);
-    layout_.board_add_right_btn = {add_r_x, last_c.y + last_c.h * 0.5f - 16.0f, 32.0f, 32.0f};
+    const float add_r_x = last_c.x + last_c.w + 18.0f;
+    layout_.board_add_right_btn = {add_r_x, std::round(layout_.board_pivot_y - 16.0f), 32.0f,
+                                   32.0f};
 
     const auto& first_c = layout_.visible_cards.front().rect;
-    const float add_l_x = first_c.x - 14.0f - 26.0f;
-    layout_.board_add_left_btn = {add_l_x, first_c.y + first_c.h * 0.5f - 13.0f, 26.0f, 26.0f};
+    const float add_l_x = first_c.x - 16.0f - 26.0f;
+    layout_.board_add_left_btn = {add_l_x, std::round(layout_.board_pivot_y - 13.0f), 26.0f,
+                                  26.0f};
 
     layout_.board_gap_x[0] = add_l_x + 13.0f;
+    layout_.board_gap_half_w[0] = 28.0f;
     int gcnt = 1;
-    for (size_t i = 1u; i < layout_.visible_cards.size() && gcnt < static_cast<int>(dsp::kMaxChainItems);
-         ++i) {
+    for (size_t i = 1u;
+         i < layout_.visible_cards.size() && gcnt < static_cast<int>(dsp::kMaxChainItems); ++i) {
       const auto& prev = layout_.visible_cards[i - 1u].rect;
       const auto& cur = layout_.visible_cards[i].rect;
-      layout_.board_gap_x[static_cast<size_t>(gcnt++)] = 0.5f * (prev.x + prev.w + cur.x);
+      const float gap_w = cur.x - (prev.x + prev.w);
+      layout_.board_gap_x[static_cast<size_t>(gcnt)] = 0.5f * (prev.x + prev.w + cur.x);
+      layout_.board_gap_half_w[static_cast<size_t>(gcnt)] = (gap_w > 34.0f) ? 28.0f : 18.0f;
+      ++gcnt;
     }
     layout_.board_gap_count = gcnt;
 
@@ -7073,9 +7148,8 @@ void UiRenderer::build_layout() {
       if (board_hover_gap_ == 0) {
         layout_.board_gap_add_btn = layout_.board_add_left_btn;
       } else {
-        const auto& cur = layout_.visible_cards[static_cast<size_t>(board_hover_gap_)].rect;
         const float gcx = layout_.board_gap_x[static_cast<size_t>(board_hover_gap_)];
-        const float gcy = cur.y + cur.h * 0.5f;
+        const float gcy = layout_.board_pivot_y;
         layout_.board_gap_add_btn = {gcx - 13.0f, gcy - 13.0f, 26.0f, 26.0f};
       }
     }
@@ -8491,27 +8565,59 @@ void UiRenderer::ensure_selected_tile_visible() {
   }
 }
 
-void UiRenderer::ensure_card_visible_in_board(int32_t uid, bool center_card) {
-  if (board_max_scroll_ <= 0.5f) return;
+float UiRenderer::compute_board_center_scroll(int32_t uid) const noexcept {
+  if (board_max_scroll_ <= 0.5f) return 0.0f;
+  const PedalCardLayout* card = find_visible_card(uid);
+  if (!card) return std::clamp(board_scroll_x_, 0.0f, board_max_scroll_);
+  const float card_center_x = card->rect.x + card->rect.w * 0.5f;
+  const float delta = card_center_x - layout_.board_pivot_x;
+  return std::clamp(board_scroll_x_ + delta, 0.0f, board_max_scroll_);
+}
+
+void UiRenderer::glide_board_to(float target_x, bool animate) noexcept {
+  const float clamped = std::clamp(target_x, 0.0f, board_max_scroll_);
+  board_scroll_vel_x_ = 0.0f;
+  board_scroll_target_x_ = clamped;
+  if (!animate || std::abs(clamped - board_scroll_x_) < 0.5f) {
+    board_scroll_x_ = clamped;
+    board_scroll_gliding_ = false;
+    board_scroll_anim_last_ms_ = 0u;
+  } else {
+    board_scroll_gliding_ = true;
+    board_scroll_anim_last_ms_ = now_steady_ms();
+  }
+}
+
+void UiRenderer::ensure_card_visible_in_board(int32_t uid, bool center_card, bool animate) {
+  if (board_max_scroll_ <= 0.5f) {
+    board_scroll_x_ = 0.0f;
+    board_scroll_target_x_ = 0.0f;
+    board_scroll_gliding_ = false;
+    board_scroll_vel_x_ = 0.0f;
+    return;
+  }
   const PedalCardLayout* card = find_visible_card(uid);
   if (!card) return;
-  const float vp_left = layout_.editor_canvas.x + 14.0f;
-  const float vp_right = layout_.editor_canvas.x + layout_.editor_canvas.w - 14.0f;
   if (center_card) {
-    const float card_center_world = (card->rect.x - vp_left + board_scroll_x_) + card->rect.w * 0.5f;
-    const float board_zone_w = std::max(280.0f, layout_.editor_canvas.w - 28.0f);
-    board_scroll_x_ =
-        std::clamp(card_center_world - (board_zone_w * 0.5f), 0.0f, board_max_scroll_);
+    glide_board_to(compute_board_center_scroll(uid), animate);
   } else {
-    const float margin = 20.0f;
+    const float eff_scale = std::max(0.25f, layout_.board_scale);
+    const float half_vp = (layout_.editor_canvas.w / eff_scale) * 0.5f;
+    const float vp_left = layout_.board_pivot_x - half_vp;
+    const float vp_right = layout_.board_pivot_x + half_vp;
+    const float margin = 24.0f;
+    float dest = board_scroll_x_;
     if (card->rect.x < vp_left + margin) {
-      board_scroll_x_ = std::max(0.0f, board_scroll_x_ - ((vp_left + margin) - card->rect.x));
+      dest = std::max(0.0f, board_scroll_x_ - ((vp_left + margin) - card->rect.x));
     } else if (card->rect.x + card->rect.w > vp_right - margin) {
-      board_scroll_x_ = std::min(board_max_scroll_,
-                                 board_scroll_x_ + ((card->rect.x + card->rect.w) - (vp_right - margin)));
+      dest = std::min(board_max_scroll_,
+                      board_scroll_x_ + ((card->rect.x + card->rect.w) - (vp_right - margin)));
     }
+    glide_board_to(dest, animate);
   }
-  build_layout();
+  if (!animate) {
+    build_layout();
+  }
 }
 
 void UiRenderer::draw_global_header(BLContext& ctx) {
@@ -16835,18 +16941,18 @@ void UiRenderer::compute_hover_tooltip(std::string& out_title, std::string& out_
   }
 
   if (dragging_resize_ || layout_.resize_grip_rect.contains(hx, hy)) {
-    out_title = "Resize";
-    out_desc = "Drag to scale NamStage proportionally (75% to 160%)";
+    out_title = "Resize Window";
+    out_desc = "Drag to resize freely (use UI Scale in the NamStage menu to scale elements)";
     return;
   }
   if (layout_.hdr_brand_btn.contains(hx, hy) || layout_.canvas_brand_btn.contains(hx, hy)) {
     if (snap_.update_available) {
       out_title = "NamStage \xC2\xB7 Update Available";
       out_desc = "v" + snap_.update_latest_version +
-                 " is available \xC2\xB7 Version info, UI zoom, and troubleshooting";
+                 " is available \xC2\xB7 Version info, UI scale, and troubleshooting";
     } else {
       out_title = "NamStage v" + snap_.plugin_version;
-      out_desc = "Version info, UI zoom, updates, and troubleshooting";
+      out_desc = "Version info, UI scale, updates, and troubleshooting";
     }
     return;
   }
@@ -17032,17 +17138,20 @@ void UiRenderer::compute_hover_tooltip(std::string& out_title, std::string& out_
 
   const float bx = board_unscale_x(hx);
   const float by = board_unscale_y(hy);
+  const bool in_canvas = layout_.editor_canvas.contains(hx, hy);
 
   // Knobs (editor, bottom bar, EQ notch strip)
   for (const auto& kh : layout_.knobs) {
     const bool is_board_k =
         (kh.spec.slot_uid > 0 || kh.group_id == 5 || kh.cell_rect.y < layout_.tooltip_rect.y);
+    if (is_board_k && !in_canvas) continue;
     if (!kh.cell_rect.contains(is_board_k ? bx : hx, is_board_k ? by : hy)) continue;
     describe_knob(kh);
     return;
   }
 
-  // Card controls & toggles
+  // Card controls & toggles (strictly inside visible editor canvas)
+  if (!in_canvas) return;
   for (const auto& tg : layout_.toggles) {
     if (!tg.rect.contains(bx, by)) continue;
     const auto* sl = find_slot_by_uid(tg.slot_uid);
@@ -17505,15 +17614,9 @@ void UiRenderer::draw_editor_canvas(BLContext& ctx, float scale) {
   bg_g.add_stop(1.0, rgba(0xFF151413u));
   ctx.fill_rect(BLRect(bg_x, bg_y, bg_w, bg_h), bg_g);
 
-  // Determine studio floor horizon on Amp & Cab zones vs. abstract horizontal slatted pedalboard on FX zones
-  const bool is_studio_floor_zone =
-      (active_zone_ == StageZone::kAmp || active_zone_ == StageZone::kCab) &&
-      !(snap_.dual_enabled && active_zone_ == StageZone::kMix);
-  const bool is_pedalboard_zone =
-      (active_zone_ == StageZone::kPreFx || active_zone_ == StageZone::kPostFx ||
-       active_zone_ == StageZone::kFxLoop || active_zone_ == StageZone::kPreSplit ||
-       active_zone_ == StageZone::kPostMix) &&
-      !(snap_.dual_enabled && active_zone_ == StageZone::kMix);
+  // Unified studio stage backdrop for the continuous full-chain stage (no jarring zone texture flips)
+  const bool is_studio_floor_zone = false;
+  const bool is_pedalboard_zone = false;
   float floor_y = ec.y + ec.h;
   if (is_studio_floor_zone) {
     const float ref_h = (active_zone_ == StageZone::kAmp) ? 248.0f : 332.0f;
@@ -17729,11 +17832,9 @@ void UiRenderer::draw_editor_canvas(BLContext& ctx, float scale) {
   }
 
   const float tabs_bot =
-      !layout_.zone_tabs.empty()
-          ? (layout_.zone_tabs[0].rect.y + layout_.zone_tabs[0].rect.h + 2.0f)
-          : (!layout_.multi_bar_rect.empty()
-                 ? (layout_.multi_bar_rect.y + layout_.multi_bar_rect.h + 2.0f)
-                 : (ec.y + 32.0f));
+      !layout_.multi_bar_rect.empty()
+          ? (layout_.multi_bar_rect.y + layout_.multi_bar_rect.h + 2.0f)
+          : ec.y;
   const float card_clip_y = std::clamp(tabs_bot, ec.y, ec.y + ec.h);
   const float card_clip_h = std::max(0.0f, ec.y + ec.h - card_clip_y);
 
@@ -17772,12 +17873,44 @@ void UiRenderer::draw_editor_canvas(BLContext& ctx, float scale) {
       hover_x_ = board_unscale_x(saved_hx);
       hover_y_ = board_unscale_y(saved_hy);
     }
+    const float vis_l = board_unscale_x(ec.x) - 36.0f;
+    const float vis_r = board_unscale_x(ec.x + ec.w) + 36.0f;
+
+    // Quiet Space vertical hairlines between zones (Center on Cable continuous stage)
+    for (float div_x : layout_.board_zone_divider_x) {
+      if (div_x < vis_l || div_x > vis_r) continue;
+      const float dy0 = layout_.board_pivot_y - 120.0f;
+      const float dy1 = layout_.board_pivot_y + 120.0f;
+      BLGradient dg(BLLinearGradientValues(div_x, dy0, div_x, dy1));
+      dg.add_stop(0.0, rgba(0x00FFFFFFu));
+      dg.add_stop(0.25, rgba(0x14FFFFFFu));
+      dg.add_stop(0.75, rgba(0x14FFFFFFu));
+      dg.add_stop(1.0, rgba(0x00FFFFFFu));
+      ctx.fill_rect(BLRect(std::round(div_x), dy0, 1.0f, dy1 - dy0), dg);
+    }
+
+    // Razor-straight top zone labels (PRE FX | AMP | CABINET | POST FX) + subtle extending hairline
+    if (layout_.multi_bar_rect.empty()) {
+      for (const auto& zh : layout_.board_zone_headers) {
+        if (zh.x + zh.w < vis_l || zh.x > vis_r) continue;
+        const uint32_t lbl_col = zh.active ? 0x8CE6E4DFu : 0x5CE6E4DFu;
+        const float lw = measure_text(zh.label, 10.5f, 700);
+        draw_text_line(ctx, zh.x + 2.0f, zh.y, zh.label, 10.5f, 700, lbl_col, -1);
+        const float lx0 = zh.x + lw + 12.0f;
+        const float lx1 = zh.x + zh.w - 2.0f;
+        if (lx1 > lx0 + 8.0f) {
+          ctx.fill_rect(BLRect(lx0, std::round(zh.y), lx1 - lx0, 1.0f), rgba(0x16FFFFFFu));
+        }
+      }
+    }
+
+    // Continuous patch cable through Center on Cable (connects every adjacent card including across Quiet Space)
     for (size_t i = 1u; i < layout_.visible_cards.size(); ++i) {
       const auto& prev = layout_.visible_cards[i - 1u];
       const auto& cur = layout_.visible_cards[i];
-      if (cur.rect.x - (prev.rect.x + prev.rect.w) <= kBoardCardGap + 36.0f) {
-        draw_patch_cable(ctx, prev.rect.x + prev.rect.w, cur.rect.x,
-                         cur.rect.y + cur.rect.h * 0.5f);
+      if (cur.rect.x > prev.rect.x + prev.rect.w &&
+          cur.rect.x - (prev.rect.x + prev.rect.w) <= 120.0f) {
+        draw_patch_cable(ctx, prev.rect.x + prev.rect.w, cur.rect.x, layout_.board_pivot_y);
       }
     }
     // Live Reorder / Sidebar-Drop dashed placeholder slot in pedalboard
@@ -17795,11 +17928,7 @@ void UiRenderer::draw_editor_canvas(BLContext& ctx, float scale) {
                         active_zone_ != StageZone::kPostMix;
       draw_rail_drop_slot(ctx, layout_.board_drop_slot_rect, kPedalRadius, in_b, false, false, lbl);
     }
-    const float vis_l = board_unscale_x(ec.x) - 24.0f;
-    const float vis_r = board_unscale_x(ec.x + ec.w) + 24.0f;
     const bool multi_active = is_multi_select_active();
-    const bool show_selection_ring = (layout_.visible_cards.size() >= 2u &&
-                                      spotlight_target_ == SpotlightTarget::kNone);
     for (const auto& card : layout_.visible_cards) {
       if (card.rect.x + card.rect.w < vis_l || card.rect.x > vis_r) {
         continue;
@@ -17819,16 +17948,6 @@ void UiRenderer::draw_editor_canvas(BLContext& ctx, float scale) {
         ctx.stroke_round_rect(
             BLRoundRect(r.x + 0.5f, r.y + 0.5f, r.w - 1.0f, r.h - 1.0f, kPedalRadius),
             rgba(0xB0FFFFFFu));
-      } else if (show_selection_ring && card.slot_uid == selected_slot_uid_) {
-        const UiRect& r = card.rect;
-        ctx.set_stroke_width(2.2);
-        ctx.stroke_round_rect(
-            BLRoundRect(r.x - 0.75f, r.y - 0.75f, r.w + 1.5f, r.h + 1.5f, kPedalRadius + 0.75f),
-            rgba(0x16FFFFFFu));
-        ctx.set_stroke_width(1.25);
-        ctx.stroke_round_rect(
-            BLRoundRect(r.x + 0.5f, r.y + 0.5f, r.w - 1.0f, r.h - 1.0f, kPedalRadius),
-            rgba(0x8CFFFFFFu));
       }
     }
     if (layout_.visible_cards.empty() && !dragging_board_card_ && !layout_.empty_zone_add_btn.empty()) {
@@ -17873,37 +17992,33 @@ void UiRenderer::draw_editor_canvas(BLContext& ctx, float scale) {
     ctx.restore();
   }
 
-  // Overflow 44px Edge Fades + 30x52px Floating Chevron Arrows (ONLY when overflowing)
-  if (!layout_.board_scroll_left_btn.empty()) {
-    BLGradient fade_l(BLLinearGradientValues(ec.x, 0.0f, ec.x + 44.0f, 0.0f));
-    fade_l.add_stop(0.0, rgba(colors::kEdgeFadeSolid));
-    fade_l.add_stop(1.0, rgba(colors::kEdgeFadeClear));
-    ctx.fill_rect(BLRect(ec.x, card_clip_y, 44.0f, card_clip_h), fade_l);
-    const UiRect& lb = layout_.board_scroll_left_btn;
-    const bool hov = lb.contains(hover_x_, hover_y_);
-    ctx.fill_round_rect(BLRoundRect(lb.x, lb.y + 4.0f, lb.w, lb.h, 8.0f), rgba(0x80000000u));
-    ctx.fill_round_rect(BLRoundRect(lb.x, lb.y, lb.w, lb.h, 8.0f), rgba(colors::kPop));
-    ctx.set_stroke_width(1.0);
-    ctx.stroke_round_rect(BLRoundRect(lb.x + 0.5f, lb.y + 0.5f, lb.w - 1.0f, lb.h - 1.0f, 8.0f),
-                          rgba(hov ? colors::kAccBorder : colors::kBorderMid));
-    draw_icon_chevron(ctx, lb.x + lb.w * 0.5f, lb.y + lb.h * 0.5f, 15.0f, -1,
-                      hov ? colors::kAcc2 : colors::kText);
-  }
-  if (!layout_.board_scroll_right_btn.empty()) {
-    const float fx0 = ec.x + ec.w - 44.0f;
-    BLGradient fade_r(BLLinearGradientValues(fx0 + 44.0f, 0.0f, fx0, 0.0f));
-    fade_r.add_stop(0.0, rgba(colors::kEdgeFadeSolid));
-    fade_r.add_stop(1.0, rgba(colors::kEdgeFadeClear));
-    ctx.fill_rect(BLRect(fx0, card_clip_y, 44.0f, card_clip_h), fade_r);
-    const UiRect& rb = layout_.board_scroll_right_btn;
-    const bool hov = rb.contains(hover_x_, hover_y_);
-    ctx.fill_round_rect(BLRoundRect(rb.x, rb.y + 4.0f, rb.w, rb.h, 8.0f), rgba(0x80000000u));
-    ctx.fill_round_rect(BLRoundRect(rb.x, rb.y, rb.w, rb.h, 8.0f), rgba(colors::kPop));
-    ctx.set_stroke_width(1.0);
-    ctx.stroke_round_rect(BLRoundRect(rb.x + 0.5f, rb.y + 0.5f, rb.w - 1.0f, rb.h - 1.0f, 8.0f),
-                          rgba(hov ? colors::kAccBorder : colors::kBorderMid));
-    draw_icon_chevron(ctx, rb.x + rb.w * 0.5f, rb.y + rb.h * 0.5f, 15.0f, 1,
-                      hov ? colors::kAcc2 : colors::kText);
+  // Soft 44px Edge Fades + Slim Neutral Scrubber (Option A2) when continuous stage overflows
+  if (board_max_scroll_ > 0.5f && !(snap_.dual_enabled && active_zone_ == StageZone::kMix)) {
+    if (board_scroll_x_ > 4.0f) {
+      BLGradient fade_l(BLLinearGradientValues(ec.x, 0.0f, ec.x + 44.0f, 0.0f));
+      fade_l.add_stop(0.0, rgba(colors::kEdgeFadeSolid));
+      fade_l.add_stop(1.0, rgba(colors::kEdgeFadeClear));
+      ctx.fill_rect(BLRect(ec.x, card_clip_y, 44.0f, card_clip_h), fade_l);
+    }
+    if ((board_max_scroll_ - board_scroll_x_) > 4.0f) {
+      const float fx0 = ec.x + ec.w - 44.0f;
+      BLGradient fade_r(BLLinearGradientValues(fx0 + 44.0f, 0.0f, fx0, 0.0f));
+      fade_r.add_stop(0.0, rgba(colors::kEdgeFadeSolid));
+      fade_r.add_stop(1.0, rgba(colors::kEdgeFadeClear));
+      ctx.fill_rect(BLRect(fx0, card_clip_y, 44.0f, card_clip_h), fade_r);
+    }
+    if (!layout_.board_scrubber_track.empty()) {
+      const UiRect& tr = layout_.board_scrubber_track;
+      const UiRect& th = layout_.board_scrubber_thumb;
+      const bool hov = dragging_board_scrubber_ || layout_.board_scrubber_hit.contains(hover_x_, hover_y_);
+      ctx.fill_round_rect(BLRoundRect(tr.x, tr.y, tr.w, tr.h, tr.h * 0.5f), rgba(0x09FFFFFFu));
+      ctx.set_stroke_width(1.0);
+      ctx.stroke_round_rect(BLRoundRect(tr.x + 0.5f, tr.y + 0.5f, tr.w - 1.0f, tr.h - 1.0f, tr.h * 0.5f),
+                            rgba(hov ? 0x1EFFFFFFu : 0x12FFFFFFu));
+      const uint32_t thumb_col =
+          dragging_board_scrubber_ ? 0x85FFFFFFu : (hov ? 0x5EFFFFFFu : 0x38FFFFFFu);
+      ctx.fill_round_rect(BLRoundRect(th.x, th.y, th.w, th.h, th.h * 0.5f), rgba(thumb_col));
+    }
   }
 
   draw_zone_tabs(ctx);
@@ -19364,8 +19479,15 @@ void UiRenderer::draw_menu_popup(BLContext& ctx) {
       rows.push_back({"Check for Updates...", 30, 1, false, false, false, {}});
     }
     const int cur_zoom_pct = static_cast<int>(std::lround((snap_.ui_zoom / kUiZoomBaseline) * 100.0f));
-    rows.push_back({"UI Scale\t" + std::to_string(cur_zoom_pct) + "% >", 30, 2, false, false, true,
-                    {}});
+    const int eff_zoom_pct =
+        (effective_ui_zoom_ > 0.1f)
+            ? static_cast<int>(std::lround((effective_ui_zoom_ / kUiZoomBaseline) * 100.0f))
+            : cur_zoom_pct;
+    const bool is_auto_fit = (eff_zoom_pct + 1 < cur_zoom_pct);
+    const std::string scale_lbl =
+        is_auto_fit ? ("UI Scale\t" + std::to_string(eff_zoom_pct) + "% (fit) >")
+                    : ("UI Scale\t" + std::to_string(cur_zoom_pct) + "% >");
+    rows.push_back({scale_lbl, 30, 2, false, false, true, {}});
     rows.push_back({"Reactive Backdrop", 30, 8, reactive_backdrop_enabled_, false, false, {}});
     rows.push_back({"Copy System & Plugin Info", 30, 3, false, false, true, {}});
     rows.push_back({"Open User Data Folder", 30, 4, false, false, false, {}});
@@ -19389,16 +19511,33 @@ void UiRenderer::draw_menu_popup(BLContext& ctx) {
                       31, 1, false, false, true, {}});
     }
     const int cur_zoom_pct = static_cast<int>(std::lround((snap_.ui_zoom / kUiZoomBaseline) * 100.0f));
-    rows.push_back({"UI Scale\t" + std::to_string(cur_zoom_pct) + "% >", 31, 2, false, false, true, {}});
+    const int eff_zoom_pct =
+        (effective_ui_zoom_ > 0.1f)
+            ? static_cast<int>(std::lround((effective_ui_zoom_ / kUiZoomBaseline) * 100.0f))
+            : cur_zoom_pct;
+    const bool is_auto_fit = (eff_zoom_pct + 1 < cur_zoom_pct);
+    const std::string scale_lbl =
+        is_auto_fit ? ("UI Scale\t" + std::to_string(eff_zoom_pct) + "% (fit) >")
+                    : ("UI Scale\t" + std::to_string(cur_zoom_pct) + "% >");
+    rows.push_back({scale_lbl, 31, 2, false, false, true, {}});
     rows.push_back({"Reactive Backdrop", 31, 4, reactive_backdrop_enabled_, false, false, {}});
     rows.push_back({"About NamStage...", 31, 3, false, false, true, {}});
   } else if (active_overlay_ == OverlayKind::kUiZoomSubmenu) {
-    rows.push_back({"UI SCALE", 0, -1, false, false, false, {}, true, 0u, -1, {}});
+    const int cur_zoom_pct = static_cast<int>(std::lround((snap_.ui_zoom / kUiZoomBaseline) * 100.0f));
+    const int eff_zoom_pct =
+        (effective_ui_zoom_ > 0.1f)
+            ? static_cast<int>(std::lround((effective_ui_zoom_ / kUiZoomBaseline) * 100.0f))
+            : cur_zoom_pct;
+    const bool is_auto_fit = (eff_zoom_pct + 1 < cur_zoom_pct);
+    rows.push_back({is_auto_fit ? ("UI SCALE · FIT " + std::to_string(eff_zoom_pct) + "%")
+                                : "UI SCALE",
+                    0, -1, false, false, false, {}, true, 0u, -1, {}});
     static constexpr int kZooms[6] = {75, 85, 100, 115, 125, 150};
     for (int i = 0; i < 6; ++i) {
       char zbuf[24]{};
       std::snprintf(zbuf, sizeof(zbuf), "%d%%", kZooms[i]);
       const bool sel_z =
+          !is_auto_fit &&
           (std::abs((snap_.ui_zoom / kUiZoomBaseline) * 100.0f - static_cast<float>(kZooms[i])) < 2.0f);
       rows.push_back({zbuf, 9, kZooms[i], sel_z, false, false, {}});
     }
@@ -23976,6 +24115,46 @@ void UiRenderer::render(BLImage& target, float scale, int exact_px_w, int exact_
       split_slot_anim_last_ms_ = 0u;
     }
 
+    // Smooth continuous stage horizontal scroll: exponential glide + flick inertia
+    if (!board_pan_active_ && !dragging_board_scrubber_ && handscroll_zone_ != 2u &&
+        board_max_scroll_ > 0.5f) {
+      if (board_scroll_gliding_ || std::abs(board_scroll_vel_x_) > 8.0f) {
+        const float dt_s =
+            (board_scroll_anim_last_ms_ != 0u && anim_now_ms > board_scroll_anim_last_ms_)
+                ? std::clamp(static_cast<float>(anim_now_ms - board_scroll_anim_last_ms_) * 0.001f,
+                             0.001f, 0.05f)
+                : 0.016f;
+        board_scroll_anim_last_ms_ = anim_now_ms;
+        if (board_scroll_gliding_) {
+          const float alpha = 1.0f - std::exp(-dt_s * 12.5f);
+          board_scroll_x_ += (board_scroll_target_x_ - board_scroll_x_) * alpha;
+          if (std::abs(board_scroll_target_x_ - board_scroll_x_) < 0.4f) {
+            board_scroll_x_ = board_scroll_target_x_;
+            board_scroll_gliding_ = false;
+            board_scroll_anim_last_ms_ = 0u;
+          }
+        } else {
+          board_scroll_x_ += board_scroll_vel_x_ * dt_s;
+          board_scroll_vel_x_ *= std::exp(-dt_s * 7.5f);
+          if (board_scroll_x_ <= 0.0f) {
+            board_scroll_x_ = 0.0f;
+            board_scroll_vel_x_ = 0.0f;
+          } else if (board_scroll_x_ >= board_max_scroll_) {
+            board_scroll_x_ = board_max_scroll_;
+            board_scroll_vel_x_ = 0.0f;
+          }
+          if (std::abs(board_scroll_vel_x_) <= 8.0f) {
+            board_scroll_vel_x_ = 0.0f;
+            board_scroll_anim_last_ms_ = 0u;
+          }
+          board_scroll_target_x_ = board_scroll_x_;
+        }
+        board_scroll_x_ = std::clamp(board_scroll_x_, 0.0f, board_max_scroll_);
+      } else {
+        board_scroll_anim_last_ms_ = 0u;
+      }
+    }
+
     // Modern auto-fade overlay scrollbar for the top signal rail (700 ms hold -> 220 ms fade)
     if (rail_max_scroll_ <= 0.5f || rail_scroll_last_ms_ == 0u) {
       rail_scroll_alpha_ = 0.0f;
@@ -26912,8 +27091,12 @@ void UiRenderer::execute_menu_action(const UiMenuItemHit& item) {
 }
 
 void UiRenderer::update_cursor_hint(float x, float y, uint32_t mods) {
-  if (handscroll_zone_ != 0u) {
+  if (handscroll_zone_ != 0u || board_pan_active_) {
     cursor_hint_ = UiCursorHint::kDrag;
+    return;
+  }
+  if (dragging_board_scrubber_) {
+    cursor_hint_ = UiCursorHint::kPointer;
     return;
   }
   if (dragging_resize_ || layout_.resize_grip_rect.contains(x, y)) {
@@ -27091,24 +27274,28 @@ void UiRenderer::update_cursor_hint(float x, float y, uint32_t mods) {
       return;
     }
   }
+  const bool in_canvas = layout_.editor_canvas.contains(x, y);
   for (const auto& kh : layout_.knobs) {
     const bool is_board_k =
         (kh.spec.slot_uid > 0 || kh.group_id == 5 || kh.cell_rect.y < layout_.tooltip_rect.y);
+    if (is_board_k && !in_canvas) continue;
     if (kh.cell_rect.contains(is_board_k ? bx : x, is_board_k ? by : y)) {
       cursor_hint_ = UiCursorHint::kPointer;
       return;
     }
   }
-  for (const auto& dd : layout_.dropdowns) {
-    if (dd.rect.contains(x, y)) {
-      cursor_hint_ = UiCursorHint::kPointer;
-      return;
+  if (in_canvas) {
+    for (const auto& dd : layout_.dropdowns) {
+      if (dd.rect.contains(bx, by)) {
+        cursor_hint_ = UiCursorHint::kPointer;
+        return;
+      }
     }
-  }
-  for (const auto& tg : layout_.toggles) {
-    if (tg.rect.contains(bx, by)) {
-      cursor_hint_ = UiCursorHint::kPointer;
-      return;
+    for (const auto& tg : layout_.toggles) {
+      if (tg.rect.contains(bx, by)) {
+        cursor_hint_ = UiCursorHint::kPointer;
+        return;
+      }
     }
   }
   for (const auto& zt : layout_.zone_tabs) {
@@ -27117,7 +27304,8 @@ void UiRenderer::update_cursor_hint(float x, float y, uint32_t mods) {
       return;
     }
   }
-  if ((!layout_.board_scroll_left_btn.empty() && layout_.board_scroll_left_btn.contains(x, y)) ||
+  if ((!layout_.board_scrubber_hit.empty() && layout_.board_scrubber_hit.contains(x, y)) ||
+      (!layout_.board_scroll_left_btn.empty() && layout_.board_scroll_left_btn.contains(x, y)) ||
       (!layout_.board_scroll_right_btn.empty() && layout_.board_scroll_right_btn.contains(x, y)) ||
       (!layout_.empty_zone_add_btn.empty() && layout_.empty_zone_add_btn.contains(bx, by))) {
     cursor_hint_ = UiCursorHint::kPointer;
@@ -30700,13 +30888,10 @@ bool UiRenderer::on_pointer_down(float x, float y, uint32_t button, uint32_t mod
             sync_from_bridge();
           }
           const StageZone tz = zone_of_slot(selected_slot_uid_);
-          if (active_zone_ != tz) {
-            active_zone_ = tz;
-            board_scroll_x_ = 0.0f;
-          }
+          active_zone_ = tz;
           sync_eq_analyzer_state();
           build_layout();
-          ensure_card_visible_in_board(selected_slot_uid_, true);
+          ensure_card_visible_in_board(selected_slot_uid_, true, true);
           return true;
         }
       }
@@ -31605,21 +31790,35 @@ bool UiRenderer::on_pointer_down(float x, float y, uint32_t button, uint32_t mod
       }
       return true;
     }
+    // Slim Neutral Scrubber (Option A2): click track to glide, drag thumb for 1:1 scrub
+    if (button == 1u && !layout_.board_scrubber_hit.empty() &&
+        layout_.board_scrubber_hit.contains(x, y) && board_max_scroll_ > 0.5f) {
+      const UiRect& tr = layout_.board_scrubber_track;
+      const UiRect& th = layout_.board_scrubber_thumb;
+      const float usable_w = std::max(1.0f, tr.w - 4.0f - th.w);
+      board_scroll_vel_x_ = 0.0f;
+      if (!th.contains(x, y)) {
+        const float frac = std::clamp((x - (tr.x + 2.0f) - th.w * 0.5f) / usable_w, 0.0f, 1.0f);
+        glide_board_to(frac * board_max_scroll_, true);
+        drag_scrubber_start_scroll_ = board_scroll_target_x_;
+      } else {
+        board_scroll_gliding_ = false;
+        drag_scrubber_start_scroll_ = board_scroll_x_;
+      }
+      dragging_board_scrubber_ = true;
+      drag_scrubber_start_x_ = x;
+      update_cursor_hint(x, y, mods);
+      return true;
+    }
     if (!layout_.board_scroll_left_btn.empty() && layout_.board_scroll_left_btn.contains(x, y)) {
-      board_scroll_x_ = std::clamp(board_scroll_x_ - 230.0f, 0.0f, board_max_scroll_);
-      build_layout();
+      glide_board_to(board_scroll_x_ - 230.0f, true);
       return true;
     }
     if (!layout_.board_scroll_right_btn.empty() && layout_.board_scroll_right_btn.contains(x, y)) {
-      board_scroll_x_ = std::clamp(board_scroll_x_ + 230.0f, 0.0f, board_max_scroll_);
-      build_layout();
+      glide_board_to(board_scroll_x_ + 230.0f, true);
       return true;
     }
     auto board_gap_to_visual_rail_gap = [&](int board_gap) -> int {
-      if (snap_.dual_enabled &&
-          (active_zone_ == StageZone::kPreSplit || active_zone_ == StageZone::kPostMix)) {
-        return std::clamp(board_gap, 0, static_cast<int>(layout_.visible_cards.size()));
-      }
       const dsp::ModularChainSnapshot& ch = active_chain();
       const bool joined = ch.is_core_pair_joined();
       const bool filter_local = (snap_.dual_enabled && !is_editing_chain_b());
@@ -31643,38 +31842,22 @@ bool UiRenderer::on_pointer_down(float x, float y, uint32_t button, uint32_t mod
       if (!layout_.visible_cards.empty()) {
         const int n = static_cast<int>(layout_.visible_cards.size());
         const int g = std::clamp(board_gap, 0, n);
+        // Clicking '+' directly between joined [Amp | Cab] splits them to insert into FX Loop!
+        if (g > 0 && g < n &&
+            layout_.visible_cards[static_cast<size_t>(g - 1)].type == dsp::ModuleType::kAmp &&
+            layout_.visible_cards[static_cast<size_t>(g)].type == dsp::ModuleType::kCab && joined) {
+          return kSplitCoreGap;
+        }
         if (g < n) {
           const int u = visual_unit_of_uid(layout_.visible_cards[static_cast<size_t>(g)].slot_uid);
           if (u >= 0) return u;
+          return 0;
         } else {
-          const int u = visual_unit_of_uid(layout_.visible_cards.back().slot_uid);
-          if (u >= 0) return u + 1;
+          for (int i = n - 1; i >= 0; --i) {
+            const int u = visual_unit_of_uid(layout_.visible_cards[static_cast<size_t>(i)].slot_uid);
+            if (u >= 0) return u + 1;
+          }
         }
-      }
-      // Fallback when current zone has 0 pedals
-      int visual_idx = 0;
-      int first_post_gap = -1;
-      int last_pre_gap = 0;
-      int total_units = 0;
-      for (size_t i = 0; i < ch.count; ++i) {
-        const auto& s = ch.slots[i];
-        if (filter_local && !dsp::is_core_module(s.type) && s.shared_bus != 0u) continue;
-        if (joined && s.type == dsp::ModuleType::kCab && i > 0 &&
-            ch.slots[i - 1].type == dsp::ModuleType::kAmp) {
-          continue;
-        }
-        const StageZone z = zone_of_chain_index(static_cast<int>(i));
-        if (z == StageZone::kPreFx) {
-          last_pre_gap = visual_idx + 1;
-        } else if (z == StageZone::kPostFx && first_post_gap < 0) {
-          first_post_gap = visual_idx;
-        }
-        ++visual_idx;
-        ++total_units;
-      }
-      if (active_zone_ == StageZone::kPreFx) return (board_gap <= 0) ? 0 : last_pre_gap;
-      if (active_zone_ == StageZone::kPostFx) {
-        return (board_gap <= 0 && first_post_gap >= 0) ? first_post_gap : total_units;
       }
       return -1;
     };
@@ -32540,6 +32723,16 @@ bool UiRenderer::on_pointer_down(float x, float y, uint32_t button, uint32_t mod
       }
     }
     for (const auto& card : layout_.visible_cards) {
+      if (card.rect.contains(bx, by) && dsp::is_core_module(card.type)) {
+        clear_multi_selection();
+        selected_slot_uid_ = card.slot_uid;
+        last_anchor_uid_ = card.slot_uid;
+        selected_uids_ = {card.slot_uid};
+        active_zone_ = zone_of_slot(card.slot_uid);
+        build_layout();
+        ensure_card_visible_in_board(card.slot_uid, true, true);
+        return true;
+      }
       if (card.rect.contains(bx, by) && !dsp::is_core_module(card.type)) {
         if (shift || cmd) {
           if (shift && last_anchor_uid_ <= 0 && selected_slot_uid_ > 0) {
@@ -32593,6 +32786,21 @@ bool UiRenderer::on_pointer_down(float x, float y, uint32_t button, uint32_t mod
     if (is_multi_select_active()) {
       clear_multi_selection();
       build_layout();
+      return true;
+    }
+    // Empty stage background left-click drag -> smooth hand-pan with flick inertia
+    if (button == 1u && board_max_scroll_ > 0.5f &&
+        !(snap_.dual_enabled && active_zone_ == StageZone::kMix)) {
+      board_pan_active_ = true;
+      board_pan_button_ = 1u;
+      board_pan_start_x_ = x;
+      board_pan_start_scroll_ = board_scroll_x_;
+      board_pan_last_x_ = x;
+      board_pan_last_ms_ = now_steady_ms();
+      board_pan_moved_ = false;
+      board_scroll_gliding_ = false;
+      board_scroll_vel_x_ = 0.0f;
+      update_cursor_hint(x, y, mods);
       return true;
     }
   }
@@ -32934,6 +33142,45 @@ bool UiRenderer::on_pointer_move(float x, float y, uint32_t mods) {
   const bool shift = (mods & kModShift) != 0u;
 
   if (snap_.community_open && handscroll_zone_ == 0u && !dragging_resize_) {
+    update_cursor_hint(x, y, mods);
+    return true;
+  }
+
+  if (dragging_board_scrubber_) {
+    if (board_max_scroll_ > 0.5f && !layout_.board_scrubber_track.empty()) {
+      const float usable_w = std::max(
+          1.0f, layout_.board_scrubber_track.w - 4.0f - layout_.board_scrubber_thumb.w);
+      board_scroll_gliding_ = false;
+      board_scroll_vel_x_ = 0.0f;
+      board_scroll_x_ = std::clamp(
+          drag_scrubber_start_scroll_ + ((x - drag_scrubber_start_x_) / usable_w) * board_max_scroll_,
+          0.0f, board_max_scroll_);
+      board_scroll_target_x_ = board_scroll_x_;
+      build_layout();
+    }
+    update_cursor_hint(x, y, mods);
+    return true;
+  }
+
+  if (board_pan_active_) {
+    if (board_max_scroll_ > 0.5f) {
+      if (std::abs(x - board_pan_start_x_) > 4.0f) board_pan_moved_ = true;
+      const float bs = std::max(0.25f, layout_.board_scale);
+      const uint64_t now_ms = now_steady_ms();
+      const float dt_s =
+          (board_pan_last_ms_ != 0u && now_ms > board_pan_last_ms_)
+              ? std::clamp(static_cast<float>(now_ms - board_pan_last_ms_) * 0.001f, 0.004f, 0.1f)
+              : 0.016f;
+      const float inst_vel = -((x - board_pan_last_x_) / bs) / dt_s;
+      board_scroll_vel_x_ = board_scroll_vel_x_ * 0.55f + inst_vel * 0.45f;
+      board_pan_last_x_ = x;
+      board_pan_last_ms_ = now_ms;
+      board_scroll_gliding_ = false;
+      board_scroll_x_ = std::clamp(board_pan_start_scroll_ - (x - board_pan_start_x_) / bs,
+                                   0.0f, board_max_scroll_);
+      board_scroll_target_x_ = board_scroll_x_;
+      build_layout();
+    }
     update_cursor_hint(x, y, mods);
     return true;
   }
@@ -33896,6 +34143,7 @@ bool UiRenderer::on_pointer_move(float x, float y, uint32_t mods) {
       !layout_.visible_cards.empty() && layout_.board_gap_count > 0 &&
       layout_.editor_canvas.contains(x, y)) {
     const bool on_scroll_btn =
+        (!layout_.board_scrubber_hit.empty() && layout_.board_scrubber_hit.contains(x, y)) ||
         (!layout_.board_scroll_left_btn.empty() && layout_.board_scroll_left_btn.contains(x, y)) ||
         (!layout_.board_scroll_right_btn.empty() && layout_.board_scroll_right_btn.contains(x, y));
     if (!on_scroll_btn) {
@@ -33906,16 +34154,17 @@ bool UiRenderer::on_pointer_move(float x, float y, uint32_t mods) {
         next_board_gap = board_hover_gap_;
       } else {
         const auto& fc = layout_.visible_cards.front().rect;
-        if ((by >= fc.y && by <= fc.y + fc.h && bx >= fc.x - 56.0f && bx <= fc.x + 10.0f) ||
+        const float gap_y_min = layout_.board_pivot_y - 172.0f;
+        const float gap_y_max = layout_.board_pivot_y + 172.0f;
+        if ((by >= gap_y_min && by <= gap_y_max && bx >= fc.x - 56.0f && bx <= fc.x + 10.0f) ||
             (!layout_.board_add_left_btn.empty() && layout_.board_add_left_btn.contains(bx, by))) {
           next_board_gap = 0;
-        } else {
-          float best_d = 18.0f;
+        } else if (by >= gap_y_min && by <= gap_y_max) {
+          float best_d = 999.0f;
           for (int gi = 1; gi < layout_.board_gap_count; ++gi) {
-            const auto& cur = layout_.visible_cards[static_cast<size_t>(gi)].rect;
-            if (by < cur.y || by > cur.y + cur.h) continue;
+            const float half_w = std::max(18.0f, layout_.board_gap_half_w[static_cast<size_t>(gi)]);
             const float d = std::abs(bx - layout_.board_gap_x[static_cast<size_t>(gi)]);
-            if (d <= best_d) {
+            if (d <= half_w && d < best_d) {
               best_d = d;
               next_board_gap = gi;
             }
@@ -34282,6 +34531,24 @@ bool UiRenderer::on_pointer_up(float x, float y, uint32_t button, uint32_t mods)
   hover_mods_ = mods;
   bool changed = (pressed_stomp_uid_ != 0);
   pressed_stomp_uid_ = 0;
+
+  if (dragging_board_scrubber_) {
+    dragging_board_scrubber_ = false;
+    update_cursor_hint(x, y, mods);
+    return true;
+  }
+
+  if (board_pan_active_ && button == board_pan_button_) {
+    board_pan_active_ = false;
+    const uint64_t now_ms = now_steady_ms();
+    if (board_pan_last_ms_ == 0u || (now_ms > board_pan_last_ms_ + 80u)) {
+      board_scroll_vel_x_ = 0.0f;
+    } else {
+      board_scroll_anim_last_ms_ = now_ms;
+    }
+    update_cursor_hint(x, y, mods);
+    return true;
+  }
 
   if (handscroll_zone_ != 0u && button == 3u) {
     handscroll_zone_ = 0u;
@@ -35169,6 +35436,16 @@ bool UiRenderer::on_pointer_up(float x, float y, uint32_t button, uint32_t mods)
                                   : 0u;
         const bool at_end = (g >= static_cast<int>(rem_uids.size()));
         const int32_t anchor_ref_uid = at_end ? rem_uids.back() : rem_uids[static_cast<size_t>(g)];
+        bool drop_split_core = false;
+        if (m_bus == 0u && g > 0 && g < static_cast<int>(rem_uids.size()) &&
+            init_ch.is_core_pair_joined()) {
+          const auto* prev_sl = find_slot_by_uid(rem_uids[static_cast<size_t>(g - 1)]);
+          const auto* next_sl = find_slot_by_uid(rem_uids[static_cast<size_t>(g)]);
+          if (prev_sl && next_sl && prev_sl->type == dsp::ModuleType::kAmp &&
+              next_sl->type == dsp::ModuleType::kCab) {
+            drop_split_core = true;
+          }
+        }
 
         auto find_target_unit_idx = [&](int32_t /*moving_uid*/, int32_t ref_uid, bool after_ref) -> int {
           // Return pre-removal unit index because move_chain_item() adjusts for src_idx internally.
@@ -35209,9 +35486,11 @@ bool UiRenderer::on_pointer_up(float x, float y, uint32_t button, uint32_t mods)
         push_chain_undo();
         for (size_t mi = 0; mi < moved_uids.size(); ++mi) {
           const int32_t u = moved_uids[mi];
-          const int target_idx = (mi == 0u)
-                                     ? find_target_unit_idx(u, anchor_ref_uid, at_end)
-                                     : find_target_unit_idx(u, moved_uids[mi - 1u], true);
+          const int target_idx =
+              (mi == 0u && drop_split_core)
+                  ? kSplitCoreGap
+                  : ((mi == 0u) ? find_target_unit_idx(u, anchor_ref_uid, at_end)
+                                : find_target_unit_idx(u, moved_uids[mi - 1u], true));
           bridge_->move_chain_item(u, target_idx);
           sync_from_bridge();
         }
@@ -35224,6 +35503,7 @@ bool UiRenderer::on_pointer_up(float x, float y, uint32_t button, uint32_t mods)
       last_anchor_uid_ = drag_board_uid_;
       selected_uids_ = {drag_board_uid_};
     }
+    const bool was_board_drag = dragging_board_card_;
     drag_board_uid_ = 0;
     drag_board_uids_.clear();
     dragging_board_card_ = false;
@@ -35234,7 +35514,10 @@ bool UiRenderer::on_pointer_up(float x, float y, uint32_t button, uint32_t mods)
     board_card_anim_x_.clear();
     build_layout();
     ensure_selected_tile_visible();
-    ensure_card_visible_in_board(selected_slot_uid_);
+    if (selected_slot_uid_ > 0) {
+      active_zone_ = zone_of_slot(selected_slot_uid_);
+      ensure_card_visible_in_board(selected_slot_uid_, true, !was_board_drag);
+    }
     update_cursor_hint(x, y, mods);
     return true;
   }
@@ -35324,7 +35607,11 @@ bool UiRenderer::on_pointer_up(float x, float y, uint32_t button, uint32_t mods)
         if (!layout_.visible_cards.empty()) {
           const int n = static_cast<int>(layout_.visible_cards.size());
           const int g = std::clamp(drag_board_drop_gap_, 0, n);
-          if (g < n) {
+          if (g > 0 && g < n && joined &&
+              layout_.visible_cards[static_cast<size_t>(g - 1)].type == dsp::ModuleType::kAmp &&
+              layout_.visible_cards[static_cast<size_t>(g)].type == dsp::ModuleType::kCab) {
+            target_vis_gap = kSplitCoreGap;
+          } else if (g < n) {
             target_vis_gap = visual_unit_of_uid(layout_.visible_cards[static_cast<size_t>(g)].slot_uid);
           } else {
             const int u = visual_unit_of_uid(layout_.visible_cards.back().slot_uid);
@@ -35841,8 +36128,8 @@ bool UiRenderer::on_scroll(float x, float y, float dx, float dy, uint32_t mods) 
   }
   if (active_overlay_ == OverlayKind::kNone && layout_.editor_canvas.contains(x, y) &&
       board_max_scroll_ > 0.5f && std::abs(dx) > std::abs(dy) * 1.1f && std::abs(dx) > 0.05f) {
-    board_scroll_x_ = std::clamp(board_scroll_x_ + dx * 28.0f, 0.0f, board_max_scroll_);
-    build_layout();
+    const float base = board_scroll_gliding_ ? board_scroll_target_x_ : board_scroll_x_;
+    glide_board_to(base + dx * 42.0f, true);
     return true;
   }
   const float bx = board_unscale_x(x);
@@ -35926,9 +36213,11 @@ bool UiRenderer::on_scroll(float x, float y, float dx, float dy, uint32_t mods) 
     sync_from_bridge();
     return true;
   }
+  const bool in_canvas_scroll = layout_.editor_canvas.contains(x, y);
   for (const auto& kh : layout_.knobs) {
     const bool is_board_k =
         (kh.spec.slot_uid > 0 || kh.group_id == 5 || kh.cell_rect.y < layout_.tooltip_rect.y);
+    if (is_board_k && !in_canvas_scroll) continue;
     if (kh.cell_rect.contains(is_board_k ? bx : x, is_board_k ? by : y)) {
       if (kh.spec.is_dimmed) continue;
       if (kh.spec.param_id == kParamGateThresholdDb && param_val(kParamGateEnable) < 0.5) {
@@ -36003,10 +36292,11 @@ bool UiRenderer::on_scroll(float x, float y, float dx, float dy, uint32_t mods) 
       }
     }
   }
-  if (active_overlay_ == OverlayKind::kNone && layout_.editor_canvas.contains(x, y) && shift &&
+  // Mouse wheel over the continuous stage smoothly glides horizontally (knobs/faders already handled above!)
+  if (active_overlay_ == OverlayKind::kNone && layout_.editor_canvas.contains(x, y) &&
       board_max_scroll_ > 0.5f && std::abs(dy) > 1.0e-4f) {
-    board_scroll_x_ = std::clamp(board_scroll_x_ - dy * 48.0f, 0.0f, board_max_scroll_);
-    build_layout();
+    const float base = board_scroll_gliding_ ? board_scroll_target_x_ : board_scroll_x_;
+    glide_board_to(base - dy * 72.0f, true);
     return true;
   }
   return false;

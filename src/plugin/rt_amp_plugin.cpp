@@ -3430,25 +3430,38 @@ class RtAmpPlugin final : public ui::UiHostBridge {
 
   void set_ui_zoom(float zoom, bool persist) override {
     const float clamped = std::clamp(zoom, ui::kUiZoomMin, ui::kUiZoomMax);
-    if (std::abs(ui_zoom_.load(std::memory_order_relaxed) - clamped) < 0.002f) {
-      if (persist && ui_zoom_prefs_dirty_) {
+    const bool zoom_changed =
+        (std::abs(ui_zoom_.load(std::memory_order_relaxed) - clamped) >= 0.002f);
+    if (zoom_changed) {
+      ui_zoom_.store(clamped, std::memory_order_relaxed);
+      if (persist) {
         save_ui_prefs();
         ui_zoom_prefs_dirty_ = false;
+      } else {
+        ui_zoom_prefs_dirty_ = true;
       }
-      return;
-    }
-    ui_zoom_.store(clamped, std::memory_order_relaxed);
-    if (persist) {
+      if (gui_view_) {
+#if defined(__APPLE__) || defined(_WIN32) || defined(__linux__)
+        gui_view_->set_scale(gui_dpi_scale() * static_cast<double>(clamped));
+#endif
+        gui_view_->request_redraw();
+      }
+    } else if (persist && ui_zoom_prefs_dirty_) {
       save_ui_prefs();
       ui_zoom_prefs_dirty_ = false;
-    } else {
-      ui_zoom_prefs_dirty_ = true;
     }
-    if (gui_view_) {
-#if defined(__APPLE__) || defined(_WIN32) || defined(__linux__)
-      gui_view_->set_scale(gui_dpi_scale() * static_cast<double>(clamped));
-#endif
-      gui_view_->request_redraw();
+
+    // If the window was shrunk below the auto-fit threshold for this scale, expand it just enough
+    // so selecting 100% (or any scale) immediately achieves the true requested UI scale.
+    const uint32_t min_w_for_scale = static_cast<uint32_t>(std::ceil(
+        static_cast<double>(ui::kMinViewportW) * static_cast<double>(clamped)));
+    const uint32_t min_h_for_scale = static_cast<uint32_t>(std::ceil(
+        static_cast<double>(ui::kMinViewportH) * static_cast<double>(clamped)));
+    const uint32_t cur_w = window_w_.load(std::memory_order_relaxed);
+    const uint32_t cur_h = window_h_.load(std::memory_order_relaxed);
+    if (cur_w < min_w_for_scale || cur_h < min_h_for_scale) {
+      request_window_size(std::max(cur_w, min_w_for_scale), std::max(cur_h, min_h_for_scale),
+                          persist);
     }
   }
 

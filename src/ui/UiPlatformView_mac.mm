@@ -316,7 +316,7 @@ class MacPlatformView final : public UiPlatformView {
     container.onDropFiles = [this](float lx, float ly, const std::vector<std::string>& paths) -> bool {
       double vp_w = 0.0, vp_h = 0.0;
       const float z = static_cast<float>(effective_view_scale(vp_w, vp_h));
-      if (renderer_) renderer_->set_viewport_size(static_cast<float>(vp_w), static_cast<float>(vp_h));
+      if (renderer_) renderer_->set_viewport_size(static_cast<float>(vp_w), static_cast<float>(vp_h), z);
       if (renderer_ && renderer_->on_files_drop(lx / z, ly / z, paths)) {
         request_redraw();
         return true;
@@ -327,7 +327,7 @@ class MacPlatformView final : public UiPlatformView {
       double vp_w = 0.0, vp_h = 0.0;
       const float z = static_cast<float>(effective_view_scale(vp_w, vp_h));
       if (renderer_) {
-        renderer_->set_viewport_size(static_cast<float>(vp_w), static_cast<float>(vp_h));
+        renderer_->set_viewport_size(static_cast<float>(vp_w), static_cast<float>(vp_h), z);
         renderer_->on_files_drag_hover(lx / z, ly / z, payload);
         request_redraw();
       }
@@ -342,7 +342,7 @@ class MacPlatformView final : public UiPlatformView {
                                         uint32_t ns_mods) -> bool {
       double vp_w = 0.0, vp_h = 0.0;
       const float z = static_cast<float>(effective_view_scale(vp_w, vp_h));
-      if (renderer_) renderer_->set_viewport_size(static_cast<float>(vp_w), static_cast<float>(vp_h));
+      if (renderer_) renderer_->set_viewport_size(static_cast<float>(vp_w), static_cast<float>(vp_h), z);
       const uint32_t mods = map_ns_mods(static_cast<NSEventModifierFlags>(ns_mods));
       if (renderer_ && renderer_->on_scroll(lx / z, ly / z, dx, dy, mods)) {
         request_redraw();
@@ -368,6 +368,10 @@ class MacPlatformView final : public UiPlatformView {
       puglSetSizeHint(view_, PUGL_CURRENT_SIZE, px_w, px_h);
       sync_pugl_subview_frames();
       syncing_frames_ = false;
+      if (([NSEvent pressedMouseButtons] & 1u) == 0u) {
+        resize_drag_active_ = false;
+        if (renderer_) renderer_->cancel_resize_drag();
+      }
       if (bridge_) {
         bridge_->sync_window_size_from_view(logical_w_, logical_h_);
       }
@@ -471,6 +475,7 @@ class MacPlatformView final : public UiPlatformView {
 
   bool hide() override {
     resize_drag_active_ = false;
+    if (renderer_) renderer_->cancel_resize_drag();
     if (!view_) {
       return true;
     }
@@ -493,6 +498,7 @@ class MacPlatformView final : public UiPlatformView {
 
   void destroy() override {
     resize_drag_active_ = false;
+    if (renderer_) renderer_->cancel_resize_drag();
     visible_ = false;
     sync_key_monitor();
     if (view_) {
@@ -858,10 +864,15 @@ class MacPlatformView final : public UiPlatformView {
     double vp_h = static_cast<double>(kWinHeight);
     const double view_zoom = effective_view_scale(vp_w, vp_h);
     const double scale = backing * view_zoom;
-    renderer_->set_viewport_size(static_cast<float>(vp_w), static_cast<float>(vp_h));
+    renderer_->set_viewport_size(static_cast<float>(vp_w), static_cast<float>(vp_h),
+                                 static_cast<float>(view_zoom));
 
     switch (ev->type) {
       case PUGL_CONFIGURE: {
+        if (([NSEvent pressedMouseButtons] & 1u) == 0u) {
+          resize_drag_active_ = false;
+          renderer_->cancel_resize_drag();
+        }
         const double w_pt = ev->configure.width / backing;
         const double h_pt = ev->configure.height / backing;
         if (w_pt > 100.0 && h_pt > 100.0 &&
@@ -881,7 +892,8 @@ class MacPlatformView final : public UiPlatformView {
         renderer_->sync_from_bridge();
         double w_pt = 0.0, h_pt = 0.0;
         current_bounds_pt(w_pt, h_pt);
-        renderer_->set_viewport_size(static_cast<float>(vp_w), static_cast<float>(vp_h));
+        renderer_->set_viewport_size(static_cast<float>(vp_w), static_cast<float>(vp_h),
+                                     static_cast<float>(view_zoom));
         const int px_w = std::max(1, static_cast<int>(std::lround(w_pt * backing)));
         const int px_h = std::max(1, static_cast<int>(std::lround(h_pt * backing)));
         renderer_->render(backbuffer_, static_cast<float>(scale), px_w, px_h);
@@ -973,6 +985,16 @@ class MacPlatformView final : public UiPlatformView {
       }
 
       case PUGL_MOTION: {
+        if ((resize_drag_active_ || renderer_->is_dragging_resize()) &&
+            (([NSEvent pressedMouseButtons] & 1u) == 0u)) {
+          const bool was_resize = resize_drag_active_;
+          resize_drag_active_ = false;
+          renderer_->cancel_resize_drag();
+          if (was_resize && bridge_) {
+            bridge_->request_window_size(logical_w_, logical_h_, true);
+            renderer_->sync_from_bridge();
+          }
+        }
         if (resize_drag_active_ && bridge_) {
           const double dx = ev->motion.xRoot - resize_drag_xroot_;
           const double dy = ev->motion.yRoot - resize_drag_yroot_;

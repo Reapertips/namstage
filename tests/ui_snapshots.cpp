@@ -1957,7 +1957,8 @@ bool rects_overlap(const rt_amp::ui::UiRect& a, const rt_amp::ui::UiRect& b) {
 
 bool verify_knobs_non_overlapping(const rt_amp::ui::UiLayout& lay) {
   const bool board_scrolled =
-      !lay.board_scroll_left_btn.empty() || !lay.board_scroll_right_btn.empty();
+      !lay.board_scrubber_track.empty() || !lay.board_scroll_left_btn.empty() ||
+      !lay.board_scroll_right_btn.empty();
   for (size_t i = 0; i < lay.knobs.size(); ++i) {
     const auto& ki = lay.knobs[i].cell_rect;
     CHECK(ki.y >= 0.0f);
@@ -2009,26 +2010,31 @@ bool verify_layout_c_invariants(rt_amp::ui::UiRenderer& ui) {
     }
     return nullptr;
   };
-  CHECK(!lay.zone_tabs.empty());
+  CHECK(lay.zone_tabs.empty());
   CHECK(!lay.visible_cards.empty() || !lay.empty_zone_add_btn.empty());
+  if (!lay.visible_cards.empty()) {
+    CHECK(!lay.board_zone_headers.empty());
+    const float hdr_y0 = lay.board_zone_headers.front().y;
+    for (const auto& zh : lay.board_zone_headers) {
+      CHECK(std::fabs(zh.y - hdr_y0) < 0.5f);
+    }
+  }
   for (const auto& c : lay.visible_cards) {
-    CHECK(c.rect.y >= lay.editor_canvas.y + 38.0f &&
+    CHECK(c.rect.y >= lay.editor_canvas.y + 30.0f &&
           c.rect.y + c.rect.h <= lay.editor_canvas.y + lay.editor_canvas.h + 0.5f);
     if (!lay.tooltip_rect.empty()) {
       CHECK(c.rect.y + c.rect.h <= lay.tooltip_rect.y - 4.0f);
     }
   }
   if (const auto* sel_card = find_card_uid(ui.selected_slot_uid());
-      sel_card && lay.board_scroll_left_btn.empty() && lay.board_scroll_right_btn.empty() &&
-      ui.board_max_scroll() <= 0.5f) {
+      sel_card && lay.board_scrubber_track.empty() && ui.board_max_scroll() <= 0.5f) {
     CHECK(sel_card->rect.x >= lay.editor_canvas.x &&
           sel_card->rect.x + sel_card->rect.w <= lay.editor_canvas.x + lay.editor_canvas.w + 0.5f);
   }
   CHECK(verify_knobs_non_overlapping(lay));
   CHECK(!rects_overlap(lay.in_popover_btn, lay.in_lock_btn));
   CHECK(lay.ab_bar_rect.empty());
-  CHECK(!lay.zone_tabs.empty());
-  CHECK(!rects_overlap(lay.zone_tabs.back().rect, lay.hdr_brand_btn));
+  CHECK(lay.zone_tabs.empty());
   CHECK(!lay.tooltip_rect.empty() && lay.tooltip_rect.y + lay.tooltip_rect.h <= lay.bottombar.y);
   CHECK(!lay.resize_grip_rect.empty() && !rects_overlap(lay.resize_grip_rect, lay.out_lock_btn));
 
@@ -2152,7 +2158,10 @@ bool verify_v08_interactions(rt_amp::ui::UiRenderer& ui, MockUiBridge& bridge) {
     refresh_frame(ui, frame);
     const rt_amp::ui::UiRect* amp_dd = nullptr;
     for (const auto& dd : ui.layout().dropdowns) {
-      if (dd.kind == rt_amp::ui::UiDropdownHit::Kind::kSlotModel) { amp_dd = &dd.rect; break; }
+      if (dd.kind == rt_amp::ui::UiDropdownHit::Kind::kSlotModel && dd.slot_uid == amp_uid) {
+        amp_dd = &dd.rect;
+        break;
+      }
     }
     CHECK(amp_dd != nullptr);
     ui.on_pointer_down(amp_dd->x + 12.0f, amp_dd->y + 12.0f, 1u, 0u, 0.4);
@@ -3277,8 +3286,9 @@ int main(int argc, char** argv) {
       ui.compute_layout_only();
     }
     CHECK(ui.layout().ab_bar_rect.empty());
-    CHECK(!ui.layout().zone_tabs.empty());
-    const float zt_y_eq = ui.layout().zone_tabs[0].rect.y;
+    CHECK(ui.layout().zone_tabs.empty());
+    CHECK(!ui.layout().board_zone_headers.empty());
+    const float zt_y_eq = ui.layout().board_zone_headers[0].y;
     CHECK(zt_y_eq >= ui.layout().editor_canvas.y);
 
     // Populate simulated fizz spectrum for Option B analyzer visualization
@@ -3379,7 +3389,8 @@ int main(int argc, char** argv) {
     ui.select_slot_uid(cab_uid_v09);
     ui.compute_layout_only();
     CHECK(verify_knobs_non_overlapping(ui.layout()));
-    CHECK(std::fabs(ui.layout().zone_tabs[0].rect.y - zt_y_eq) < 0.5f);
+    CHECK(!ui.layout().board_zone_headers.empty());
+    CHECK(std::fabs(ui.layout().board_zone_headers[0].y - zt_y_eq) < 0.5f);
     if (!render_png(ui, out_dir / "v09_cab_room_ab_2x.png")) return false;
 
     // Drive NAM 4-knob card (Input, Tight, Tone, Level) + fixed A/B Y check + favorite star lit
@@ -3393,7 +3404,8 @@ int main(int argc, char** argv) {
     ui.select_slot_uid(drv_uid_v09);
     ui.compute_layout_only();
     CHECK(verify_knobs_non_overlapping(ui.layout()));
-    CHECK(std::fabs(ui.layout().zone_tabs[0].rect.y - zt_y_eq) < 0.5f);
+    CHECK(!ui.layout().board_zone_headers.empty());
+    CHECK(std::fabs(ui.layout().board_zone_headers[0].y - zt_y_eq) < 0.5f);
     if (!render_png(ui, out_dir / "v09_drive_nam_4knob_2x.png")) return false;
     bridge.snap_.active_preset_is_favorite = false;
 
@@ -3451,7 +3463,7 @@ int main(int argc, char** argv) {
 
     const rt_amp::ui::UiRect* amp_dd = nullptr;
     for (const auto& dd : ui.layout().dropdowns) {
-      if (dd.kind == rt_amp::ui::UiDropdownHit::Kind::kSlotModel) {
+      if (dd.kind == rt_amp::ui::UiDropdownHit::Kind::kSlotModel && dd.slot_uid == amp_uid) {
         amp_dd = &dd.rect;
         break;
       }
@@ -3691,8 +3703,10 @@ int main(int argc, char** argv) {
     ui.select_slot_uid(comp_uid);
     ui.set_active_zone(rt_amp::ui::StageZone::kPreFx);
     ui.compute_layout_only();
-    CHECK(ui.layout().visible_cards.size() == 2u);
-    CHECK(ui.board_max_scroll() <= 0.5f);
+    // Continuous stage renders ALL chain modules (Comp + Drive + Amp + Cab) on one track
+    CHECK(ui.layout().visible_cards.size() == 4u);
+    CHECK(!ui.layout().board_zone_divider_x.empty());
+    CHECK(!ui.layout().board_scrubber_track.empty());
     CHECK(ui.layout().board_scroll_left_btn.empty() && ui.layout().board_scroll_right_btn.empty());
     CHECK(verify_knobs_non_overlapping(ui.layout()));
     CHECK(verify_layout_c_invariants(ui));
@@ -3768,38 +3782,52 @@ int main(int argc, char** argv) {
     ui.set_board_scroll(0.0f);
     ui.compute_layout_only();
     CHECK(ui.board_max_scroll() > 120.0f);
-    CHECK(ui.layout().board_scroll_left_btn.empty());
-    CHECK(!ui.layout().board_scroll_right_btn.empty());
-    // Test Shift+Wheel right scroll, left arrow click, horizontal trackpad swipe dx
-    CHECK(ui.on_scroll(ui.layout().editor_canvas.x + 200.0f,
-                       ui.layout().editor_canvas.y + 42.0f, 0.0f, -2.0f, rt_amp::ui::kModShift));
-    CHECK(ui.board_scroll() > 20.0f);
+    CHECK(!ui.layout().board_scrubber_track.empty());
+    CHECK(!ui.layout().board_scrubber_thumb.empty());
+    // Test plain vertical mouse-wheel horizontal glide over empty stage background
+    CHECK(ui.on_scroll(ui.layout().editor_canvas.x + 20.0f,
+                       ui.layout().editor_canvas.y + 42.0f, 0.0f, -2.0f, 0u));
+    CHECK(ui.board_scroll_target() > 20.0f);
+    // Test Slim Neutral Scrubber click & drag
     ui.set_board_scroll(0.0f);
     {
-      const auto rb = ui.layout().board_scroll_right_btn;
-      ui.on_pointer_down(rb.x + rb.w * 0.5f, rb.y + rb.h * 0.5f, 1u, 0u, 3.0);
-      ui.on_pointer_up(rb.x + rb.w * 0.5f, rb.y + rb.h * 0.5f, 1u, 0u);
-      CHECK(ui.board_scroll() > 100.0f);
+      const auto tr = ui.layout().board_scrubber_track;
+      const float tx = tr.x + tr.w * 0.72f;
+      const float ty = tr.y + tr.h * 0.5f;
+      ui.on_pointer_down(tx, ty, 1u, 0u, 3.0);
+      ui.on_pointer_up(tx, ty, 1u, 0u);
+      CHECK(ui.board_scroll_target() > 100.0f);
     }
+    // Test horizontal trackpad swipe dx
     ui.set_board_scroll(0.0f);
     CHECK(ui.on_scroll(ui.layout().editor_canvas.x + 200.0f,
                        ui.layout().editor_canvas.y + 200.0f, 3.5f, 0.0f, 0u));
-    CHECK(ui.board_scroll() > 40.0f);
-    // Position mid-scroll so both left and right edge fades & chevrons appear cleanly in QA PNG
+    CHECK(ui.board_scroll_target() > 40.0f);
+    // Test left-drag hand-pan on empty stage canvas
+    ui.set_board_scroll(200.0f);
+    {
+      const float px0 = ui.layout().editor_canvas.x + 18.0f;
+      const float py0 = ui.layout().editor_canvas.y + 28.0f;
+      ui.on_pointer_down(px0, py0, 1u, 0u, 3.5);
+      ui.on_pointer_move(px0 - 90.0f, py0, 0u);
+      ui.on_pointer_up(px0 - 90.0f, py0, 1u, 0u);
+      CHECK(ui.board_scroll() > 250.0f);
+    }
+    // Position mid-scroll so both left and right edge fades & scrubber thumb mid-position appear cleanly
     ui.set_board_scroll(84.0f);
-    CHECK(!ui.layout().board_scroll_left_btn.empty() &&
-          !ui.layout().board_scroll_right_btn.empty());
     if (!render_png(ui, v11_dir / "v11_pre_fx_4plus_overflow_2x.png")) return false;
 
-    // 3. Sculpted Amp Head (Amp zone active)
+    // 3. Sculpted Amp Head centered on Continuous Stage
     bridge.load_master(0);
     set_preview_meters(0.275f, 0.331f, 0.0f);
     ui.sync_from_bridge();
     ui.set_active_zone(rt_amp::ui::StageZone::kAmp);
     ui.compute_layout_only();
-    CHECK(ui.layout().visible_cards.size() == 1u);
-    CHECK(std::fabs(ui.layout().visible_cards[0].rect.w - 676.0f) < 1.0f);
-    CHECK(std::fabs(ui.layout().visible_cards[0].rect.h - 248.0f) < 1.0f);
+    const auto* amp_c_v11 = find_card(find_uid(rt_amp::dsp::ModuleType::kAmp));
+    CHECK(amp_c_v11 != nullptr);
+    CHECK(std::fabs(amp_c_v11->rect.w - 676.0f) < 1.0f);
+    CHECK(std::fabs(amp_c_v11->rect.h - 248.0f) < 1.0f);
+    CHECK(std::fabs((amp_c_v11->rect.x + amp_c_v11->rect.w * 0.5f) - ui.layout().board_pivot_x) < 2.0f);
     CHECK(verify_knobs_non_overlapping(ui.layout()));
     // Hover Amp Tight knob so we visually verify the Option A bottom-center tooltip + text-only TipRig + top-left A/B
     for (const auto& kh : ui.layout().knobs) {
@@ -3812,16 +3840,18 @@ int main(int argc, char** argv) {
     if (!render_png(ui, v11_dir / "v11_amp_sculpted_2x.png")) return false;
     ui.on_pointer_move(-100.0f, -100.0f, 0u);
 
-    // 4. Geometric Dual IR Cab (Cab zone active, Cab A + Cab B enabled)
+    // 4. Geometric Dual IR Cab centered on Continuous Stage
     ui.set_active_zone(rt_amp::ui::StageZone::kCab);
     ui.compute_layout_only();
-    CHECK(ui.layout().visible_cards.size() == 1u);
-    CHECK(std::fabs(ui.layout().visible_cards[0].rect.w - 480.0f) < 1.0f);
-    CHECK(std::fabs(ui.layout().visible_cards[0].rect.h - 344.0f) < 1.0f);
+    const auto* cab_c_v11 = find_card(find_uid(rt_amp::dsp::ModuleType::kCab));
+    CHECK(cab_c_v11 != nullptr);
+    CHECK(std::fabs(cab_c_v11->rect.w - 480.0f) < 1.0f);
+    CHECK(std::fabs(cab_c_v11->rect.h - 344.0f) < 1.0f);
+    CHECK(std::fabs((cab_c_v11->rect.x + cab_c_v11->rect.w * 0.5f) - ui.layout().board_pivot_x) < 2.0f);
     CHECK(verify_knobs_non_overlapping(ui.layout()));
     if (!render_png(ui, v11_dir / "v11_cab_geometric_2x.png")) return false;
 
-    // 5. Post FX 3 Pedals (Delay 218 + Reverb 218 + 6-Band EQ Bands 248 -> 708px <= 716px, zero scroll)
+    // 5. Post FX 3 Pedals (Delay + Reverb + 6-Band EQ Bands on continuous stage, EQ centered)
     bridge.load_new_blank_rig();
     const int32_t dly_post = bridge.add_chain_module(rt_amp::dsp::ModuleType::kDelay, 2);
     const int32_t rev_post = bridge.add_chain_module(rt_amp::dsp::ModuleType::kReverb, 3);
@@ -3841,9 +3871,7 @@ int main(int argc, char** argv) {
     ui.set_eq_tab_for_test(0);
     ui.set_active_zone(rt_amp::ui::StageZone::kPostFx);
     ui.compute_layout_only();
-    CHECK(ui.layout().visible_cards.size() == 3u);
-    CHECK(ui.board_max_scroll() <= 0.5f);
-    CHECK(ui.layout().board_scroll_left_btn.empty() && ui.layout().board_scroll_right_btn.empty());
+    CHECK(ui.layout().visible_cards.size() == 5u);
     CHECK(std::fabs(find_card(eq_post)->rect.w - 248.0f) < 1.0f);
     CHECK(verify_knobs_non_overlapping(ui.layout()));
     if (!render_png(ui, v11_dir / "v11_post_fx_3pedals_2x.png")) return false;
@@ -3894,39 +3922,34 @@ int main(int argc, char** argv) {
     }
     bridge.snap_.eq_listening_notch = -1;
 
-    // 7. Dynamic FX Loop Split Tab (only appears when [Amp | Cab] split via kSplitCoreGap)
+    // 7. Dynamic FX Loop Section Header (only appears when [Amp | Cab] split via kSplitCoreGap)
     bridge.load_master(0);
     ui.sync_from_bridge();
     ui.compute_layout_only();
-    auto has_fx_loop_tab = [&]() -> bool {
-      for (const auto& zt : ui.layout().zone_tabs) {
-        if (zt.zone == rt_amp::ui::StageZone::kFxLoop) return true;
+    auto has_fx_loop_hdr = [&]() -> bool {
+      for (const auto& zh : ui.layout().board_zone_headers) {
+        if (zh.zone == rt_amp::ui::StageZone::kFxLoop) return true;
       }
       return false;
     };
-    CHECK(!has_fx_loop_tab());
+    CHECK(!has_fx_loop_hdr());
     const int32_t loop_mod_uid =
         bridge.add_chain_module(rt_amp::dsp::ModuleType::kChorus, rt_amp::ui::kSplitCoreGap);
     CHECK(loop_mod_uid > 0);
     ui.sync_from_bridge();
     ui.compute_layout_only();
-    CHECK(has_fx_loop_tab());
-    // Click dynamic FX Loop tab directly
-    for (const auto& zt : ui.layout().zone_tabs) {
-      if (zt.zone == rt_amp::ui::StageZone::kFxLoop) {
-        ui.on_pointer_down(zt.rect.x + zt.rect.w * 0.5f, zt.rect.y + zt.rect.h * 0.5f, 1u, 0u, 5.0);
-        ui.on_pointer_up(zt.rect.x + zt.rect.w * 0.5f, zt.rect.y + zt.rect.h * 0.5f, 1u, 0u);
-        break;
-      }
-    }
+    CHECK(has_fx_loop_hdr());
+    ui.set_active_zone(rt_amp::ui::StageZone::kFxLoop);
+    ui.compute_layout_only();
     CHECK(ui.active_zone() == rt_amp::ui::StageZone::kFxLoop);
-    CHECK(ui.layout().visible_cards.size() == 1u);
-    CHECK(ui.layout().visible_cards[0].slot_uid == loop_mod_uid);
+    const auto* loop_card = find_card(loop_mod_uid);
+    CHECK(loop_card != nullptr);
+    CHECK(std::fabs((loop_card->rect.x + loop_card->rect.w * 0.5f) - ui.layout().board_pivot_x) < 2.0f);
     if (!render_png(ui, v11_dir / "v11_fx_loop_split_2x.png")) return false;
     bridge.remove_chain_module(loop_mod_uid);
     ui.sync_from_bridge();
     ui.compute_layout_only();
-    CHECK(!has_fx_loop_tab());
+    CHECK(!has_fx_loop_hdr());
 
     // 8. Bypassed vs Active Pedals (3PDT stomp press & toggle, opaque dimmed matte, LED off, no arcs)
     bridge.load_new_blank_rig();
@@ -3962,7 +3985,8 @@ int main(int argc, char** argv) {
     ui.sync_from_bridge();
     ui.set_active_zone(rt_amp::ui::StageZone::kPreFx);
     ui.compute_layout_only();
-    CHECK(ui.board_max_scroll() <= 0.5f);  // 204 + 12 + 204 + 12 + 220 = 652 <= 716
+    CHECK(ui.board_max_scroll() > 0.5f);  // Continuous stage includes Amp + Cab after Pre FX pedals
+    CHECK(!ui.layout().board_scrubber_track.empty());
     if (!render_png(ui, v11_dir / "v11_extra_pedals_qa_2x.png")) return false;
 
     // 10. TipRig v1.1 Polish Invariants + Modules + Cab A-Z Spotlight Snapshots
@@ -3998,13 +4022,13 @@ int main(int argc, char** argv) {
       }
     }
 
-    // 10b. Clean sub-toolbar: centered borderless zone tabs, zero side clutter
+    // 10b. Clean continuous stage: zero floating top zone tabs, straight zone headers + cancel_resize_drag
     {
-      const auto& zts = ui.layout().zone_tabs;
-      CHECK(zts.size() >= 4u);
+      CHECK(ui.layout().zone_tabs.empty());
       CHECK(ui.layout().ab_bar_rect.empty());
-      CHECK(zts.front().rect.x >= ui.layout().editor_canvas.x + 12.0f);
-      CHECK(!rects_overlap(zts.back().rect, ui.layout().hdr_brand_btn));
+      CHECK(!ui.layout().board_zone_headers.empty());
+      ui.cancel_resize_drag();
+      CHECK(!ui.is_dragging_resize());
     }
 
     // 10c. Modules tab 2-column grid renders all 21 FX modules cleanly (includes Rotary, Bass Driver & Multiband Drive)
@@ -4954,9 +4978,8 @@ int main(int argc, char** argv) {
 
     const auto& lay = ui.layout();
     CHECK(lay.ab_bar_rect.empty());
-    CHECK(!lay.zone_tabs.empty());
-    CHECK(lay.zone_tabs.front().rect.x >= lay.editor_canvas.x + 12.0f);
-    CHECK(!rects_overlap(lay.zone_tabs.back().rect, lay.hdr_brand_btn));
+    CHECK(lay.zone_tabs.empty());
+    CHECK(!lay.board_zone_headers.empty());
     CHECK(!lay.util_settings_btn.empty());
     CHECK(lay.util_scene_btns[0].x > lay.util_settings_btn.x + lay.util_settings_btn.w + 4.0f);
     for (int i = 0; i < rt_amp::ui::kNumScenes; ++i) {
@@ -5160,7 +5183,15 @@ int main(int argc, char** argv) {
 
     // Drag & Drop Tone3000 card onto Amp Pedalboard card
     const auto& card1 = ui.layout().t3k_cards[1];
-    const auto& amp_card = ui.layout().visible_cards.front();
+    const rt_amp::ui::PedalCardLayout* amp_card_ptr = nullptr;
+    for (const auto& vc : ui.layout().visible_cards) {
+      if (vc.type == rt_amp::dsp::ModuleType::kAmp) {
+        amp_card_ptr = &vc;
+        break;
+      }
+    }
+    CHECK(amp_card_ptr != nullptr);
+    const auto amp_card = *amp_card_ptr;
     const int prev_loads = bridge.t3k_load_variant_calls;
     ui.on_pointer_down(card1.rect.x + 40.0f, card1.rect.y + 20.0f, 1u, 0u, 2.0);
     ui.on_pointer_move(amp_card.rect.x + amp_card.rect.w * 0.5f,
@@ -5286,6 +5317,7 @@ int main(int argc, char** argv) {
 
     // 3b. Add Pedal Popover from right circular + with smart vertical clamping above bottom_tier1
     ui.on_key_down(27u, 0u);  // Esc closes preset popover
+    ui.set_board_scroll(ui.board_max_scroll());
     const auto& add_r = ui.layout().board_add_right_btn;
     ui.on_pointer_down(add_r.x + add_r.w * 0.5f, add_r.y + add_r.h * 0.5f, 1u, 0u, 0.2);
     ui.on_pointer_up(add_r.x + add_r.w * 0.5f, add_r.y + add_r.h * 0.5f, 1u, 0u);
@@ -6492,14 +6524,8 @@ static bool verify_full_rig_undo_redo(const fs::path& out_dir) {
     return s;
   };
 
-  // Click Pre FX zone tab if present so Drive / Comp cards are visible
-  for (const auto& zt : ui.layout().zone_tabs) {
-    if (zt.zone == rt_amp::ui::StageZone::kPreFx) {
-      ui.on_pointer_down(zt.rect.x + zt.rect.w * 0.5f, zt.rect.y + zt.rect.h * 0.5f, 1u, 0u, 1.0);
-      ui.on_pointer_up(zt.rect.x + zt.rect.w * 0.5f, zt.rect.y + zt.rect.h * 0.5f, 1u, 0u);
-      break;
-    }
-  }
+  // Center Pre FX on the continuous stage so Drive / Comp cards are centered in view
+  ui.set_active_zone(rt_amp::ui::StageZone::kPreFx);
   ui.compute_layout_only();
 
   // Find a visible pedal knob (slot_uid > 0)

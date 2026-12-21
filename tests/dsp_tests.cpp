@@ -1440,30 +1440,40 @@ bool test_clap_ext_gui_contract() {
   CHECK(zw0 == 1420 && zh0 == 810);
 
   // Decoupled UI Scale vs Window Size:
-  // Changing ui_zoom updates element scale WITHOUT resizing the host window.
+  // Changing ui_zoom when the window already fits that scale updates scale WITHOUT resizing the host window.
   auto* bridge = rt_amp::get_ui_bridge_for_test(plug);
   CHECK(bridge != nullptr);
   const int req_before = ghs.resize_requests;
-  bridge->set_ui_zoom(1.50f, false);
+  bridge->set_ui_zoom(1.15f, false);
   CHECK(ghs.resize_requests == req_before);
   CHECK(gui->get_size(plug, &w, &h));
   CHECK(w == 1420 && h == 810);
   {
     rt_amp::ui::UiSnapshot s{};
     bridge->read_snapshot(s);
-    CHECK(std::abs(s.ui_zoom - 1.50f) < 0.01f);
+    CHECK(std::abs(s.ui_zoom - 1.15f) < 0.01f);
   }
+  // When selecting a scale larger than the current auto-fit window allows (e.g. 150% at 1420x810),
+  // set_ui_zoom expands the window just enough to achieve the requested true scale.
+  bridge->set_ui_zoom(1.50f, false);
+  CHECK(ghs.resize_requests == req_before + 1);
+  CHECK(gui->get_size(plug, &w, &h));
+  CHECK(w >= 1560 && h >= 936);
+  // Restore to 1420x810 at 100% for subsequent resize handshake tests
+  bridge->set_ui_zoom(1.00f, false);
+  CHECK(gui->set_size(plug, 1420, 810));
+  const int req_after_zoom = ghs.resize_requests;
 
   // Host resize handshake via request_window_size: accepted updates size, rejected preserves old size.
   bridge->request_window_size(1560, 910, false);
-  CHECK(ghs.resize_requests == req_before + 1);
+  CHECK(ghs.resize_requests == req_after_zoom + 1);
   CHECK(ghs.last_req_w == 1560 && ghs.last_req_h == 910);
   CHECK(gui->get_size(plug, &w, &h));
   CHECK(w == 1560 && h == 910);
 
   ghs.allow_resize = false;
   bridge->request_window_size(900, 600, false);
-  CHECK(ghs.resize_requests == req_before + 2);
+  CHECK(ghs.resize_requests == req_after_zoom + 2);
   CHECK(gui->get_size(plug, &w, &h));
   CHECK(w == 1560 && h == 910);
 

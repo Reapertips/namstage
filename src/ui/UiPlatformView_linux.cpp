@@ -455,7 +455,8 @@ class LinuxPlatformView final : public UiPlatformView {
     const double render_scale = effective_scale_for(w, h);
     renderer_->sync_from_bridge();
     renderer_->set_viewport_size(static_cast<float>(static_cast<double>(w) / render_scale),
-                                 static_cast<float>(static_cast<double>(h) / render_scale));
+                                 static_cast<float>(static_cast<double>(h) / render_scale),
+                                 static_cast<float>(render_scale));
     renderer_->render(backbuffer_, static_cast<float>(render_scale),
                       static_cast<int>(w), static_cast<int>(h));
 
