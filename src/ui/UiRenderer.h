@@ -1142,6 +1142,11 @@ class UiRenderer {
   float board_max_scroll() const noexcept { return board_max_scroll_; }
   bool is_dragging_resize() const noexcept { return dragging_resize_; }
   void cancel_resize_drag() noexcept { dragging_resize_ = false; }
+  bool mouse_wheel_knobs() const noexcept { return mouse_wheel_knobs_; }
+  void set_mouse_wheel_knobs_for_test(bool enabled) noexcept {
+    mouse_wheel_knobs_ = enabled;
+    mouse_wheel_knobs_pref_synced_ = true;
+  }
 
   // v1.3 MIDI Dock & Audio Settings test helpers
   void open_midi_dock(bool list_tab = false) {
@@ -2271,6 +2276,8 @@ class UiRenderer {
   bool last_action_was_looper_ = false;
   // Subtle monochrome reactive stage backdrop (toggleable in NamStage menu)
   bool reactive_backdrop_enabled_ = true;
+  bool mouse_wheel_knobs_ = false;
+  bool mouse_wheel_knobs_pref_synced_ = false;
   float reactive_env_ = 0.0f;
   float reactive_slow_ = 0.0f;
   std::string last_seen_preset_id_;

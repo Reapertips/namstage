@@ -3336,7 +3336,9 @@ int main(int argc, char** argv) {
       CHECK(eq_sl.params[rt_amp::dsp::slot_param::kEqNotch1Freq] > 4200.0);
 
       const double q_before = eq_sl.params[rt_amp::dsp::slot_param::kEqNotch1Q];
+      ui.set_mouse_wheel_knobs_for_test(true);
       ui.on_scroll(pl.x + pl.w * 0.5f, pl.y + pl.h * 0.5f, 0.0f, 2.0f);
+      ui.set_mouse_wheel_knobs_for_test(false);
       const double q_after =
           ui.snapshot().chain.slots[static_cast<size_t>(ui.snapshot().chain.find_index_by_uid(eq_uid_v09))]
               .params[rt_amp::dsp::slot_param::kEqNotch1Q];
@@ -6572,7 +6574,19 @@ static bool verify_full_rig_undo_redo(const fs::path& out_dir) {
   CHECK(ui.on_key_down('z', rt_amp::ui::kModCmd | rt_amp::ui::kModShift));
   CHECK(std::abs(read_slot_param(k_uid, k_param) - val_dragged) < 1.0e-4);
 
-  // 3. Mouse-wheel scroll coalescing: 3 rapid ticks produce 1 undo step
+  // 3a. By default (mouse_wheel_knobs == false), scrolling over a knob scrolls the stage without changing the knob
+  {
+    CHECK(!ui.mouse_wheel_knobs());
+    const double val_before_off = read_slot_param(k_uid, k_param);
+    ui.set_board_scroll(0.0f);
+    CHECK(ui.on_scroll(kx, ky, 0.0f, -2.0f, 0u));
+    CHECK(std::abs(read_slot_param(k_uid, k_param) - val_before_off) < 1.0e-6);
+    CHECK(ui.board_scroll_target() > 20.0f);
+    ui.set_board_scroll(0.0f);
+  }
+
+  // 3b. When Mouse Wheel Controls Knobs is enabled, 3 rapid ticks adjust knob and coalesce into 1 undo step
+  ui.set_mouse_wheel_knobs_for_test(true);
   const size_t depth_pre_scroll = ui.undo_depth();
   const double val_pre_scroll = read_slot_param(k_uid, k_param);
   ui.on_scroll(kx, ky, 0.0f, 1.0f, 0u);
@@ -6583,6 +6597,7 @@ static bool verify_full_rig_undo_redo(const fs::path& out_dir) {
   CHECK(ui.undo_depth() == depth_pre_scroll + 1u);
   CHECK(ui.on_key_down('z', rt_amp::ui::kModCmd));
   CHECK(std::abs(read_slot_param(k_uid, k_param) - val_pre_scroll) < 1.0e-4);
+  ui.set_mouse_wheel_knobs_for_test(false);
 
   // 4. Double-click reset records undo and Cmd+Z restores
   const size_t depth_pre_dbl = ui.undo_depth();

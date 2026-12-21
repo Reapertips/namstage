@@ -989,6 +989,7 @@ class RtAmpPlugin final : public ui::UiHostBridge {
     out.sidebar_width_px = sidebar_width_px_.load(std::memory_order_relaxed);
     out.rail_height_offset = rail_height_offset_.load(std::memory_order_relaxed);
     out.t3k_exp_grid_cols = t3k_exp_grid_cols_.load(std::memory_order_relaxed);
+    out.mouse_wheel_knobs = mouse_wheel_knobs_.load(std::memory_order_relaxed);
     out.looper_open = looper_open_.load(std::memory_order_relaxed);
     out.looper_height_px = looper_height_px_.load(std::memory_order_relaxed);
     looper_.copy_snapshot(out.looper,
@@ -3565,6 +3566,11 @@ class RtAmpPlugin final : public ui::UiHostBridge {
 
   void set_sidebar_open(bool open) override {
     if (sidebar_open_.exchange(open, std::memory_order_relaxed) != open) {
+      save_ui_prefs();
+    }
+  }
+  void set_mouse_wheel_knobs(bool enabled) override {
+    if (mouse_wheel_knobs_.exchange(enabled, std::memory_order_relaxed) != enabled) {
       save_ui_prefs();
     }
   }
@@ -14162,6 +14168,9 @@ class RtAmpPlugin final : public ui::UiHostBridge {
     if (j.is_object() && j.contains("sidebar_open") && j["sidebar_open"].is_boolean()) {
       sidebar_open_.store(j["sidebar_open"].get<bool>(), std::memory_order_relaxed);
     }
+    if (j.is_object() && j.contains("mouse_wheel_knobs") && j["mouse_wheel_knobs"].is_boolean()) {
+      mouse_wheel_knobs_.store(j["mouse_wheel_knobs"].get<bool>(), std::memory_order_relaxed);
+    }
     if (j.is_object() && j.contains("sidebar_width_px") && j["sidebar_width_px"].is_number()) {
       const float sw = static_cast<float>(j["sidebar_width_px"].get<double>());
       if (std::isfinite(sw)) {
@@ -14264,6 +14273,7 @@ class RtAmpPlugin final : public ui::UiHostBridge {
                         {"tuner_display_hz", tuner_display_hz_.load(std::memory_order_relaxed)},
                         {"t3k_auto_load", t3k_auto},
                         {"sidebar_open", sidebar_open_.load(std::memory_order_relaxed)},
+                        {"mouse_wheel_knobs", mouse_wheel_knobs_.load(std::memory_order_relaxed)},
                         {"sidebar_width_px",
                          static_cast<double>(sidebar_width_px_.load(std::memory_order_relaxed))},
                         {"looper_height_px",
@@ -15925,6 +15935,7 @@ class RtAmpPlugin final : public ui::UiHostBridge {
   uint64_t comm_publish_preview_rev_ = 0;
   std::unordered_map<std::string, std::string> comm_avatar_paths_;
   std::atomic<bool> sidebar_open_{true};
+  std::atomic<bool> mouse_wheel_knobs_{false};
   std::atomic<float> sidebar_width_px_{ui::kSidebarDefaultW};
   std::atomic<float> rail_height_offset_{0.0f};
   std::atomic<int> t3k_exp_grid_cols_{3};

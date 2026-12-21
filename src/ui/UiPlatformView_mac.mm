@@ -419,6 +419,40 @@ class MacPlatformView final : public UiPlatformView {
                     }
                   }];
     }
+    if (!live_resize_start_obs_) {
+      live_resize_start_obs_ = [[NSNotificationCenter defaultCenter]
+          addObserverForName:NSWindowWillStartLiveResizeNotification
+                      object:nil
+                       queue:[NSOperationQueue mainQueue]
+                  usingBlock:^(NSNotification* _Nonnull note) {
+                    if (!drop_container_) return;
+                    NSView* cv = (__bridge NSView*)drop_container_;
+                    if ([cv window] && [note object] == [cv window]) {
+                      resize_drag_active_ = false;
+                      if (renderer_) renderer_->cancel_resize_drag();
+                    }
+                  }];
+    }
+    if (!live_resize_end_obs_) {
+      live_resize_end_obs_ = [[NSNotificationCenter defaultCenter]
+          addObserverForName:NSWindowDidEndLiveResizeNotification
+                      object:nil
+                       queue:[NSOperationQueue mainQueue]
+                  usingBlock:^(NSNotification* _Nonnull note) {
+                    if (!drop_container_) return;
+                    NSView* cv = (__bridge NSView*)drop_container_;
+                    if ([cv window] && [note object] == [cv window]) {
+                      resize_drag_active_ = false;
+                      cursor_hint_applied_ = false;
+                      if (renderer_) renderer_->cancel_resize_drag();
+                      if (bridge_) {
+                        bridge_->request_window_size(logical_w_, logical_h_, true);
+                      }
+                      if (renderer_) renderer_->sync_from_bridge();
+                      apply_cursor_hint();
+                    }
+                  }];
+    }
     return true;
   }
 
@@ -511,6 +545,14 @@ class MacPlatformView final : public UiPlatformView {
     if (focus_observer_) {
       [[NSNotificationCenter defaultCenter] removeObserver:focus_observer_];
       focus_observer_ = nil;
+    }
+    if (live_resize_start_obs_) {
+      [[NSNotificationCenter defaultCenter] removeObserver:live_resize_start_obs_];
+      live_resize_start_obs_ = nil;
+    }
+    if (live_resize_end_obs_) {
+      [[NSNotificationCenter defaultCenter] removeObserver:live_resize_end_obs_];
+      live_resize_end_obs_ = nil;
     }
     if (drop_container_) {
       RtAmpDropContainerView* container = (RtAmpDropContainerView*)drop_container_;
@@ -942,6 +984,8 @@ class MacPlatformView final : public UiPlatformView {
       }
 
       case PUGL_BUTTON_PRESS: {
+        resize_drag_active_ = false;
+        renderer_->cancel_resize_drag();
         puglGrabFocus(view_);
         const uint32_t btn = map_pugl_button(ev->button.button, ev->button.state);
         const uint32_t mods = map_pugl_mods(ev->button.state);
@@ -1053,6 +1097,18 @@ class MacPlatformView final : public UiPlatformView {
 
       case PUGL_TIMER:
         if (visible_) {
+          if ((resize_drag_active_ || renderer_->is_dragging_resize()) &&
+              (([NSEvent pressedMouseButtons] & 1u) == 0u)) {
+            const bool was_resize = resize_drag_active_;
+            resize_drag_active_ = false;
+            cursor_hint_applied_ = false;
+            renderer_->cancel_resize_drag();
+            if (was_resize && bridge_) {
+              bridge_->request_window_size(logical_w_, logical_h_, true);
+              renderer_->sync_from_bridge();
+            }
+            apply_cursor_hint();
+          }
           sync_key_monitor();
           const bool async_rd = renderer_->consume_async_redraw();
           if (!async_rd) {
@@ -1312,6 +1368,8 @@ class MacPlatformView final : public UiPlatformView {
   void* drop_container_ = nullptr;
   id key_monitor_ = nil;
   id focus_observer_ = nil;
+  id live_resize_start_obs_ = nil;
+  id live_resize_end_obs_ = nil;
   CGColorSpaceRef color_space_ = nullptr;
   UiCursorHint last_cursor_hint_ = UiCursorHint::kDefault;
   bool cursor_hint_applied_ = false;

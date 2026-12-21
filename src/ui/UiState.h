@@ -387,6 +387,7 @@ struct UiSnapshot {
   float sidebar_width_px = 259.0f;
   float rail_height_offset = 0.0f;
   int t3k_exp_grid_cols = 3;
+  bool mouse_wheel_knobs = false;
 
   // v1.8 Minimalist DAW-Style Looper Drawer
   bool looper_open = false;
@@ -657,6 +658,7 @@ class UiHostBridge {
   virtual void set_sidebar_width(float /*width_px*/) {}
   virtual void set_rail_height_offset(float /*offset_px*/) {}
   virtual void set_t3k_exp_grid_cols(int /*cols*/) {}
+  virtual void set_mouse_wheel_knobs(bool /*enabled*/) {}
 
   // v1.8 / v1.8.1 Looper Drawer & Audio Engine controls
   virtual void set_looper_open(bool /*open*/) {}

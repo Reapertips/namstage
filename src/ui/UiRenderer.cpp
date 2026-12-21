@@ -1647,6 +1647,10 @@ void UiRenderer::sync_from_bridge() {
     looper_height_pref_synced_ = true;
     looper_height_ = std::clamp(std::round(snap_.looper_height_px), kLooperMinH, kLooperMaxH);
   }
+  if (!mouse_wheel_knobs_pref_synced_) {
+    mouse_wheel_knobs_pref_synced_ = true;
+    mouse_wheel_knobs_ = snap_.mouse_wheel_knobs;
+  }
   if (!first_launch_audio_checked_ && snap_.is_standalone) {
     first_launch_audio_checked_ = true;
     if (snap_.audio_state.needs_first_launch_setup && active_overlay_ == OverlayKind::kNone) {
@@ -19489,6 +19493,7 @@ void UiRenderer::draw_menu_popup(BLContext& ctx) {
                     : ("UI Scale\t" + std::to_string(cur_zoom_pct) + "% >");
     rows.push_back({scale_lbl, 30, 2, false, false, true, {}});
     rows.push_back({"Reactive Backdrop", 30, 8, reactive_backdrop_enabled_, false, false, {}});
+    rows.push_back({"Mouse Wheel Controls Knobs", 30, 10, mouse_wheel_knobs_, false, false, {}});
     rows.push_back({"Copy System & Plugin Info", 30, 3, false, false, true, {}});
     rows.push_back({"Open User Data Folder", 30, 4, false, false, false, {}});
     rows.push_back({"Restore Factory Presets...", 30, 5, false, false, false, {}});
@@ -19521,6 +19526,7 @@ void UiRenderer::draw_menu_popup(BLContext& ctx) {
                     : ("UI Scale\t" + std::to_string(cur_zoom_pct) + "% >");
     rows.push_back({scale_lbl, 31, 2, false, false, true, {}});
     rows.push_back({"Reactive Backdrop", 31, 4, reactive_backdrop_enabled_, false, false, {}});
+    rows.push_back({"Mouse Wheel Controls Knobs", 31, 5, mouse_wheel_knobs_, false, false, {}});
     rows.push_back({"About NamStage...", 31, 3, false, false, true, {}});
   } else if (active_overlay_ == OverlayKind::kUiZoomSubmenu) {
     const int cur_zoom_pct = static_cast<int>(std::lround((snap_.ui_zoom / kUiZoomBaseline) * 100.0f));
@@ -26720,6 +26726,12 @@ void UiRenderer::execute_menu_action(const UiMenuItemHit& item) {
       reactive_backdrop_enabled_ = !reactive_backdrop_enabled_;
       active_overlay_ = OverlayKind::kNone;
       return;
+    } else if (item.item_index == 5) {
+      mouse_wheel_knobs_ = !mouse_wheel_knobs_;
+      mouse_wheel_knobs_pref_synced_ = true;
+      if (bridge_) bridge_->set_mouse_wheel_knobs(mouse_wheel_knobs_);
+      active_overlay_ = OverlayKind::kNone;
+      return;
     }
   }
   if (active_overlay_ == OverlayKind::kUiZoomMenu && item.action_kind == 30) {
@@ -26767,6 +26779,12 @@ void UiRenderer::execute_menu_action(const UiMenuItemHit& item) {
       return;
     } else if (item.item_index == 9) {
       bridge_->request_open_feedback_url();
+      active_overlay_ = OverlayKind::kNone;
+      return;
+    } else if (item.item_index == 10) {
+      mouse_wheel_knobs_ = !mouse_wheel_knobs_;
+      mouse_wheel_knobs_pref_synced_ = true;
+      if (bridge_) bridge_->set_mouse_wheel_knobs(mouse_wheel_knobs_);
       active_overlay_ = OverlayKind::kNone;
       return;
     }
@@ -36134,7 +36152,7 @@ bool UiRenderer::on_scroll(float x, float y, float dx, float dy, uint32_t mods) 
   }
   const float bx = board_unscale_x(x);
   const float by = board_unscale_y(y);
-  if (bridge_) {
+  if (bridge_ && mouse_wheel_knobs_) {
     for (const auto& card : layout_.visible_cards) {
       if (card.type != dsp::ModuleType::kEq) continue;
       const auto* sel = find_slot_by_uid(card.slot_uid);
@@ -36179,26 +36197,28 @@ bool UiRenderer::on_scroll(float x, float y, float dx, float dy, uint32_t mods) 
       }
     }
   }
-  for (const auto& fh : layout_.eq_faders) {
-    if (fh.cell_rect.contains(bx, by) && bridge_) {
-      if (const auto* sl = find_slot_by_uid(fh.slot_uid)) {
-        const size_t pidx = eq_layer_param_idx(sl->seg, fh.band);
-        scroll_accum_ += dy;
-        if (std::abs(scroll_accum_) < 0.35f) return true;
-        const double dir = (scroll_accum_ > 0.0f) ? 1.0 : -1.0;
-        scroll_accum_ = 0.0f;
-        const double lo = -12.0;
-        const double hi = 12.0;
-        const double cur_v = sl->params[pidx];
-        const double next_v = std::clamp(cur_v + dir * (shift ? 0.1 : 0.5), lo, hi);
-        if (std::abs(next_v - cur_v) > 1.0e-6) {
-          push_coalesced_scroll_undo((static_cast<uint64_t>(fh.slot_uid) << 16) | pidx);
+  if (mouse_wheel_knobs_) {
+    for (const auto& fh : layout_.eq_faders) {
+      if (fh.cell_rect.contains(bx, by) && bridge_) {
+        if (const auto* sl = find_slot_by_uid(fh.slot_uid)) {
+          const size_t pidx = eq_layer_param_idx(sl->seg, fh.band);
+          scroll_accum_ += dy;
+          if (std::abs(scroll_accum_) < 0.35f) return true;
+          const double dir = (scroll_accum_ > 0.0f) ? 1.0 : -1.0;
+          scroll_accum_ = 0.0f;
+          const double lo = -12.0;
+          const double hi = 12.0;
+          const double cur_v = sl->params[pidx];
+          const double next_v = std::clamp(cur_v + dir * (shift ? 0.1 : 0.5), lo, hi);
+          if (std::abs(next_v - cur_v) > 1.0e-6) {
+            push_coalesced_scroll_undo((static_cast<uint64_t>(fh.slot_uid) << 16) | pidx);
+          }
+          emit_slot_gesture(sl, pidx, true);
+          bridge_->set_slot_param(fh.slot_uid, pidx, next_v);
+          emit_slot_gesture(sl, pidx, false);
+          sync_from_bridge();
+          return true;
         }
-        emit_slot_gesture(sl, pidx, true);
-        bridge_->set_slot_param(fh.slot_uid, pidx, next_v);
-        emit_slot_gesture(sl, pidx, false);
-        sync_from_bridge();
-        return true;
       }
     }
   }
@@ -36214,7 +36234,8 @@ bool UiRenderer::on_scroll(float x, float y, float dx, float dy, uint32_t mods) 
     return true;
   }
   const bool in_canvas_scroll = layout_.editor_canvas.contains(x, y);
-  for (const auto& kh : layout_.knobs) {
+  if (mouse_wheel_knobs_) {
+    for (const auto& kh : layout_.knobs) {
     const bool is_board_k =
         (kh.spec.slot_uid > 0 || kh.group_id == 5 || kh.cell_rect.y < layout_.tooltip_rect.y);
     if (is_board_k && !in_canvas_scroll) continue;
@@ -36292,7 +36313,8 @@ bool UiRenderer::on_scroll(float x, float y, float dx, float dy, uint32_t mods) 
       }
     }
   }
-  // Mouse wheel over the continuous stage smoothly glides horizontally (knobs/faders already handled above!)
+  }
+  // Mouse wheel over the continuous stage smoothly glides horizontally!
   if (active_overlay_ == OverlayKind::kNone && layout_.editor_canvas.contains(x, y) &&
       board_max_scroll_ > 0.5f && std::abs(dy) > 1.0e-4f) {
     const float base = board_scroll_gliding_ ? board_scroll_target_x_ : board_scroll_x_;
