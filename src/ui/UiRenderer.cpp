@@ -10129,7 +10129,8 @@ void UiRenderer::draw_t3k_list_rows(BLContext& ctx, const UiRect& lr,
     if (density == 0) {
       // Density 0: Ultra-Compact single-line text row (20+ items on tall windows, zero thumbnail)
       const float mid_y = card.rect.y + kBaseRowH * 0.5f;
-      float rx = right_limit;
+      // Reserve fixed right star slot so downloads/badges align in clean vertical columns across all rows
+      float rx = in_exp ? (card.star_rect.x - 5.0f) : right_limit;
       if (show_star) {
         const UiRect& sr = card.star_rect;
         const bool hov_star = sr.contains(hover_x_, hover_y_);
@@ -24557,7 +24558,10 @@ void UiRenderer::render(BLImage& target, float scale, int exact_px_w, int exact_
     const float pw = std::min(std::max(120.0f, toast_anchor.w - 28.0f), tw + 28.0f);
     const float ph = 32.0f;
     const float px = toast_anchor.x + (toast_anchor.w - pw) * 0.5f;
-    const float py = toast_anchor.y + toast_anchor.h - ph - 34.0f;
+    const float base_py = toast_anchor.y + toast_anchor.h - ph - 34.0f;
+    const float py = !layout_.board_scrubber_track.empty()
+                         ? std::min(base_py, layout_.board_scrubber_track.y - ph - 10.0f)
+                         : base_py;
     ctx.fill_round_rect(BLRoundRect(px + 2.0f, py + 4.0f, pw, ph, 8.0f), rgba(colors::kShadowDark));
     ctx.fill_round_rect(BLRoundRect(px, py, pw, ph, 8.0f), rgba(colors::kPop));
     ctx.set_stroke_width(1.0);

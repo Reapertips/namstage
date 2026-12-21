@@ -2679,6 +2679,179 @@ int main(int argc, char** argv) {
   if (argc >= 3 && std::string_view(argv[1]) == "--export-website-pedals") {
     return export_website_pedals(fs::path(argv[2])) ? 0 : 1;
   }
+  if (argc >= 3 && std::string_view(argv[1]) == "--export-v111-stress-audit") {
+    std::error_code ec;
+    const fs::path out_dir(argv[2]);
+    fs::create_directories(out_dir, ec);
+    const fs::path temp_presets = fs::temp_directory_path() / "rt_amp_v111_stress_audit";
+    fs::remove_all(temp_presets, ec);
+    MockUiBridge bridge(temp_presets);
+    rt_amp::ui::UiRenderer ui(&bridge);
+    bridge.load_master(0);
+    bridge.add_chain_module(rt_amp::dsp::ModuleType::kRotary, -1);
+
+    bridge.snap_.t3k_logged_in = true;
+    bridge.snap_.t3k_username = "Alejandro";
+    bridge.snap_.t3k_items.clear();
+    for (int i = 0; i < 30; ++i) {
+      rt_amp::assets::Tone3000ToneItem it{};
+      it.id = "t3k-s-" + std::to_string(i + 1);
+      it.title = "Boutique Tube Amp Capture #" + std::to_string(i + 1);
+      it.creator = (i % 2 == 0) ? "amalgamaudio" : "ampspedalspickups";
+      it.gear = (i % 4 == 0) ? "amp-cab" : ((i % 4 == 3) ? "pedal" : "amp");
+      it.format = "nam";
+      it.is_a2 = (i % 3 == 0);
+      it.is_favorited = (i == 0 || i == 4);
+      it.downloads_count = 1800 + i * 412;
+      it.models_count = (i == 2) ? 3 : ((i % 3 == 0) ? 5 : 1);
+      if (i == 2) {
+        it.models = {
+            {"m1", "Clean Channel Bright", "", "nam", "1", "standard", 0},
+            {"m2", "Edge of Breakup", "", "nam", "1", "standard", 0},
+            {"m3", "Cranked Vintage Lead", "", "nam", "1", "standard", 0},
+        };
+        it.tags = {"Clean", "Vintage", "Boutique", "70s"};
+      }
+      bridge.snap_.t3k_items.push_back(std::move(it));
+    }
+    bridge.snap_.t3k_items_revision = 77u;
+    bridge.snap_.t3k_selected_tone_id = "t3k-s-3";
+    bridge.snap_.t3k_active_model_id = "m2";
+    bridge.snap_.community_logged_in = true;
+    bridge.snap_.community_handle = "alejandro";
+    bridge.snap_.community_items.clear();
+    for (int i = 0; i < 12; ++i) {
+      rt_amp::assets::CommunityRigItem cr{};
+      cr.id = "cr-" + std::to_string(i + 1);
+      cr.slug = "cr-" + std::to_string(i + 1);
+      cr.title = "Studio Clean & Ambient Rig #" + std::to_string(i + 1);
+      cr.category = (i % 5 == 0) ? "clean" : ((i % 5 == 1) ? "dist" : "crunch");
+      cr.author.id = "u1";
+      cr.author.handle = "alejandro";
+      cr.author.display_name = "Alejandro";
+      cr.downloads_count = 300 + i * 45;
+      cr.favorites_count = 60 + i * 9;
+      bridge.snap_.community_items.push_back(std::move(cr));
+    }
+    bridge.snap_.community_items_revision = 5u;
+    bridge.snap_.community_total = 12;
+    ui.sync_from_bridge();
+
+    bool ok = true;
+    // s01: Minimum logical window 1040x624 (equivalent to 780x468 physical at 75% auto-fit!)
+    // plus raw 860x540 narrow logical edge test
+    ui.set_viewport_size(1040.0f, 624.0f);
+    ui.set_sidebar_open_for_test(true);
+    ui.set_sidebar_width_for_test(259.0f);
+    ui.set_sidebar_tab(rt_amp::ui::SidebarTab::kTone3000);
+    ui.set_t3k_list_density_for_test(0);
+    ui.compute_layout_only();
+    ok = ok && render_png(ui, out_dir / "s01_default_1040x624_t3k_d0_selected_multi.png");
+
+    // s02: Tight narrow logical 860x540 with sidebar open (stress test header/bottom/rail)
+    ui.set_viewport_size(860.0f, 540.0f);
+    ui.set_sidebar_tab(rt_amp::ui::SidebarTab::kPresets);
+    ui.compute_layout_only();
+    ok = ok && render_png(ui, out_dir / "s02_narrow_860x540_sidebar_open.png");
+
+    // s03: Narrow 860x540 with Tone3000 Expanded!
+    ui.set_sidebar_tab(rt_amp::ui::SidebarTab::kTone3000);
+    ui.set_t3k_expanded_for_test(true);
+    ui.set_t3k_grid_view_for_test(true);
+    ui.compute_layout_only();
+    ok = ok && render_png(ui, out_dir / "s03_narrow_860x540_t3k_expanded.png");
+
+    // s04: Narrow 860x540 with Community Open!
+    ui.set_t3k_expanded_for_test(false);
+    bridge.snap_.community_open = true;
+    bridge.snap_.community_view = 0;
+    ui.sync_from_bridge();
+    ui.set_community_ui_state_for_test(false, false, false);
+    ui.compute_layout_only();
+    ok = ok && render_png(ui, out_dir / "s04_narrow_860x540_community.png");
+
+    // s05: Narrow 860x540 with Looper Open!
+    bridge.snap_.community_open = false;
+    bridge.snap_.looper_open = true;
+    ui.sync_from_bridge();
+    ui.set_sidebar_open_for_test(false);
+    ui.compute_layout_only();
+    ok = ok && render_png(ui, out_dir / "s05_narrow_860x540_looper.png");
+
+    // s06: Tall 1040x940 Amp & Pedals vertical balance + scrubber
+    bridge.snap_.looper_open = false;
+    ui.sync_from_bridge();
+    ui.set_viewport_size(1040.0f, 940.0f);
+    ui.set_sidebar_open_for_test(true);
+    ui.set_sidebar_tab(rt_amp::ui::SidebarTab::kPresets);
+    ui.set_active_zone(rt_amp::ui::StageZone::kAmp);
+    ui.compute_layout_only();
+    ok = ok && render_png(ui, out_dir / "s06_tall_1040x940_amp.png");
+
+    // s07: Ultrawide 2200x1050 full continuous chain (sidebar closed, entire chain fits!)
+    ui.set_viewport_size(2200.0f, 1050.0f);
+    ui.set_sidebar_open_for_test(false);
+    ui.set_active_zone(rt_amp::ui::StageZone::kAmp);
+    ui.compute_layout_only();
+    ok = ok && render_png(ui, out_dir / "s07_ultrawide_2200x1050_full_chain.png");
+
+    // s08: Ultrawide 2200x1050 max sidebar 480px on Modules tab
+    ui.set_sidebar_open_for_test(true);
+    ui.set_sidebar_width_for_test(480.0f);
+    ui.set_sidebar_tab(rt_amp::ui::SidebarTab::kModules);
+    ui.compute_layout_only();
+    ok = ok && render_png(ui, out_dir / "s08_ultrawide_sidebar_480_modules.png");
+
+    // s09: Ultrawide 2200x1050 max sidebar 480px on Tone3000 Standard List (d=2) + Tags expanded!
+    ui.set_sidebar_tab(rt_amp::ui::SidebarTab::kTone3000);
+    ui.set_t3k_grid_view_for_test(false);
+    ui.set_t3k_list_density_for_test(2);
+    ui.compute_layout_only();
+    if (!ui.layout().t3k_tags_toggle_btn.empty()) {
+      const auto tb = ui.layout().t3k_tags_toggle_btn;
+      ui.on_pointer_down(tb.x + tb.w * 0.5f, tb.y + tb.h * 0.5f, 1u, 0u, 2.0);
+      ui.on_pointer_up(tb.x + tb.w * 0.5f, tb.y + tb.h * 0.5f, 1u, 0u);
+    }
+    ui.compute_layout_only();
+    ok = ok && render_png(ui, out_dir / "s09_ultrawide_sidebar_480_t3k_d2_tags_exp.png");
+    // collapse tags back
+    if (!ui.layout().t3k_tags_toggle_btn.empty()) {
+      const auto tb = ui.layout().t3k_tags_toggle_btn;
+      ui.on_pointer_down(tb.x + tb.w * 0.5f, tb.y + tb.h * 0.5f, 1u, 0u, 3.0);
+      ui.on_pointer_up(tb.x + tb.w * 0.5f, tb.y + tb.h * 0.5f, 1u, 0u);
+    }
+
+    // s10: Ultrawide 2200x1050 Tone3000 Expanded 8-col Grid
+    ui.set_t3k_expanded_for_test(true);
+    ui.set_t3k_grid_view_for_test(true);
+    ui.set_t3k_exp_grid_cols_for_test(8);
+    ui.compute_layout_only();
+    ok = ok && render_png(ui, out_dir / "s10_ultrawide_t3k_exp_8col.png");
+
+    // s11: Wide 1600x880 Dual Rig Mixer + Dual Rail
+    ui.set_t3k_expanded_for_test(false);
+    ui.set_viewport_size(1600.0f, 880.0f);
+    ui.set_sidebar_width_for_test(259.0f);
+    bridge.set_dual_enabled(true);
+    ui.sync_from_bridge();
+    ui.set_active_zone(rt_amp::ui::StageZone::kMix);
+    ui.compute_layout_only();
+    ok = ok && render_png(ui, out_dir / "s11_wide_1600x880_dual_mixer.png");
+
+    // s12: Wide 1600x880 Tuner Popover anchored cleanly
+    bridge.set_dual_enabled(false);
+    ui.sync_from_bridge();
+    ui.set_active_zone(rt_amp::ui::StageZone::kAmp);
+    ui.compute_layout_only();
+    const auto tbtn = ui.layout().util_tuner_btn;
+    ui.on_pointer_down(tbtn.x + tbtn.w * 0.5f, tbtn.y + tbtn.h * 0.5f, 1u, 0u, 4.0);
+    ui.on_pointer_up(tbtn.x + tbtn.w * 0.5f, tbtn.y + tbtn.h * 0.5f, 1u, 0u);
+    ui.compute_layout_only();
+    ok = ok && render_png(ui, out_dir / "s12_wide_1600x880_tuner_popover.png");
+
+    fs::remove_all(temp_presets, ec);
+    return ok ? 0 : 1;
+  }
   if (argc >= 3 && std::string_view(argv[1]) == "--export-t3k-density-audit") {
     std::error_code ec;
     const fs::path out_dir(argv[2]);
