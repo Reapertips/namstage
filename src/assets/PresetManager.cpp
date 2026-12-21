@@ -273,7 +273,6 @@ void PresetManager::rescan() {
   for (const char* f : kFactoryFolderNames) {
     folders_.push_back(f);
   }
-  folders_.push_back("Test New Effects");
   folders_.push_back("User");
 
   std::vector<std::string> custom_folders;
@@ -285,7 +284,7 @@ void PresetManager::rescan() {
       }
       const std::string fname = de.path().filename().string();
       if (fname.empty() || fname[0] == '.' || is_reserved_view_folder(fname) ||
-          is_factory_folder(fname) || fname == "User" || fname == "Test New Effects") {
+          is_factory_folder(fname) || fname == "User") {
         continue;
       }
       custom_folders.push_back(fname);
@@ -298,7 +297,7 @@ void PresetManager::rescan() {
 
   entries_.clear();
 
-  // 1. Factory presets (16, skipping any hidden by user)
+  // 1. Factory presets (skipping any hidden by user)
   for (size_t i = 0; i < kMasterPresets.size(); ++i) {
     const auto& p = kMasterPresets[i];
     const std::string fid = std::string("factory:") + p.load_key;
@@ -310,9 +309,6 @@ void PresetManager::rescan() {
     e.id = fid;
     e.name = p.name;
     e.folder = kFactoryFolderNames[cat_idx];
-    if (is_test_new_effects_preset(p.load_key)) {
-      e.folder = "Test New Effects";
-    }
     e.tag = kFactoryFolderTags[cat_idx];
     e.subtitle = format_amp_subtitle(p);
     e.is_factory = true;
@@ -321,13 +317,13 @@ void PresetManager::rescan() {
     entries_.push_back(std::move(e));
   }
 
-  // 2. User presets (.rtamp JSON files inside the 4 categories, User, and custom subfolders)
+  // 2. User presets (.rtamp JSON files inside every non-virtual folder in folders_)
   std::vector<std::string> scan_folders;
-  for (const char* f : kFactoryFolderNames) {
-    scan_folders.push_back(f);
+  for (const auto& f : folders_) {
+    if (!is_reserved_view_folder(f)) {
+      scan_folders.push_back(f);
+    }
   }
-  scan_folders.push_back("User");
-  scan_folders.insert(scan_folders.end(), custom_folders.begin(), custom_folders.end());
 
   std::vector<PresetEntry> user_entries;
   for (const auto& folder : scan_folders) {

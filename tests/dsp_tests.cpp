@@ -548,7 +548,7 @@ bool test_factory_assets_and_presets() {
   CHECK(rt_amp::assets::factory_amp_count() == 21);
   CHECK(rt_amp::assets::factory_ir_count() == 15);
   CHECK(rt_amp::assets::factory_fuzz_count() == 3);
-  CHECK(rt_amp::assets::kMasterPresets.size() == 62);
+  CHECK(rt_amp::assets::kMasterPresets.size() == 57);
 
   const std::vector<float> di = make_guitar_di_signal(8192);
   std::vector<float> out_l(8192, 0.0f);
@@ -11307,40 +11307,38 @@ bool test_rotary_phase_c() {
   CHECK(rdesc.visible_knob_count == 4 && rdesc.mode_count == 3 && rdesc.toggle_count == 2);
 
   const char* kNewPresets[] = {
-      "clean_angelic_cloud",
-      "clean_cathedral_crystal_shimmer",
-      "clean_liquid_leslie",
-      "test_fx_midnight_dark_shimmer",
-      "test_fx_velvet_bloom_swell",
-      "test_fx_vintage_122_blues_organ",
-      "test_fx_vibratone_sparkle_clean",
-      "test_fx_edge_polyrhythm_dual_tap",
-      "test_fx_dreamy_reverse_shoegaze",
+      "clean_dreamy_reverse_shoegaze",
+      "clean_liquid_leslie_clean",
+      "clean_midnight_dark_shimmer",
+      "clean_vibratone_sparkle_clean",
   };
   for (const char* key : kNewPresets) {
-    CHECK(rt_amp::assets::is_test_new_effects_preset(key));
     const int idx = rt_amp::assets::find_master_preset_by_key(key);
     CHECK(idx >= 0);
-    rt_amp::dsp::ModularChainSnapshot snap{};
-    CHECK(rt_amp::assets::build_special_preset_chain(static_cast<size_t>(idx), snap));
-    CHECK(snap.count >= 4);
+    CHECK(rt_amp::assets::kMasterPresets[static_cast<size_t>(idx)].category ==
+          rt_amp::assets::AssetCategory::kClean);
+    CHECK(rt_amp::assets::kMasterPresetEmbeddedJson[static_cast<size_t>(idx)] != nullptr);
+    const auto j = nlohmann::json::parse(
+        rt_amp::assets::kMasterPresetEmbeddedJson[static_cast<size_t>(idx)]);
+    CHECK(j.contains("chain") && j["chain"].is_array() && j["chain"].size() >= 4u);
+    CHECK(j.value("active_preset_folder", "") == "Clean");
+  }
 
-    rt_amp::dsp::ModularChain chain;
-    chain.prepare(kSr, kBlock);
-    chain.publish_plan(snap);
-    chain.pull_published_plan_no_xfade();
-    const std::vector<float> in = make_chord(4096);
-    std::vector<float> out_l = in;
-    std::vector<float> out_r = in;
-    double energy = 0.0;
-    for (size_t pos = 0; pos < in.size(); pos += kBlock) {
-      chain.process_slots_chunk(out_l.data() + pos, out_r.data() + pos, kBlock, nullptr);
-    }
-    for (size_t i = 0; i < out_l.size(); ++i) {
-      CHECK(std::isfinite(out_l[i]) && std::isfinite(out_r[i]));
-      energy += static_cast<double>(out_l[i]) * out_l[i] + static_cast<double>(out_r[i]) * out_r[i];
-    }
-    CHECK(energy > 0.01);
+  // Regression test: saving a preset into a custom folder (including "Test New Effects")
+  // must remain visible immediately after rescan().
+  {
+    rt_amp::assets::PresetManager pm;
+    std::string saved_id, err;
+    nlohmann::json st = {{"version", 4}, {"schema_version", 2}};
+    CHECK(pm.save_user_preset("Test New Effects", "Saved Custom Tone", "emerald", st, saved_id,
+                              err, true));
+    CHECK(pm.find_by_id(saved_id) != nullptr);
+    pm.rescan();
+    const auto* found = pm.find_by_id(saved_id);
+    CHECK(found != nullptr);
+    CHECK(found->folder == "Test New Effects");
+    std::string del_err;
+    CHECK(pm.delete_folder("Test New Effects", del_err));
   }
 
   // Confirm Panic button immediately silences ringing high-feedback Delay & Frozen Reverb tails
@@ -11398,13 +11396,20 @@ bool test_rotary_phase_c() {
 
   // Confirm Liquid Leslie Clean preset has Rotary in Stereo Wide mode with Fast OFF.
   {
-    const int idx = rt_amp::assets::find_master_preset_by_key("clean_liquid_leslie");
-    rt_amp::dsp::ModularChainSnapshot snap{};
-    CHECK(rt_amp::assets::build_special_preset_chain(static_cast<size_t>(idx), snap));
-    const int r_idx = snap.find_first_index(rt_amp::dsp::ModuleType::kRotary);
-    CHECK(r_idx >= 0);
-    CHECK(snap.slots[static_cast<size_t>(r_idx)].mode == 2);
-    CHECK(!snap.slots[static_cast<size_t>(r_idx)].toggles[0]);
+    const int idx = rt_amp::assets::find_master_preset_by_key("clean_liquid_leslie_clean");
+    CHECK(idx >= 0);
+    const auto j = nlohmann::json::parse(
+        rt_amp::assets::kMasterPresetEmbeddedJson[static_cast<size_t>(idx)]);
+    bool found_rotary = false;
+    for (const auto& item : j["chain"]) {
+      if (item.value("type", "") == "rotary") {
+        found_rotary = true;
+        CHECK(item.value("mode", -1) == 2);
+        CHECK(item.contains("toggles") && item["toggles"].is_array() &&
+              !item["toggles"][0].get<bool>());
+      }
+    }
+    CHECK(found_rotary);
   }
 
   std::printf("  [PASS] Phase C Rotary (Classic 122 / Bright Horn / Stereo Wide, Inertia, Brake, Drive, 3 Angelic Presets)\n");

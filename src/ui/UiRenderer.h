@@ -1137,6 +1137,10 @@ class UiRenderer {
     board_scroll_vel_x_ = 0.0f;
     board_scroll_gliding_ = false;
     board_center_pending_ = false;
+    board_wheel_accum_ = 0.0f;
+    board_wheel_last_step_ms_ = 0u;
+    board_wheel_last_ev_ms_ = 0u;
+    board_wheel_last_dir_ = 0;
     build_layout();
   }
   float board_scroll() const noexcept { return board_scroll_x_; }
@@ -1364,6 +1368,7 @@ class UiRenderer {
   void ensure_card_visible_in_board(int32_t uid, bool center_card = true, bool animate = true);
   float compute_board_center_scroll(int32_t uid) const noexcept;
   void glide_board_to(float target_x, bool animate = true) noexcept;
+  bool step_board_module_snap(int dir);
 
   // v2.0 Community Rigs view & modal methods (implemented in UiCommunityView.cpp)
   void draw_community_header_controls(BLContext& ctx);
@@ -1903,6 +1908,10 @@ class UiRenderer {
   float board_scroll_vel_x_ = 0.0f;
   bool board_scroll_gliding_ = false;
   uint64_t board_scroll_anim_last_ms_ = 0u;
+  float board_wheel_accum_ = 0.0f;
+  uint64_t board_wheel_last_step_ms_ = 0u;
+  uint64_t board_wheel_last_ev_ms_ = 0u;
+  int board_wheel_last_dir_ = 0;
   bool board_center_pending_ = true;
   bool board_center_animate_ = false;
   bool dragging_board_scrubber_ = false;

@@ -8629,6 +8629,60 @@ void UiRenderer::glide_board_to(float target_x, bool animate) noexcept {
   }
 }
 
+bool UiRenderer::step_board_module_snap(int dir) {
+  if (dir == 0 || layout_.visible_cards.empty() || board_max_scroll_ <= 0.5f) {
+    return false;
+  }
+  const float ref_scroll = board_scroll_gliding_ ? board_scroll_target_x_ : board_scroll_x_;
+  constexpr float kEps = 6.0f;
+
+  const PedalCardLayout* target_card = nullptr;
+  float target_scroll = ref_scroll;
+  if (dir > 0) {
+    for (const auto& card : layout_.visible_cards) {
+      const float cx = compute_board_center_scroll(card.slot_uid);
+      if (cx > ref_scroll + kEps) {
+        target_card = &card;
+        target_scroll = cx;
+        break;
+      }
+    }
+    if (!target_card) {
+      const auto& last_card = layout_.visible_cards.back();
+      if (selected_slot_uid_ != last_card.slot_uid) {
+        target_card = &last_card;
+        target_scroll = compute_board_center_scroll(last_card.slot_uid);
+      }
+    }
+  } else {
+    for (auto it = layout_.visible_cards.rbegin(); it != layout_.visible_cards.rend(); ++it) {
+      const float cx = compute_board_center_scroll(it->slot_uid);
+      if (cx < ref_scroll - kEps) {
+        target_card = &(*it);
+        target_scroll = cx;
+        break;
+      }
+    }
+    if (!target_card) {
+      const auto& first_card = layout_.visible_cards.front();
+      if (selected_slot_uid_ != first_card.slot_uid) {
+        target_card = &first_card;
+        target_scroll = compute_board_center_scroll(first_card.slot_uid);
+      }
+    }
+  }
+
+  if (!target_card) return false;
+
+  selected_slot_uid_ = target_card->slot_uid;
+  last_anchor_uid_ = target_card->slot_uid;
+  selected_uids_ = {target_card->slot_uid};
+  active_zone_ = zone_of_slot(target_card->slot_uid);
+  glide_board_to(target_scroll, true);
+  ensure_selected_tile_visible();
+  return true;
+}
+
 void UiRenderer::ensure_card_visible_in_board(int32_t uid, bool center_card, bool animate) {
   if (board_max_scroll_ <= 0.5f) {
     board_scroll_x_ = 0.0f;
@@ -13299,19 +13353,19 @@ uint8_t UiRenderer::resolve_amp_auto_finish_idx(const dsp::ChainSlotState& slot)
   const auto finish_from_factory_cat = [](assets::AssetCategory cat) -> uint8_t {
     switch (cat) {
       case assets::AssetCategory::kDist: return kAmpFinishOxblood;
-      case assets::AssetCategory::kCrunch: return kAmpFinishAmber;
-      case assets::AssetCategory::kLead: return kAmpFinishCobalt;
+      case assets::AssetCategory::kCrunch: return kAmpFinishEmerald;
+      case assets::AssetCategory::kLead: return kAmpFinishAmber;
       case assets::AssetCategory::kSpecial: return kAmpFinishPlum;
       case assets::AssetCategory::kClean:
-      default: return kAmpFinishEmerald;
+      default: return kAmpFinishCobalt;
     }
   };
   const auto finish_from_preset_rank = [](int rank) -> uint8_t {
     switch (rank) {
       case 0: return kAmpFinishOxblood;
-      case 1: return kAmpFinishAmber;
-      case 2: return kAmpFinishCobalt;
-      case 3: return kAmpFinishEmerald;
+      case 1: return kAmpFinishEmerald;
+      case 2: return kAmpFinishAmber;
+      case 3: return kAmpFinishCobalt;
       case 4: return kAmpFinishPlum;
       default: return kAmpFinishGraphite;
     }
@@ -19645,9 +19699,17 @@ void UiRenderer::draw_menu_popup(BLContext& ctx) {
       rows.push_back({"AMP COLOR", 0, -1, false, false, false, {}, true, 0u, -1, {}});
       rows.push_back({"Auto (Match Tone)", 32, kAmpFinishAuto, sl_color->color_idx == kAmpFinishAuto,
                       false, false, {}, false, auto_dot, -1, {}});
-      for (uint8_t fi = kAmpFinishOxblood; fi <= kAmpFinishPlum; ++fi) {
+      static constexpr uint8_t kToneMenuOrder[5] = {
+          kAmpFinishOxblood,
+          kAmpFinishEmerald,
+          kAmpFinishAmber,
+          kAmpFinishCobalt,
+          kAmpFinishPlum,
+      };
+      for (size_t i = 0; i < 5; ++i) {
+        const uint8_t fi = kToneMenuOrder[i];
         rows.push_back({amp_tone_finish_label(fi), 32, static_cast<int>(fi),
-                        sl_color->color_idx == fi, false, fi == kAmpFinishOxblood,
+                        sl_color->color_idx == fi, false, i == 0,
                         {}, false, amp_tone_finish(fi).dot, -1, {}});
       }
       rows.push_back({amp_tone_finish_label(kAmpFinishGraphite), 32, kAmpFinishGraphite,
@@ -36747,11 +36809,35 @@ bool UiRenderer::on_scroll(float x, float y, float dx, float dy, uint32_t mods) 
     }
   }
   }
-  // Mouse wheel over the continuous stage smoothly glides horizontally!
+  // Mouse wheel over the continuous stage snaps cleanly from module to module
   if (active_overlay_ == OverlayKind::kNone && layout_.editor_canvas.contains(x, y) &&
       board_max_scroll_ > 0.5f && std::abs(dy) > 1.0e-4f) {
-    const float base = board_scroll_gliding_ ? board_scroll_target_x_ : board_scroll_x_;
-    glide_board_to(base - dy * 72.0f, true);
+    const uint64_t now_ms = now_steady_ms();
+    if (board_wheel_last_ev_ms_ != 0u && now_ms > board_wheel_last_ev_ms_ &&
+        (now_ms - board_wheel_last_ev_ms_) > 180u) {
+      board_wheel_accum_ = 0.0f;
+    }
+    if ((dy > 0.0f && board_wheel_accum_ < 0.0f) ||
+        (dy < 0.0f && board_wheel_accum_ > 0.0f)) {
+      board_wheel_accum_ = 0.0f;
+    }
+    board_wheel_last_ev_ms_ = now_ms;
+    board_wheel_accum_ += dy;
+    constexpr float kSnapWheelThresh = 0.45f;
+    constexpr uint64_t kSnapCooldownMs = 85u;
+    if (std::abs(board_wheel_accum_) >= kSnapWheelThresh) {
+      const int dir = (board_wheel_accum_ < 0.0f) ? 1 : -1;
+      const bool reversed = (board_wheel_last_dir_ != 0 && dir != board_wheel_last_dir_);
+      if (reversed || board_wheel_last_step_ms_ == 0u || now_ms < board_wheel_last_step_ms_ ||
+          (now_ms - board_wheel_last_step_ms_) >= kSnapCooldownMs) {
+        board_wheel_accum_ = 0.0f;
+        board_wheel_last_step_ms_ = now_ms;
+        board_wheel_last_dir_ = dir;
+        step_board_module_snap(dir);
+      } else {
+        board_wheel_accum_ = 0.0f;
+      }
+    }
     return true;
   }
   return false;

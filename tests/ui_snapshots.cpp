@@ -2797,7 +2797,7 @@ int main(int argc, char** argv) {
     ui.compute_layout_only();
     if (!render_png(ui, out_dir / "10_amp_color_submenu.png")) return 1;
 
-    // Click "Emerald (Clean)" row (action_kind=32, item_index=4)
+    // Click "Emerald (Crunch)" row (action_kind=32, item_index=4)
     const rt_amp::ui::UiMenuItemHit* emerald_row = nullptr;
     for (const auto& mi : ui.layout().menu_items) {
       if (mi.action_kind == 32 && mi.item_index == 4) {
@@ -2806,7 +2806,7 @@ int main(int argc, char** argv) {
       }
     }
     if (!emerald_row) {
-      std::fprintf(stderr, "Emerald (Clean) row missing in amp color submenu!\n");
+      std::fprintf(stderr, "Emerald (Crunch) row missing in amp color submenu!\n");
       return 1;
     }
     ui.on_pointer_down(emerald_row->rect.x + emerald_row->rect.w * 0.5f,
@@ -4208,10 +4208,19 @@ int main(int argc, char** argv) {
     CHECK(ui.board_max_scroll() > 120.0f);
     CHECK(!ui.layout().board_scrubber_track.empty());
     CHECK(!ui.layout().board_scrubber_thumb.empty());
-    // Test plain vertical mouse-wheel horizontal glide over empty stage background
+    // Test vertical mouse-wheel module-to-module snap over stage background
+    ui.select_slot_uid(ui.layout().visible_cards.front().slot_uid);
+    ui.set_board_scroll(0.0f);
+    const int32_t pre_snap_uid = ui.selected_slot_uid();
     CHECK(ui.on_scroll(ui.layout().editor_canvas.x + 20.0f,
                        ui.layout().editor_canvas.y + 42.0f, 0.0f, -2.0f, 0u));
-    CHECK(ui.board_scroll_target() > 20.0f);
+    const float snapped_right = ui.board_scroll_target();
+    CHECK(snapped_right > 20.0f);
+    CHECK(ui.selected_slot_uid() != pre_snap_uid);
+    // Reversing wheel direction immediately snaps back left without waiting for cooldown
+    CHECK(ui.on_scroll(ui.layout().editor_canvas.x + 20.0f,
+                       ui.layout().editor_canvas.y + 42.0f, 0.0f, 2.0f, 0u));
+    CHECK(ui.board_scroll_target() < snapped_right - 10.0f);
     // Test Slim Neutral Scrubber click & drag
     ui.set_board_scroll(0.0f);
     {
