@@ -151,10 +151,6 @@ inline constexpr uint32_t kAmber = 0xFFD4A017;
 inline constexpr uint32_t kAmberBg = 0x33D4A017;
 inline constexpr uint32_t kAmberBorder = 0x80D4A017;
 
-inline constexpr uint32_t kOrange = 0xFFE89143;
-inline constexpr uint32_t kOrangeBg = 0x33E89143;
-inline constexpr uint32_t kOrangeBorder = 0x80E89143;
-
 inline constexpr uint32_t kPurple = 0xFFB08CF2;
 inline constexpr uint32_t kSpecial = 0xFFB08CF2;
 inline constexpr uint32_t kPurpleBg = 0x33B08CF2;
@@ -169,7 +165,7 @@ inline constexpr uint32_t kRedLed = 0xFFE5484D;
 // Calm desaturated studio category dots (Option C grouped preset sidebar)
 inline constexpr uint32_t kDotDist = 0xFFC96A6E;
 inline constexpr uint32_t kDotCrunch = 0xFF5AA87A;
-inline constexpr uint32_t kDotLead = 0xFFDF873E;
+inline constexpr uint32_t kDotLead = 0xFFC59B43;
 inline constexpr uint32_t kDotClean = 0xFF6D8FE8;
 inline constexpr uint32_t kDotSpecial = 0xFF9B85C9;
 
@@ -539,7 +535,7 @@ inline const char* amp_tone_finish_label(uint8_t finish_idx) noexcept {
   switch (finish_idx) {
     case kAmpFinishOxblood: return "Oxblood (Distortion)";
     case kAmpFinishEmerald: return "Emerald (Crunch)";
-    case kAmpFinishAmber: return "Burnt Orange (Lead)";
+    case kAmpFinishAmber: return "Amber (Lead)";
     case kAmpFinishCobalt: return "Cobalt (Clean)";
     case kAmpFinishPlum: return "Plum (Special)";
     case kAmpFinishGraphite:
@@ -554,11 +550,11 @@ inline AmpToneFinish amp_tone_finish(uint8_t finish_idx) noexcept {
               0x33DE8086u, 0x0E9E3840u, 0x47DC7278u,
               0xFFB8545Au, 0xFFE2787Fu, 0xFFEB9CA1u,
               0x30C96A6Eu, 0x7AE2787Fu, 0xFFF0A4A9u, colors::kDotDist};
-    case kAmpFinishAmber:    // Lead (Burnt Orange)
-      return {0xFF4A3324u, 0xFF3B281Cu, 0xFF2D1E15u, 0xFF231710u,
-              0x38EE9548u, 0x0EC26220u, 0x47E88D40u,
-              0xFFC96E28u, 0xFFEC964Au, 0xFFF4B376u,
-              0x33DF873Eu, 0x80EC964Au, 0xFFF6BE88u, colors::kDotLead};
+    case kAmpFinishAmber:    // Lead (Amber)
+      return {0xFF44392Cu, 0xFF362D23u, 0xFF29221Bu, 0xFF211B16u,
+              0x33E0B662u, 0x0EA87C2Eu, 0x47DCB256u,
+              0xFFB58932u, 0xFFDBB056u, 0xFFE6C67Du,
+              0x30C59B43u, 0x7ADBB056u, 0xFFE8CA82u, colors::kDotLead};
     case kAmpFinishCobalt:   // Clean (Blue)
       return {0xFF2E3849u, 0xFF242C3Au, 0xFF1C232Eu, 0xFF161C25u,
               0x3682A8FAu, 0x0E3E6CD4u, 0x47769EF8u,
@@ -616,7 +612,7 @@ inline CategoryStyle category_style(assets::AssetCategory cat) noexcept {
     case assets::AssetCategory::kCrunch:
       return {"Crunch", colors::kGreen, colors::kGreenBg, colors::kGreenBorder, colors::kDotCrunch};
     case assets::AssetCategory::kLead:
-      return {"Lead", colors::kOrange, colors::kOrangeBg, colors::kOrangeBorder, colors::kDotLead};
+      return {"Lead", colors::kAmber, colors::kAmberBg, colors::kAmberBorder, colors::kDotLead};
     case assets::AssetCategory::kSpecial:
       return {"Special", colors::kSpecial, colors::kPurpleBg, colors::kPurpleBorder, colors::kDotSpecial};
     case assets::AssetCategory::kClean:
