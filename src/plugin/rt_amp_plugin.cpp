@@ -204,13 +204,12 @@ const char* delay_sync_label(int idx) noexcept {
 }
 
 const char* delay_mode_label(int idx) noexcept {
-  switch (std::clamp(idx, 0, 5)) {
+  switch (std::clamp(idx, 0, 4)) {
     case 0: return "Digital";
     case 1: return "Tape";
     case 2: return "Analog";
     case 3: return "Dual Tap";
-    case 4: return "Reverse";
-    default: return "Crystal";
+    default: return "Reverse";
   }
 }
 
@@ -924,6 +923,8 @@ class RtAmpPlugin final : public ui::UiHostBridge {
       out.community_modal = comm_modal_;
       out.community_logged_in = comm_session_.is_authenticated();
       out.community_auth_busy = comm_auth_busy_;
+      out.community_user_id = comm_session_.user_id;
+      out.community_is_admin = comm_session_.is_admin;
       out.community_handle = comm_session_.handle;
       out.community_display_name = comm_session_.display_name;
       out.community_bio = comm_session_.bio;
@@ -8961,6 +8962,88 @@ class RtAmpPlugin final : public ui::UiHostBridge {
     });
   }
 
+  void community_delete_rig(const std::string& rig_id) override {
+    if (rig_id.empty()) return;
+    uint64_t auth_gen = 0;
+    {
+      std::lock_guard<std::mutex> lk(comm_mutex_);
+      if (!comm_session_.is_authenticated()) {
+        comm_modal_ = 2;
+        comm_toast_ = "Sign in to delete a rig.";
+        request_ui_redraw();
+        return;
+      }
+      auth_gen = comm_auth_gen_;
+    }
+    spawn_t3k_worker(114, [this, rig_id, auth_gen](
+                              const std::shared_ptr<std::atomic<bool>>& cancel) {
+      std::string token;
+      ensure_fresh_community_token(token, auth_gen, cancel.get(), /*open_signin_on_expire=*/true);
+      if (token.empty()) {
+        if (!cancel->load(std::memory_order_acquire)) {
+          std::lock_guard<std::mutex> lk(comm_mutex_);
+          comm_modal_ = 2;
+          comm_toast_ = "Sign in to delete a rig.";
+          request_ui_redraw();
+        }
+        return;
+      }
+      std::string err;
+      int status_code = 0;
+      bool ok = assets::CommunityClient::delete_rig(
+          assets::CommunityClient::default_endpoints(), token, rig_id, &err, cancel.get(), {},
+          &status_code);
+      if (!ok && status_code == 401 &&
+          refresh_community_token_on_401(token, auth_gen, cancel.get(), /*open_signin_on_expire=*/true)) {
+        err.clear();
+        ok = assets::CommunityClient::delete_rig(
+            assets::CommunityClient::default_endpoints(), token, rig_id, &err, cancel.get(), {},
+            &status_code);
+      }
+      if (cancel->load(std::memory_order_acquire)) return;
+      bool should_exit_audition = false;
+      {
+        std::lock_guard<std::mutex> lk(comm_mutex_);
+        if (!ok && status_code == 401) {
+          comm_modal_ = 2;
+          comm_toast_ = "Sign in to delete a rig.";
+        } else if (ok) {
+          auto erase_by_id = [&](std::vector<assets::CommunityRigItem>& vec) -> bool {
+            const size_t before = vec.size();
+            vec.erase(std::remove_if(vec.begin(), vec.end(),
+                                     [&](const assets::CommunityRigItem& it) { return it.id == rig_id; }),
+                      vec.end());
+            return vec.size() != before;
+          };
+          if (erase_by_id(comm_items_)) {
+            comm_total_ = std::max(0, comm_total_ - 1);
+            ++comm_items_rev_;
+          }
+          if (erase_by_id(comm_profile_.rigs.items)) {
+            comm_profile_.rigs_count = std::max(0, comm_profile_.rigs_count - 1);
+          }
+          erase_by_id(comm_profile_favorites_);
+          if (comm_detail_rig_.id == rig_id) {
+            comm_detail_rig_ = assets::CommunityRigItem{};
+            comm_view_ = 0;
+          }
+          if (comm_auditioning_ && comm_audition_rig_id_ == rig_id) {
+            should_exit_audition = true;
+          }
+          comm_modal_ = 0;
+          comm_toast_ = "Rig deleted";
+        } else {
+          comm_modal_ = 0;
+          comm_toast_ = err.empty() ? "Could not delete rig" : err;
+        }
+      }
+      if (should_exit_audition) {
+        community_exit_audition();
+      }
+      request_ui_redraw();
+    });
+  }
+
   void community_open_publish_modal() override {
     {
       std::lock_guard<std::mutex> lk(comm_mutex_);
@@ -10540,7 +10623,7 @@ class RtAmpPlugin final : public ui::UiHostBridge {
         return false;
       }
       case ParamUnit::kDelayMode: {
-        for (int k = 0; k <= 5; ++k) {
+        for (int k = 0; k <= 4; ++k) {
           if (equals_ascii_icase(p, len, delay_mode_label(k))) {
             *out_value = static_cast<double>(k);
             return true;

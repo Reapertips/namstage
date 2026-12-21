@@ -3115,8 +3115,9 @@ std::string rail_tile_subtitle(const dsp::ChainSlotState& s, const UiSnapshot& s
     case dsp::ModuleType::kNamPedal:
       return custom.empty() ? "NAM" : clean_stem_name(custom);
     case dsp::ModuleType::kDelay: {
-      static constexpr const char* kD[6] = {"Digital", "Tape", "Analog", "Dual Tap", "Reverse", "Crystal"};
-      return kD[std::clamp(s.mode, 0, 5)];
+      static constexpr const char* kD[5] = {"Digital", "Tape", "Analog", "Dual Tap", "Reverse"};
+      const int dm = (s.mode >= 0 && s.mode <= 4) ? s.mode : 0;
+      return kD[dm];
     }
     case dsp::ModuleType::kReverb: {
       if (s.seg == 1) {
@@ -6815,7 +6816,6 @@ void UiRenderer::build_layout() {
         } else if (slot.type == dsp::ModuleType::kDelay && pidx == dsp::slot_param::kDelayMod) {
           if (slot.mode == 1) label_ovr = "Wow";
           else if (slot.mode == 2) label_ovr = "Chorus";
-          else if (slot.mode == 5) label_ovr = "Crystal";
           else label_ovr = "Mod";
         } else if (slot.type == dsp::ModuleType::kDelay && ki == 4u) {
           punit = "hpf_off";
@@ -16661,7 +16661,6 @@ void UiRenderer::compute_hover_tooltip(std::string& out_title, std::string& out_
         else if (lbl == "Feedback") out_desc = "Number of repeats before echoes fade out";
         else if (lbl == "Wow") out_desc = "Tape wow, flutter, and motor pitch drift";
         else if (lbl == "Chorus") out_desc = "Analog BBD chorus and vibrato modulation on repeats";
-        else if (lbl == "Crystal") out_desc = "Silky diffused +1 octave crystal chime halo on delay repeats";
         else if (lbl == "Mod") out_desc = "Subtle stereo pitch modulation on repeats";
         else if (lbl == "Low Cut") out_desc = "Thin out muddy bass on echoes";
         else out_desc = "Darken bright repeats so they sit behind your playing";
@@ -19793,7 +19792,7 @@ void UiRenderer::draw_menu_popup(BLContext& ctx) {
 }
 
 void UiRenderer::draw_modal(BLContext& ctx) {
-  ctx.fill_rect(BLRect(0.0f, 0.0f, layout_.width, layout_.height), rgba(0xAD0F0E0Du));
+  ctx.fill_rect(BLRect(0.0f, 0.0f, layout_.width, layout_.height), rgba(0x9C0A0908u));
 
   const bool is_blank_confirm = (active_overlay_ == OverlayKind::kNewBlankConfirmModal);
   const bool is_restore_confirm = (active_overlay_ == OverlayKind::kRestoreFactoryConfirmModal);
@@ -19819,16 +19818,21 @@ void UiRenderer::draw_modal(BLContext& ctx) {
   const bool is_knob_val = (active_overlay_ == OverlayKind::kKnobValueModal);
   sync_sidebar_section_order();
   const size_t upd_notes_n = std::min<size_t>(snap_.update_release_notes.size(), 5u);
-  const float upd_h = 236.0f + static_cast<float>(std::max<size_t>(1u, upd_notes_n)) * 22.0f;
+  const float upd_h = 244.0f + static_cast<float>(std::max<size_t>(1u, upd_notes_n)) * 22.0f;
   const float mw = is_about_modal
                        ? 508.0f
                        : (is_update_modal
                               ? 460.0f
                               : (is_t3k_new_rig_confirm
-                                     ? 440.0f
-                                     : (is_knob_val ? 340.0f
-                                                    : ((is_full_rig_drop || is_save) ? 420.0f : 400.0f))));
-  float save_h = 286.0f;
+                                     ? 444.0f
+                                     : (is_knob_val
+                                            ? 344.0f
+                                            : (is_save
+                                                   ? 434.0f
+                                                   : ((is_full_rig_drop || is_dirty_preset_switch)
+                                                          ? 426.0f
+                                                          : 406.0f)))));
+  float save_h = 296.0f;
   if (is_save) {
     int sec_rows = 1;
     float sim_x = 20.0f;
@@ -19845,36 +19849,90 @@ void UiRenderer::draw_modal(BLContext& ctx) {
       }
       sim_x += cw + 6.0f;
     }
-    const float new_cw = 66.0f;
-    if (sim_x + new_cw > sim_max_x && sim_x > 22.0f) {
-      ++sec_rows;
-    }
     sec_rows = std::clamp(sec_rows, 1, 4);
-    save_h = 224.0f + static_cast<float>(sec_rows) * 32.0f;
+    save_h = 240.0f + static_cast<float>(sec_rows) * 32.0f;
   }
   const float mh = is_update_modal
                        ? upd_h
                        : (is_about_modal
-                              ? 338.0f
+                              ? 344.0f
                               : (is_full_rig_drop
-                                     ? 194.0f
+                                     ? 202.0f
                                      : (is_t3k_new_rig_confirm
-                                            ? 186.0f
-                                            : ((is_blank_confirm || is_restore_confirm ||
-                                                is_delete_sec_confirm)
-                                                   ? 156.0f
-                                                   : (is_save ? save_h : 168.0f)))));
+                                            ? 194.0f
+                                            : (is_dirty_preset_switch
+                                                   ? 168.0f
+                                                   : ((is_blank_confirm || is_restore_confirm ||
+                                                       is_delete_sec_confirm)
+                                                          ? 162.0f
+                                                          : (is_save ? save_h : 174.0f))))));
   const float mx = (layout_.width - mw) * 0.5f;
   const float my = (layout_.height - mh) * 0.5f;
   layout_.modal_box_rect = {mx, my, mw, mh};
   layout_.modal_remember_chk_btn = {};
   layout_.modal_close_btn = {};
 
-  ctx.fill_round_rect(BLRoundRect(mx + 2.0f, my + 8.0f, mw, mh, 12.0f), rgba(colors::kShadowDark));
-  ctx.fill_round_rect(BLRoundRect(mx, my, mw, mh, 12.0f), rgba(colors::kPop));
-  ctx.set_stroke_width(1.0);
-  ctx.stroke_round_rect(BLRoundRect(mx + 0.5f, my + 0.5f, mw - 1.0f, mh - 1.0f, 12.0f),
-                        rgba(colors::kPopLine));
+  // Cohesive macOS double-ring smoked glass modal surface (matching right-click context menu)
+  {
+    struct ModalShadowLayer {
+      float spread;
+      float dy;
+      uint32_t col;
+    };
+    constexpr ModalShadowLayer kModalShadows[6] = {
+        {18.0f, 14.0f, 0x0A000000u},
+        {13.0f, 10.0f, 0x10000000u},
+        {9.0f,  7.0f,  0x18000000u},
+        {5.5f,  4.2f,  0x22000000u},
+        {3.0f,  2.2f,  0x30000000u},
+        {1.2f,  1.0f,  0x42000000u},
+    };
+    constexpr float kModalR = 12.0f;
+    for (const auto& sh : kModalShadows) {
+      ctx.fill_round_rect(BLRoundRect(mx - sh.spread * 0.5f, my + sh.dy - sh.spread * 0.35f,
+                                      mw + sh.spread, mh + sh.spread, kModalR + sh.spread * 0.45f),
+                          rgba(sh.col));
+    }
+    ctx.set_stroke_width(1.0);
+    ctx.stroke_round_rect(BLRoundRect(mx - 0.5f, my - 0.5f, mw + 1.0f, mh + 1.0f, kModalR + 0.5f),
+                          rgba(0xE6000000u));
+    ctx.fill_round_rect(BLRoundRect(mx, my, mw, mh, kModalR), rgba(0xEB1C1B1Au));
+    ctx.stroke_round_rect(BLRoundRect(mx + 0.5f, my + 0.5f, mw - 1.0f, mh - 1.0f, kModalR),
+                          rgba(0x2BFFFFFFu));
+  }
+
+  auto draw_footer_sep = [&](float sep_y) {
+    ctx.fill_rect(BLRect(mx + 1.0f, sep_y, mw - 2.0f, 1.0f), rgba(0x16FFFFFFu));
+  };
+  auto draw_btn_secondary = [&](const UiRect& r, const char* lbl) {
+    const bool hov = r.contains(hover_x_, hover_y_);
+    ctx.fill_round_rect(BLRoundRect(r.x, r.y, r.w, r.h, 7.0f),
+                        rgba(hov ? 0x22FFFFFFu : 0x10FFFFFFu));
+    ctx.set_stroke_width(1.0);
+    ctx.stroke_round_rect(BLRoundRect(r.x + 0.5f, r.y + 0.5f, r.w - 1.0f, r.h - 1.0f, 7.0f),
+                          rgba(hov ? 0x38FFFFFFu : 0x1FFFFFFFu));
+    draw_text_line(ctx, r.x + r.w * 0.5f, r.y + r.h * 0.5f, lbl, 12.0f, 500,
+                   hov ? colors::kText : colors::kSoft, 0);
+  };
+  auto draw_btn_primary = [&](const UiRect& r, const char* lbl) {
+    const bool hov = r.contains(hover_x_, hover_y_);
+    ctx.fill_round_rect(BLRoundRect(r.x, r.y, r.w, r.h, 7.0f),
+                        rgba(hov ? 0x565B8DEFu : 0x3E5B8DEFu));
+    ctx.set_stroke_width(1.0);
+    ctx.stroke_round_rect(BLRoundRect(r.x + 0.5f, r.y + 0.5f, r.w - 1.0f, r.h - 1.0f, 7.0f),
+                          rgba(hov ? 0xCC79A4F8u : 0x995B8DEFu));
+    draw_text_line(ctx, r.x + r.w * 0.5f, r.y + r.h * 0.5f, lbl, 12.0f, 600, 0xFFF5F8FFu, 0);
+  };
+  auto draw_btn_danger = [&](const UiRect& r, const char* lbl) {
+    const bool hov = r.contains(hover_x_, hover_y_);
+    ctx.fill_round_rect(BLRoundRect(r.x, r.y, r.w, r.h, 7.0f),
+                        rgba(hov ? 0x44F06A6Au : 0x26F06A6Au));
+    ctx.set_stroke_width(1.0);
+    ctx.stroke_round_rect(BLRoundRect(r.x + 0.5f, r.y + 0.5f, r.w - 1.0f, r.h - 1.0f, 7.0f),
+                          rgba(hov ? 0xB8F06A6Au : 0x6EF06A6Au));
+    draw_text_line(ctx, r.x + r.w * 0.5f, r.y + r.h * 0.5f, lbl, 12.0f, 600,
+                   hov ? 0xFFFFB2B2u : colors::kRedText, 0);
+  };
 
   if (is_update_modal) {
     // Stage Horizon vector icon
@@ -19913,8 +19971,8 @@ void UiRenderer::draw_modal(BLContext& ctx) {
     const bool hov_x = layout_.modal_close_btn.contains(hover_x_, hover_y_);
     if (hov_x) {
       ctx.fill_round_rect(BLRoundRect(layout_.modal_close_btn.x, layout_.modal_close_btn.y,
-                                      layout_.modal_close_btn.w, layout_.modal_close_btn.h, 5.0f),
-                          rgba(colors::kHoverRow));
+                                      layout_.modal_close_btn.w, layout_.modal_close_btn.h, 6.0f),
+                          rgba(0x1EFFFFFFu));
     }
     const float xcx = layout_.modal_close_btn.x + layout_.modal_close_btn.w * 0.5f;
     const float xcy = layout_.modal_close_btn.y + layout_.modal_close_btn.h * 0.5f;
@@ -19926,7 +19984,7 @@ void UiRenderer::draw_modal(BLContext& ctx) {
                     rgba(hov_x ? colors::kText : colors::kMuted));
 
     // Divider under header
-    ctx.fill_rect(BLRect(mx + 20.0f, my + 54.0f, mw - 40.0f, 1.0f), rgba(colors::kBorderSubtle));
+    ctx.fill_rect(BLRect(mx + 20.0f, my + 54.0f, mw - 40.0f, 1.0f), rgba(0x18FFFFFFu));
 
     // WHAT'S NEW
     draw_micro_text_line(ctx, mx + 20.0f, my + 74.0f, "WHAT'S NEW", 10.0f, 700, colors::kMuted, -1);
@@ -19948,11 +20006,11 @@ void UiRenderer::draw_modal(BLContext& ctx) {
     // Universal installer info box
     const UiRect info_r{mx + 20.0f, ny + 8.0f, mw - 40.0f, 52.0f};
     ctx.fill_round_rect(BLRoundRect(info_r.x, info_r.y, info_r.w, info_r.h, 8.0f),
-                        rgba(colors::kControlBg));
+                        rgba(0x7010100Fu));
     ctx.set_stroke_width(1.0);
     ctx.stroke_round_rect(BLRoundRect(info_r.x + 0.5f, info_r.y + 0.5f, info_r.w - 1.0f,
                                       info_r.h - 1.0f, 8.0f),
-                          rgba(colors::kBorderSubtle));
+                          rgba(0x1AFFFFFFu));
     const float icx = info_r.x + 18.0f;
     const float icy = info_r.y + info_r.h * 0.5f;
     ctx.set_stroke_width(1.2);
@@ -19971,17 +20029,17 @@ void UiRenderer::draw_modal(BLContext& ctx) {
                    "Close your DAW before installing.", 12.0f, 400, colors::kMuted, -1,
                    info_r.w - 44.0f);
 
-    // Footer: Check automatically checkbox | Later | Download Installer
-    const float foot_y = my + mh - 48.0f;
+    draw_footer_sep(my + mh - 56.0f);
+    const float foot_y = my + mh - 43.0f;
     const UiRect chk_hit{mx + 20.0f, foot_y + 3.0f, 152.0f, 24.0f};
     layout_.modal_remember_chk_btn = chk_hit;
     const UiRect chk_box{mx + 20.0f, foot_y + 7.0f, 16.0f, 16.0f};
     ctx.fill_round_rect(BLRoundRect(chk_box.x, chk_box.y, chk_box.w, chk_box.h, 4.0f),
-                        rgba(snap_.update_auto_check ? colors::kAccBg : colors::kControlBg));
+                        rgba(snap_.update_auto_check ? 0x365B8DEFu : 0x12FFFFFFu));
     ctx.set_stroke_width(1.0);
     ctx.stroke_round_rect(BLRoundRect(chk_box.x + 0.5f, chk_box.y + 0.5f, chk_box.w - 1.0f,
                                       chk_box.h - 1.0f, 4.0f),
-                          rgba(snap_.update_auto_check ? colors::kAccBorder : colors::kBorderMid));
+                          rgba(snap_.update_auto_check ? 0x995B8DEFu : 0x26FFFFFFu));
     if (snap_.update_auto_check) {
       draw_icon_check(ctx, chk_box.x + 2.5f, chk_box.y + 2.5f, 11.0f, colors::kAcc2);
     }
@@ -19994,26 +20052,8 @@ void UiRenderer::draw_modal(BLContext& ctx) {
     layout_.modal_cancel_btn = {mx + mw - 234.0f, foot_y, 72.0f, 30.0f};
     layout_.modal_confirm_btn = {mx + mw - 154.0f, foot_y, 134.0f, 30.0f};
 
-    const bool hov_later = layout_.modal_cancel_btn.contains(hover_x_, hover_y_);
-    ctx.fill_round_rect(BLRoundRect(layout_.modal_cancel_btn.x, layout_.modal_cancel_btn.y,
-                                    layout_.modal_cancel_btn.w, layout_.modal_cancel_btn.h, 6.0f),
-                        rgba(hov_later ? colors::kSel : colors::kControlBg));
-    ctx.stroke_round_rect(BLRoundRect(layout_.modal_cancel_btn.x + 0.5f,
-                                      layout_.modal_cancel_btn.y + 0.5f,
-                                      layout_.modal_cancel_btn.w - 1.0f,
-                                      layout_.modal_cancel_btn.h - 1.0f, 6.0f),
-                          rgba(colors::kBorderMid));
-    draw_text_line(ctx, layout_.modal_cancel_btn.x + layout_.modal_cancel_btn.w * 0.5f,
-                   layout_.modal_cancel_btn.y + layout_.modal_cancel_btn.h * 0.5f, "Later", 12.5f,
-                   500, colors::kText, 0);
-
-    const bool hov_dl = layout_.modal_confirm_btn.contains(hover_x_, hover_y_);
-    ctx.fill_round_rect(BLRoundRect(layout_.modal_confirm_btn.x, layout_.modal_confirm_btn.y,
-                                    layout_.modal_confirm_btn.w, layout_.modal_confirm_btn.h, 6.0f),
-                        rgba(hov_dl ? 0xFF6E9CF8u : 0xFF5B8DEFu));
-    draw_text_line(ctx, layout_.modal_confirm_btn.x + layout_.modal_confirm_btn.w * 0.5f,
-                   layout_.modal_confirm_btn.y + layout_.modal_confirm_btn.h * 0.5f,
-                   "Download Installer", 12.5f, 600, colors::kOnAccent, 0);
+    draw_btn_secondary(layout_.modal_cancel_btn, "Later");
+    draw_btn_primary(layout_.modal_confirm_btn, "Download Installer");
     return;
   }
 
@@ -20038,11 +20078,11 @@ void UiRenderer::draw_modal(BLContext& ctx) {
     const float pill_w = measure_text(ver_pill.c_str(), 11.2f, 600) + 16.0f;
     const UiRect pill_r{title_x + title_w + 10.0f, my + 18.0f, pill_w, 22.0f};
     ctx.fill_round_rect(BLRoundRect(pill_r.x, pill_r.y, pill_r.w, pill_r.h, 11.0f),
-                        rgba(colors::kControlBg));
+                        rgba(0x14FFFFFFu));
     ctx.set_stroke_width(1.0);
     ctx.stroke_round_rect(BLRoundRect(pill_r.x + 0.5f, pill_r.y + 0.5f, pill_r.w - 1.0f,
                                       pill_r.h - 1.0f, 11.0f),
-                          rgba(colors::kBorderMid));
+                          rgba(0x24FFFFFFu));
     draw_text_line(ctx, pill_r.x + pill_r.w * 0.5f, pill_r.y + pill_r.h * 0.5f, ver_pill.c_str(),
                    11.2f, 600, colors::kSoft, 0);
 
@@ -20050,8 +20090,8 @@ void UiRenderer::draw_modal(BLContext& ctx) {
     const bool hov_x = layout_.modal_close_btn.contains(hover_x_, hover_y_);
     if (hov_x) {
       ctx.fill_round_rect(BLRoundRect(layout_.modal_close_btn.x, layout_.modal_close_btn.y,
-                                      layout_.modal_close_btn.w, layout_.modal_close_btn.h, 5.0f),
-                          rgba(colors::kHoverRow));
+                                      layout_.modal_close_btn.w, layout_.modal_close_btn.h, 6.0f),
+                          rgba(0x1EFFFFFFu));
     }
     const float xcx = layout_.modal_close_btn.x + layout_.modal_close_btn.w * 0.5f;
     const float xcy = layout_.modal_close_btn.y + layout_.modal_close_btn.h * 0.5f;
@@ -20062,7 +20102,7 @@ void UiRenderer::draw_modal(BLContext& ctx) {
     ctx.stroke_line(BLLine(xcx + 4.0f, xcy - 4.0f, xcx - 4.0f, xcy + 4.0f),
                     rgba(hov_x ? colors::kText : colors::kMuted));
 
-    ctx.fill_rect(BLRect(mx + 20.0f, my + 54.0f, mw - 40.0f, 1.0f), rgba(colors::kBorderSubtle));
+    ctx.fill_rect(BLRect(mx + 20.0f, my + 54.0f, mw - 40.0f, 1.0f), rgba(0x18FFFFFFu));
 
     const float text_w = mw - 40.0f;
     draw_text_line(ctx, mx + 20.0f, my + 74.0f,
@@ -20086,11 +20126,11 @@ void UiRenderer::draw_modal(BLContext& ctx) {
 
     const UiRect notice_r{mx + 20.0f, my + 196.0f, mw - 40.0f, 74.0f};
     ctx.fill_round_rect(BLRoundRect(notice_r.x, notice_r.y, notice_r.w, notice_r.h, 8.0f),
-                        rgba(colors::kControlBg));
+                        rgba(0x7010100Fu));
     ctx.set_stroke_width(1.0);
     ctx.stroke_round_rect(BLRoundRect(notice_r.x + 0.5f, notice_r.y + 0.5f, notice_r.w - 1.0f,
                                       notice_r.h - 1.0f, 8.0f),
-                          rgba(colors::kBorderSubtle));
+                          rgba(0x1AFFFFFFu));
     draw_text_line(ctx, notice_r.x + 12.0f, notice_r.y + 17.0f,
                    "Provided \"AS IS\" without warranty of any kind. Always verify output levels.",
                    11.0f, 400, colors::kSoft, -1, notice_r.w - 24.0f);
@@ -20101,33 +20141,16 @@ void UiRenderer::draw_modal(BLContext& ctx) {
                    "Steinberg Media Technologies GmbH (VST), or Cockos Inc. (REAPER).",
                    11.0f, 400, colors::kMuted, -1, notice_r.w - 24.0f);
 
-    const float foot_y = my + mh - 48.0f;
+    draw_footer_sep(my + mh - 56.0f);
+    const float foot_y = my + mh - 43.0f;
     layout_.modal_discard_btn = {};
     layout_.modal_input_rect = {};
     layout_.modal_cat_chips.clear();
     layout_.modal_cancel_btn = {mx + 20.0f, foot_y, 120.0f, 30.0f};
     layout_.modal_confirm_btn = {mx + mw - 104.0f, foot_y, 84.0f, 30.0f};
 
-    const bool hov_web = layout_.modal_cancel_btn.contains(hover_x_, hover_y_);
-    ctx.fill_round_rect(BLRoundRect(layout_.modal_cancel_btn.x, layout_.modal_cancel_btn.y,
-                                    layout_.modal_cancel_btn.w, layout_.modal_cancel_btn.h, 6.0f),
-                        rgba(hov_web ? colors::kSel : colors::kControlBg));
-    ctx.stroke_round_rect(BLRoundRect(layout_.modal_cancel_btn.x + 0.5f,
-                                      layout_.modal_cancel_btn.y + 0.5f,
-                                      layout_.modal_cancel_btn.w - 1.0f,
-                                      layout_.modal_cancel_btn.h - 1.0f, 6.0f),
-                          rgba(colors::kBorderMid));
-    draw_text_line(ctx, layout_.modal_cancel_btn.x + layout_.modal_cancel_btn.w * 0.5f,
-                   layout_.modal_cancel_btn.y + layout_.modal_cancel_btn.h * 0.5f, "namstage.com",
-                   12.0f, 500, colors::kText, 0);
-
-    const bool hov_ok = layout_.modal_confirm_btn.contains(hover_x_, hover_y_);
-    ctx.fill_round_rect(BLRoundRect(layout_.modal_confirm_btn.x, layout_.modal_confirm_btn.y,
-                                    layout_.modal_confirm_btn.w, layout_.modal_confirm_btn.h, 6.0f),
-                        rgba(hov_ok ? 0xFF6E9CF8u : 0xFF5B8DEFu));
-    draw_text_line(ctx, layout_.modal_confirm_btn.x + layout_.modal_confirm_btn.w * 0.5f,
-                   layout_.modal_confirm_btn.y + layout_.modal_confirm_btn.h * 0.5f, "Close", 12.5f,
-                   600, colors::kOnAccent, 0);
+    draw_btn_secondary(layout_.modal_cancel_btn, "namstage.com");
+    draw_btn_primary(layout_.modal_confirm_btn, "Close");
     return;
   }
 
@@ -20135,14 +20158,14 @@ void UiRenderer::draw_modal(BLContext& ctx) {
     draw_text_line(ctx, mx + 20.0f, my + 28.0f, "Full Rig NAM Detected", 15.0f, 700,
                    colors::kText, -1);
     const UiRect badge_r{mx + mw - 76.0f, my + 18.0f, 56.0f, 20.0f};
-    ctx.fill_round_rect(BLRoundRect(badge_r.x, badge_r.y, badge_r.w, badge_r.h, 4.0f),
+    ctx.fill_round_rect(BLRoundRect(badge_r.x, badge_r.y, badge_r.w, badge_r.h, 5.0f),
                         rgba(colors::kAmberBg));
     ctx.set_stroke_width(1.0);
     ctx.stroke_round_rect(BLRoundRect(badge_r.x + 0.5f, badge_r.y + 0.5f, badge_r.w - 1.0f,
-                                      badge_r.h - 1.0f, 4.0f),
+                                      badge_r.h - 1.0f, 5.0f),
                           rgba(colors::kAmberBorder));
     draw_text_line(ctx, badge_r.x + badge_r.w * 0.5f, badge_r.y + badge_r.h * 0.5f, "Full Rig",
-                   12.0f, 600, colors::kAmber, 0);
+                   11.5f, 600, colors::kAmber, 0);
 
     const std::string fname = std::filesystem::path(pending_full_rig_drop_path_).filename().string();
     const std::string line1 =
@@ -20153,46 +20176,30 @@ void UiRenderer::draw_modal(BLContext& ctx) {
                    "Start a clean Blank Rig or replace only the Amp module?", 12.5f, 400,
                    colors::kSoft, -1, mw - 40.0f);
 
-    const UiRect chk_hit{mx + 20.0f, my + 102.0f, mw - 40.0f, 24.0f};
+    const UiRect chk_hit{mx + 20.0f, my + 104.0f, mw - 40.0f, 24.0f};
     layout_.modal_remember_chk_btn = chk_hit;
-    const UiRect chk_box{mx + 20.0f, my + 106.0f, 16.0f, 16.0f};
+    const UiRect chk_box{mx + 20.0f, my + 108.0f, 16.0f, 16.0f};
     ctx.fill_round_rect(BLRoundRect(chk_box.x, chk_box.y, chk_box.w, chk_box.h, 4.0f),
-                        rgba(full_rig_remember_checked_ ? colors::kAccBg : colors::kControlBg));
+                        rgba(full_rig_remember_checked_ ? 0x365B8DEFu : 0x12FFFFFFu));
     ctx.stroke_round_rect(BLRoundRect(chk_box.x + 0.5f, chk_box.y + 0.5f, chk_box.w - 1.0f,
                                       chk_box.h - 1.0f, 4.0f),
-                          rgba(full_rig_remember_checked_ ? colors::kAccBorder : colors::kBorderMid));
+                          rgba(full_rig_remember_checked_ ? 0x995B8DEFu : 0x26FFFFFFu));
     if (full_rig_remember_checked_) {
       draw_icon_check(ctx, chk_box.x + 2.5f, chk_box.y + 2.5f, 11.0f, colors::kAcc2);
     }
-    draw_text_line(ctx, mx + 44.0f, my + 114.0f, "Remember my choice for Full Rig drops", 12.0f,
+    draw_text_line(ctx, mx + 44.0f, my + 116.0f, "Remember my choice for Full Rig drops", 12.0f,
                    400, colors::kMuted, -1, mw - 64.0f);
 
+    draw_footer_sep(my + mh - 56.0f);
+    const float btn_y = my + mh - 43.0f;
     layout_.modal_cancel_btn = {};
-    layout_.modal_discard_btn = {mx + mw - 270.0f, my + mh - 46.0f, 126.0f, 30.0f};
-    layout_.modal_confirm_btn = {mx + mw - 136.0f, my + mh - 46.0f, 116.0f, 30.0f};
+    layout_.modal_discard_btn = {mx + mw - 270.0f, btn_y, 126.0f, 30.0f};
+    layout_.modal_confirm_btn = {mx + mw - 136.0f, btn_y, 116.0f, 30.0f};
     layout_.modal_input_rect = {};
     layout_.modal_cat_chips.clear();
 
-    const bool hov_sec = layout_.modal_discard_btn.contains(hover_x_, hover_y_);
-    ctx.fill_round_rect(BLRoundRect(layout_.modal_discard_btn.x, layout_.modal_discard_btn.y,
-                                    layout_.modal_discard_btn.w, layout_.modal_discard_btn.h, 6.0f),
-                        rgba(hov_sec ? colors::kSel : colors::kControlBg));
-    ctx.stroke_round_rect(BLRoundRect(layout_.modal_discard_btn.x + 0.5f,
-                                      layout_.modal_discard_btn.y + 0.5f,
-                                      layout_.modal_discard_btn.w - 1.0f,
-                                      layout_.modal_discard_btn.h - 1.0f, 6.0f),
-                          rgba(colors::kBorderSubtle));
-    draw_text_line(ctx, layout_.modal_discard_btn.x + layout_.modal_discard_btn.w * 0.5f,
-                   layout_.modal_discard_btn.y + 15.0f, "Replace Amp Only", 12.0f, 600,
-                   colors::kSoft, 0);
-
-    const bool hov_pri = layout_.modal_confirm_btn.contains(hover_x_, hover_y_);
-    ctx.fill_round_rect(BLRoundRect(layout_.modal_confirm_btn.x, layout_.modal_confirm_btn.y,
-                                    layout_.modal_confirm_btn.w, layout_.modal_confirm_btn.h, 6.0f),
-                        rgba(hov_pri ? scale_rgb_opaque(colors::kAcc, 1.12f) : colors::kAcc));
-    draw_text_line(ctx, layout_.modal_confirm_btn.x + layout_.modal_confirm_btn.w * 0.5f,
-                   layout_.modal_confirm_btn.y + 15.0f, "Start Blank Rig", 12.0f, 600,
-                   colors::kOnAccent, 0);
+    draw_btn_secondary(layout_.modal_discard_btn, "Replace Amp Only");
+    draw_btn_primary(layout_.modal_confirm_btn, "Start Blank Rig");
     return;
   }
 
@@ -20220,39 +20227,17 @@ void UiRenderer::draw_modal(BLContext& ctx) {
     draw_text_line(ctx, mx + 20.0f, my + 102.0f, l3.c_str(), 11.5f, 400, colors::kMuted, -1,
                    mw - 40.0f);
 
-    const float btn_y = my + mh - 46.0f;
+    draw_footer_sep(my + mh - 56.0f);
+    const float btn_y = my + mh - 43.0f;
     layout_.modal_cancel_btn = {mx + 20.0f, btn_y, 76.0f, 30.0f};
     layout_.modal_discard_btn = {mx + mw - 246.0f, btn_y, 118.0f, 30.0f};
     layout_.modal_confirm_btn = {mx + mw - 120.0f, btn_y, 100.0f, 30.0f};
     layout_.modal_input_rect = {};
     layout_.modal_cat_chips.clear();
 
-    const bool hov_can = layout_.modal_cancel_btn.contains(hover_x_, hover_y_);
-    ctx.fill_round_rect(BLRoundRect(layout_.modal_cancel_btn.x, layout_.modal_cancel_btn.y,
-                                    layout_.modal_cancel_btn.w, layout_.modal_cancel_btn.h, 6.0f),
-                        rgba(hov_can ? colors::kSel : colors::kControlBg));
-    draw_text_line(ctx, layout_.modal_cancel_btn.x + layout_.modal_cancel_btn.w * 0.5f,
-                   btn_y + 15.0f, "Cancel", 12.0f, 600, hov_can ? colors::kText : colors::kSoft, 0);
-
-    const bool hov_dis = layout_.modal_discard_btn.contains(hover_x_, hover_y_);
-    ctx.fill_round_rect(BLRoundRect(layout_.modal_discard_btn.x, layout_.modal_discard_btn.y,
-                                    layout_.modal_discard_btn.w, layout_.modal_discard_btn.h, 6.0f),
-                        rgba(hov_dis ? colors::kRed : colors::kRedBg));
-    ctx.stroke_round_rect(BLRoundRect(layout_.modal_discard_btn.x + 0.5f,
-                                      layout_.modal_discard_btn.y + 0.5f,
-                                      layout_.modal_discard_btn.w - 1.0f,
-                                      layout_.modal_discard_btn.h - 1.0f, 6.0f),
-                          rgba(colors::kRedBorder));
-    draw_text_line(ctx, layout_.modal_discard_btn.x + layout_.modal_discard_btn.w * 0.5f,
-                   btn_y + 15.0f, "Discard & Load", 12.0f, 600,
-                   hov_dis ? colors::kOnAccent : colors::kRedText, 0);
-
-    const bool hov_pri = layout_.modal_confirm_btn.contains(hover_x_, hover_y_);
-    ctx.fill_round_rect(BLRoundRect(layout_.modal_confirm_btn.x, layout_.modal_confirm_btn.y,
-                                    layout_.modal_confirm_btn.w, layout_.modal_confirm_btn.h, 6.0f),
-                        rgba(hov_pri ? scale_rgb_opaque(colors::kAcc, 1.12f) : colors::kAcc));
-    draw_text_line(ctx, layout_.modal_confirm_btn.x + layout_.modal_confirm_btn.w * 0.5f,
-                   btn_y + 15.0f, "Save & Load", 12.0f, 600, colors::kOnAccent, 0);
+    draw_btn_secondary(layout_.modal_cancel_btn, "Cancel");
+    draw_btn_danger(layout_.modal_discard_btn, "Discard & Load");
+    draw_btn_primary(layout_.modal_confirm_btn, "Save & Load");
     return;
   }
 
@@ -20260,30 +20245,24 @@ void UiRenderer::draw_modal(BLContext& ctx) {
     const std::string cur_lbl = snap_.active_preset_name.empty() ? std::string("current rig")
                                                                  : snap_.active_preset_name;
     draw_text_line(ctx, mx + 20.0f, my + 28.0f, "Unsaved Changes", 15.0f, 700, colors::kText, -1);
-    const std::string l1 = "Save changes to \"" + cur_lbl + "\" before switching presets?";
-    draw_text_line(ctx, mx + 20.0f, my + 60.0f, l1.c_str(), 12.5f, 400, colors::kSoft, -1,
+    const std::string l1 = "Save changes to \"" + cur_lbl + "\"?";
+    draw_text_line(ctx, mx + 20.0f, my + 58.0f, l1.c_str(), 12.5f, 500, colors::kSoft, -1,
                    mw - 40.0f);
-    const float btn_y = my + mh - 46.0f;
+    draw_text_line(ctx, mx + 20.0f, my + 78.0f,
+                   "Your tweaks will be lost if you switch presets without saving.", 12.0f, 400,
+                   colors::kMuted, -1, mw - 40.0f);
+
+    draw_footer_sep(my + mh - 56.0f);
+    const float btn_y = my + mh - 43.0f;
     layout_.modal_cancel_btn = {mx + 20.0f, btn_y, 76.0f, 30.0f};
-    layout_.modal_discard_btn = {mx + mw - 230.0f, btn_y, 106.0f, 30.0f};
+    layout_.modal_discard_btn = {mx + mw - 220.0f, btn_y, 96.0f, 30.0f};
     layout_.modal_confirm_btn = {mx + mw - 116.0f, btn_y, 96.0f, 30.0f};
     layout_.modal_input_rect = {};
     layout_.modal_cat_chips.clear();
-    const bool hov_can = layout_.modal_cancel_btn.contains(hover_x_, hover_y_);
-    ctx.fill_round_rect(BLRoundRect(layout_.modal_cancel_btn.x, btn_y, 76.0f, 30.0f, 6.0f),
-                        rgba(hov_can ? colors::kSel : colors::kControlBg));
-    draw_text_line(ctx, layout_.modal_cancel_btn.x + 38.0f, btn_y + 15.0f, "Cancel", 12.0f, 600,
-                   hov_can ? colors::kText : colors::kSoft, 0);
-    ctx.fill_round_rect(BLRoundRect(layout_.modal_discard_btn.x, btn_y, 106.0f, 30.0f, 6.0f),
-                        rgba(colors::kRedBg));
-    ctx.stroke_round_rect(BLRoundRect(layout_.modal_discard_btn.x + 0.5f, btn_y + 0.5f,
-                                      105.0f, 29.0f, 6.0f), rgba(colors::kRedBorder));
-    draw_text_line(ctx, layout_.modal_discard_btn.x + 53.0f, btn_y + 15.0f, "Discard", 12.0f, 600,
-                   colors::kRedText, 0);
-    ctx.fill_round_rect(BLRoundRect(layout_.modal_confirm_btn.x, btn_y, 96.0f, 30.0f, 6.0f),
-                        rgba(colors::kAcc));
-    draw_text_line(ctx, layout_.modal_confirm_btn.x + 48.0f, btn_y + 15.0f, "Save", 12.0f, 600,
-                   colors::kOnAccent, 0);
+
+    draw_btn_secondary(layout_.modal_cancel_btn, "Cancel");
+    draw_btn_danger(layout_.modal_discard_btn, "Discard");
+    draw_btn_primary(layout_.modal_confirm_btn, "Save");
     return;
   }
 
@@ -20310,22 +20289,17 @@ void UiRenderer::draw_modal(BLContext& ctx) {
                    mw - 40.0f);
     draw_text_line(ctx, mx + 20.0f, my + 60.0f, body.c_str(), 12.5f, 400, colors::kSoft, -1,
                    mw - 40.0f);
-    const float btn_y = my + mh - 46.0f;
+
+    draw_footer_sep(my + mh - 56.0f);
+    const float btn_y = my + mh - 43.0f;
     layout_.modal_cancel_btn = {mx + mw - 214.0f, btn_y, 78.0f, 30.0f};
     layout_.modal_discard_btn = {mx + mw - 128.0f, btn_y, 108.0f, 30.0f};
     layout_.modal_confirm_btn = {};
     layout_.modal_input_rect = {};
     layout_.modal_cat_chips.clear();
 
-    const bool hov_can = layout_.modal_cancel_btn.contains(hover_x_, hover_y_);
-    ctx.fill_round_rect(BLRoundRect(layout_.modal_cancel_btn.x, btn_y, 78.0f, 30.0f, 6.0f),
-                        rgba(hov_can ? colors::kSel : colors::kControlBg));
-    draw_text_line(ctx, layout_.modal_cancel_btn.x + 39.0f, btn_y + 15.0f, "Cancel", 12.0f, 600,
-                   hov_can ? colors::kText : colors::kSoft, 0);
-    ctx.fill_round_rect(BLRoundRect(layout_.modal_discard_btn.x, btn_y, 108.0f, 30.0f, 6.0f),
-                        rgba(colors::kRed));
-    draw_text_line(ctx, layout_.modal_discard_btn.x + 54.0f, btn_y + 15.0f, action_lbl, 12.0f,
-                   600, colors::kOnAccent, 0);
+    draw_btn_secondary(layout_.modal_cancel_btn, "Cancel");
+    draw_btn_danger(layout_.modal_discard_btn, action_lbl);
     return;
   }
 
@@ -20338,20 +20312,21 @@ void UiRenderer::draw_modal(BLContext& ctx) {
                        ? "Restores hidden factory presets. User presets stay intact."
                        : "Start a clean blank rig? Unsaved tweaks will be lost.",
                    12.5f, 400, colors::kSoft, -1, mw - 40.0f);
-    layout_.modal_cancel_btn = {mx + mw - 188.0f, my + mh - 46.0f, 78.0f, 30.0f};
-    layout_.modal_discard_btn = {mx + mw - 102.0f, my + mh - 46.0f, 82.0f, 30.0f};
+
+    draw_footer_sep(my + mh - 56.0f);
+    const float btn_y = my + mh - 43.0f;
+    layout_.modal_cancel_btn = {mx + mw - 188.0f, btn_y, 78.0f, 30.0f};
+    layout_.modal_discard_btn = {mx + mw - 102.0f, btn_y, 82.0f, 30.0f};
     layout_.modal_confirm_btn = {};
     layout_.modal_input_rect = {};
     layout_.modal_cat_chips.clear();
 
-    ctx.fill_round_rect(BLRoundRect(layout_.modal_cancel_btn.x, layout_.modal_cancel_btn.y, 78.0f, 30.0f, 6.0f),
-                        rgba(colors::kControlBg));
-    draw_text_line(ctx, layout_.modal_cancel_btn.x + 39.0f, layout_.modal_cancel_btn.y + 15.0f,
-                   "Cancel", 12.0f, 600, colors::kSoft, 0);
-    ctx.fill_round_rect(BLRoundRect(layout_.modal_discard_btn.x, layout_.modal_discard_btn.y, 82.0f, 30.0f, 6.0f),
-                        rgba(is_restore_confirm ? colors::kAcc : colors::kRed));
-    draw_text_line(ctx, layout_.modal_discard_btn.x + 41.0f, layout_.modal_discard_btn.y + 15.0f,
-                   is_restore_confirm ? "Restore" : "Discard", 12.0f, 600, colors::kOnAccent, 0);
+    draw_btn_secondary(layout_.modal_cancel_btn, "Cancel");
+    if (is_restore_confirm) {
+      draw_btn_primary(layout_.modal_discard_btn, "Restore");
+    } else {
+      draw_btn_danger(layout_.modal_discard_btn, "Discard");
+    }
     return;
   }
 
@@ -20368,14 +20343,15 @@ void UiRenderer::draw_modal(BLContext& ctx) {
                                                                                       : (is_save_extfx_pedal ? std::string("Save as Pedal")
                                                                                                              : (is_rename_saved_pedal ? std::string("Rename Saved Pedal")
                                                                                                                                       : std::string("Rename Preset"))))))));
-  draw_text_line(ctx, mx + 20.0f, my + 26.0f, modal_title_str.c_str(), 15.0f, 700, colors::kText, -1);
+  draw_text_line(ctx, mx + 20.0f, my + 27.0f, modal_title_str.c_str(), 15.0f, 700, colors::kText, -1);
   layout_.modal_input_rect = {mx + 20.0f, my + 48.0f, mw - 40.0f, 34.0f};
   ctx.fill_round_rect(BLRoundRect(layout_.modal_input_rect.x, layout_.modal_input_rect.y,
-                                  layout_.modal_input_rect.w, layout_.modal_input_rect.h, 6.0f),
-                      rgba(colors::kControlBg));
+                                  layout_.modal_input_rect.w, layout_.modal_input_rect.h, 7.0f),
+                      rgba(0xA610100Fu));
+  ctx.set_stroke_width(1.0);
   ctx.stroke_round_rect(BLRoundRect(layout_.modal_input_rect.x + 0.5f, layout_.modal_input_rect.y + 0.5f,
-                                    layout_.modal_input_rect.w - 1.0f, layout_.modal_input_rect.h - 1.0f, 6.0f),
-                        rgba(colors::kAcc));
+                                    layout_.modal_input_rect.w - 1.0f, layout_.modal_input_rect.h - 1.0f, 7.0f),
+                        rgba(0x885B8DEFu));
   const auto [ma, mb] = ordered_text_selection();
   if (mb > ma && ma <= modal_text_.size()) {
     const float x0 = layout_.modal_input_rect.x + 10.0f +
@@ -20384,7 +20360,7 @@ void UiRenderer::draw_modal(BLContext& ctx) {
                      measure_text(modal_text_.substr(0, std::min(mb, modal_text_.size())).c_str(), 13.0f, 500);
     ctx.fill_round_rect(BLRoundRect(x0, layout_.modal_input_rect.y + 6.0f, std::max(2.0f, x1 - x0),
                                     layout_.modal_input_rect.h - 12.0f, 3.0f),
-                        rgba(colors::kAccBg));
+                        rgba(0x455B8DEFu));
   }
   if (modal_text_.empty() && is_new_sec) {
     draw_text_line(ctx, layout_.modal_input_rect.x + 10.0f, layout_.modal_input_rect.y + 17.0f,
@@ -20427,25 +20403,23 @@ void UiRenderer::draw_modal(BLContext& ctx) {
     fmt_human(knob_ctx_.min_val, bmin, sizeof(bmin));
     fmt_human(knob_ctx_.max_val, bmax, sizeof(bmax));
     std::snprintf(rng_buf, sizeof(rng_buf), "Range: %s to %s", bmin, bmax);
-    draw_text_line(ctx, mx + 20.0f, my + 96.0f, rng_buf, 11.5f, 500, colors::kMuted, -1);
+    draw_text_line(ctx, mx + 20.0f, my + 98.0f, rng_buf, 11.5f, 500, colors::kMuted, -1);
   }
   if (is_save) {
-    draw_text_line(ctx, mx + 20.0f, my + 98.0f, "Save to", 12.0f, 600, colors::kMuted, -1);
-    // U15: Pin "+ New" next to "Save to" header so it never gets pushed off or clipped
+    draw_text_line(ctx, mx + 20.0f, my + 100.0f, "Save to", 11.5f, 600, colors::kMuted, -1);
     {
-      const UiRect nr{mx + mw - 78.0f, my + 86.0f, 58.0f, 22.0f};
+      const UiRect nr{mx + mw - 78.0f, my + 89.0f, 58.0f, 22.0f};
       const bool hov_n = nr.contains(hover_x_, hover_y_);
       ctx.fill_round_rect(BLRoundRect(nr.x, nr.y, nr.w, nr.h, 11.0f),
-                          rgba(hov_n ? colors::kHoverRow : colors::kControlBg));
+                          rgba(hov_n ? 0x22FFFFFFu : 0x10FFFFFFu));
       ctx.stroke_round_rect(BLRoundRect(nr.x + 0.5f, nr.y + 0.5f, nr.w - 1.0f, nr.h - 1.0f, 11.0f),
-                            rgba(hov_n ? colors::kAccBorder : colors::kBorderSubtle));
+                            rgba(hov_n ? 0x42FFFFFFu : 0x1EFFFFFFu));
       draw_text_line(ctx, nr.x + nr.w * 0.5f, nr.y + nr.h * 0.5f, "+ New", 11.2f, 600,
-                     hov_n ? colors::kText : colors::kMuted, 0);
+                     hov_n ? colors::kText : colors::kSoft, 0);
       layout_.modal_new_folder_btn = nr;
     }
-    // U15: Scrollable folder chips area with thin scrollbar when >11 folders exist
-    const float list_top = my + 114.0f;
-    const float sec_limit_y = my + mh - 122.0f;
+    const float list_top = my + 118.0f;
+    const float sec_limit_y = my + mh - 130.0f;
     const float list_h = std::max(32.0f, sec_limit_y - list_top);
     save_as_folder_clip_ = {mx + 16.0f, list_top - 2.0f, mw - 32.0f, list_h + 4.0f};
     const float max_x = mx + mw - 26.0f;
@@ -20484,20 +20458,21 @@ void UiRenderer::draw_modal(BLContext& ctx) {
       if (dy + 26.0f < list_top - 4.0f || dy > sec_limit_y + 4.0f) continue;
       const bool sel = (modal_category_ == cl.sec);
       const UiRect cr{cl.x, dy, cl.w, 26.0f};
+      const bool hov_c = cr.contains(hover_x_, hover_y_);
       ctx.fill_round_rect(BLRoundRect(cr.x, cr.y, cr.w, cr.h, 13.0f),
-                          rgba(sel ? colors::kAccBg : colors::kControlBg));
+                          rgba(sel ? 0x345B8DEFu : (hov_c ? 0x1AFFFFFFu : 0x0DFFFFFFu)));
       ctx.stroke_round_rect(BLRoundRect(cr.x + 0.5f, cr.y + 0.5f, cr.w - 1.0f, cr.h - 1.0f, 13.0f),
-                            rgba(sel ? colors::kAcc : colors::kBorder));
+                            rgba(sel ? 0x995B8DEFu : (hov_c ? 0x30FFFFFFu : 0x1CFFFFFFu)));
       if (cl.is_builtin) {
-        ctx.fill_circle(BLCircle(cr.x + 12.5f, cr.y + cr.h * 0.5f, 3.2f),
+        ctx.fill_circle(BLCircle(cr.x + 12.5f, cr.y + cr.h * 0.5f, 3.0f),
                         rgba(preset_cat_dot_color(cl.sec)));
-        draw_text_line(ctx, cr.x + 21.0f, cr.y + cr.h * 0.5f, cl.lbl.c_str(), 12.0f, 600,
-                       sel ? colors::kText : colors::kSoft, -1, cr.w - 28.0f);
+        draw_text_line(ctx, cr.x + 21.0f, cr.y + cr.h * 0.5f, cl.lbl.c_str(), 12.0f, sel ? 600 : 500,
+                       (sel || hov_c) ? colors::kText : colors::kSoft, -1, cr.w - 28.0f);
       } else {
         draw_icon_folder_outline(ctx, cr.x + 9.0f, cr.y + (cr.h - 10.0f) * 0.5f, 12.0f, 10.0f,
                                  sel ? colors::kAcc2 : colors::kMuted);
-        draw_text_line(ctx, cr.x + 25.0f, cr.y + cr.h * 0.5f, cl.lbl.c_str(), 12.0f, 600,
-                       sel ? colors::kText : colors::kSoft, -1, cr.w - 32.0f);
+        draw_text_line(ctx, cr.x + 25.0f, cr.y + cr.h * 0.5f, cl.lbl.c_str(), 12.0f, sel ? 600 : 500,
+                       (sel || hov_c) ? colors::kText : colors::kSoft, -1, cr.w - 32.0f);
       }
       if (dy >= list_top - 6.0f && dy + 26.0f <= sec_limit_y + 6.0f) {
         layout_.modal_cat_chips.push_back({cr, cl.sec, sel});
@@ -20509,16 +20484,16 @@ void UiRenderer::draw_modal(BLContext& ctx) {
       const float sb_h = std::max(18.0f, list_h * (list_h / content_h));
       const float sb_y = list_top + (list_h - sb_h) * (save_as_folder_scroll_ / save_as_folder_max_scroll_);
       ctx.fill_round_rect(BLRoundRect(sb_x, list_top, 3.0f, list_h, 1.5f),
-                          with_alpha(colors::kBorderSubtle, 0.5f));
+                          rgba(0x14FFFFFFu));
       ctx.fill_round_rect(BLRoundRect(sb_x, sb_y, 3.0f, sb_h, 1.5f),
-                          with_alpha(colors::kMuted, 0.75f));
+                          rgba(0x4DFFFFFFu));
     }
-    // Independent Tone Tag row (clamped so it never overlaps Cancel/Save buttons)
-    const float tone_hdr_y = std::min(list_top + std::min(content_h, list_h) + 14.0f, my + mh - 104.0f);
+    // Independent Tone Tag row
+    const float tone_hdr_y = std::min(list_top + std::min(content_h, list_h) + 14.0f, my + mh - 110.0f);
     const bool in_custom = !is_factory_section_name(modal_category_);
-    draw_text_line(ctx, mx + 20.0f, tone_hdr_y, "Tone", 12.0f, 600, colors::kMuted, -1);
+    draw_text_line(ctx, mx + 20.0f, tone_hdr_y, "Tone", 11.5f, 600, colors::kMuted, -1);
     draw_text_line(ctx, mx + mw - 20.0f, tone_hdr_y,
-                   in_custom ? "Color tag in folder" : "Synced with section", 11.0f, 500,
+                   in_custom ? "Color tag in folder" : "Synced with section", 11.0f, 400,
                    colors::kDim, 1);
     struct ToneChipDef {
       const char* label;
@@ -20539,40 +20514,36 @@ void UiRenderer::draw_modal(BLContext& ctx) {
     for (const auto& td : kToneDefs) {
       const bool tsel = (modal_tone_tag_ == td.tag);
       const UiRect tr{tx, ty, tw_each, 26.0f};
+      const bool hov_t = tr.contains(hover_x_, hover_y_);
       ctx.fill_round_rect(BLRoundRect(tr.x, tr.y, tr.w, tr.h, 13.0f),
-                          rgba(tsel ? colors::kAccBg : colors::kControlBg));
+                          rgba(tsel ? 0x345B8DEFu : (hov_t ? 0x1AFFFFFFu : 0x0DFFFFFFu)));
       ctx.stroke_round_rect(BLRoundRect(tr.x + 0.5f, tr.y + 0.5f, tr.w - 1.0f, tr.h - 1.0f, 13.0f),
-                            rgba(tsel ? colors::kAcc : colors::kBorder));
-      const float lbl_w = measure_text(td.label, 11.5f, 600);
+                            rgba(tsel ? 0x995B8DEFu : (hov_t ? 0x30FFFFFFu : 0x1CFFFFFFu)));
+      const float lbl_w = measure_text(td.label, 11.5f, tsel ? 600 : 500);
       const float content_w = 10.0f + lbl_w;
       const float start_x = tr.x + (tr.w - content_w) * 0.5f;
       ctx.fill_circle(BLCircle(start_x + 3.0f, tr.y + tr.h * 0.5f, 3.0f),
                       rgba(preset_cat_dot_color(td.folder)));
-      draw_text_line(ctx, start_x + 10.0f, tr.y + tr.h * 0.5f, td.label, 11.5f, 600,
-                     tsel ? colors::kText : colors::kSoft, -1, tr.w - 14.0f);
+      draw_text_line(ctx, start_x + 10.0f, tr.y + tr.h * 0.5f, td.label, 11.5f, tsel ? 600 : 500,
+                     (tsel || hov_t) ? colors::kText : colors::kSoft, -1, tr.w - 14.0f);
       layout_.modal_tone_chips.push_back({tr, td.tag, tsel});
       tx += tw_each + gap;
     }
   }
 
-  layout_.modal_cancel_btn = {mx + mw - (is_save_extfx_pedal ? 196.0f : 180.0f), my + mh - 46.0f, 74.0f, 30.0f};
-  layout_.modal_confirm_btn = {mx + mw - (is_save_extfx_pedal ? 114.0f : 98.0f), my + mh - 46.0f,
+  draw_footer_sep(my + mh - 56.0f);
+  const float foot_y = my + mh - 43.0f;
+  layout_.modal_cancel_btn = {mx + mw - (is_save_extfx_pedal ? 196.0f : 180.0f), foot_y, 74.0f, 30.0f};
+  layout_.modal_confirm_btn = {mx + mw - (is_save_extfx_pedal ? 114.0f : 98.0f), foot_y,
                                is_save_extfx_pedal ? 94.0f : 78.0f, 30.0f};
   layout_.modal_discard_btn = {};
-  ctx.fill_round_rect(BLRoundRect(layout_.modal_cancel_btn.x, layout_.modal_cancel_btn.y, 74.0f, 30.0f, 6.0f),
-                      rgba(colors::kControlBg));
-  draw_text_line(ctx, layout_.modal_cancel_btn.x + 37.0f, layout_.modal_cancel_btn.y + 15.0f,
-                 "Cancel", 12.0f, 600, colors::kSoft, 0);
-  ctx.fill_round_rect(BLRoundRect(layout_.modal_confirm_btn.x, layout_.modal_confirm_btn.y,
-                                  layout_.modal_confirm_btn.w, 30.0f, 6.0f),
-                      rgba(colors::kAcc));
+  draw_btn_secondary(layout_.modal_cancel_btn, "Cancel");
   const char* ok_lbl = is_save ? "Save"
                                : (is_save_extfx_pedal ? "Save Pedal"
                                                       : (is_rename_saved_pedal ? "Rename"
                                                                                : (is_knob_val ? "Apply"
                                                                                               : (is_new_sec ? "Create" : "Rename"))));
-  draw_text_line(ctx, layout_.modal_confirm_btn.x + layout_.modal_confirm_btn.w * 0.5f,
-                 layout_.modal_confirm_btn.y + 15.0f, ok_lbl, 12.0f, 600, colors::kOnAccent, 0);
+  draw_btn_primary(layout_.modal_confirm_btn, ok_lbl);
 }
 
 void UiRenderer::draw_input_popover(BLContext& ctx) {

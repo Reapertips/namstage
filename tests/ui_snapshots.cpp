@@ -2752,15 +2752,15 @@ int main(int argc, char** argv) {
     ui.compute_layout_only();
     bool ok = render_png(ui, out_dir / "delay_tape_2x.png");
 
-    // Crystal mode (Crystal knob) + Duck toggle ON + Reverb IR card next to it
-    bridge.set_slot_mode(dly_uid, 5);  // Crystal
+    // Dual Tap mode + Duck toggle ON + Reverb IR card next to it
+    bridge.set_slot_mode(dly_uid, 3);  // Dual Tap
     bridge.set_slot_param(dly_uid, rt_amp::dsp::slot_param::kDelayMod, 75.0);
     bridge.set_slot_toggle(dly_uid, 2, true);  // Duck ON
     bridge.set_slot_seg(rev_uid, 1);           // Reverb IR mode
     bridge.snap_.custom_reverb_ir_name = "Large_Hall_Stereo.wav";
     ui.sync_from_bridge();
     ui.compute_layout_only();
-    ok = ok && render_png(ui, out_dir / "delay_crystal_duck_2x.png");
+    ok = ok && render_png(ui, out_dir / "delay_dualtap_duck_2x.png");
 
     fs::remove_all(temp_presets, ec);
     return ok ? 0 : 1;
@@ -3885,10 +3885,10 @@ int main(int argc, char** argv) {
       CHECK(!rects_overlap(zts.back().rect, ui.layout().hdr_brand_btn));
     }
 
-    // 10c. Modules tab 2-column grid renders all 20 FX modules cleanly (includes Bass Driver & Multiband Drive)
+    // 10c. Modules tab 2-column grid renders all 21 FX modules cleanly (includes Rotary, Bass Driver & Multiband Drive)
     ui.set_sidebar_tab(rt_amp::ui::SidebarTab::kModules);
     ui.compute_layout_only();
-    CHECK(ui.layout().sidebar_mods.size() == 20u);
+    CHECK(ui.layout().sidebar_mods.size() == 21u);
     CHECK(ui.layout().sidebar_mods.back().rect.y > ui.layout().sidebar_mods.front().rect.y);
     if (!render_png(ui, v11_dir / "v11_modules_tab_2x.png")) return false;
     ui.set_sidebar_tab(rt_amp::ui::SidebarTab::kPresets);

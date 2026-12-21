@@ -471,7 +471,7 @@ inline const ModuleTypeDesc& module_desc(ModuleType type) noexcept {
               ModuleKnobDesc{"lowCut", "Low Cut", "Hz", 20.0, 1000.0, 200.0, false, true, 0},
               ModuleKnobDesc{"hiCut", "Hi Cut", "kHz", 1000.0, 20000.0, 4200.0, false, true, 1},
               ModuleKnobDesc{"syncDiv", "Sync", "div", 0.0, 14.0, 4.0, false, false, 0}},
-             6, {"Digital", "Tape", "Analog", "Dual Tap", "Reverse", "Crystal"},
+             5, {"Digital", "Tape", "Analog", "Dual Tap", "Reverse"},
              0, {}, 3, {"Sync", "Ping-Pong", "Duck"}, {true, true, false}, 0};
 
     // 13: Reverb

@@ -361,7 +361,7 @@ inline constexpr std::array<ParamDesc, kParamCount> kParamDescs = {{
     // v2 Extensions (indices 41..58)
     {kParamInputGainDb, "Input", "", "input_gain_db", -24.0, 24.0, 0.0, false, false, true, ParamUnit::kDecibels},
     {kParamCabAlign, "Cab Align", "Cab", "cab_align", 0.0, 1.0, 1.0, true, false, true, ParamUnit::kBoolOnOff},
-    {kParamDelayMode, "Delay Mode", "Delay", "delay_mode", 0.0, 5.0, 0.0, true, false, true, ParamUnit::kDelayMode},
+    {kParamDelayMode, "Delay Mode", "Delay", "delay_mode", 0.0, 4.0, 0.0, true, false, true, ParamUnit::kDelayMode},
     {kParamReverbMode, "Reverb Mode", "Reverb", "reverb_mode", 0.0, 5.0, 0.0, true, false, true, ParamUnit::kReverbMode},
 
     // Comp (70..75)

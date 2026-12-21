@@ -1068,12 +1068,18 @@ void UiRenderer::draw_community_workspace(BLContext& ctx) {
                      hov_dcopy ? colors::kBorderMid : colors::kBorderSubtle);
     draw_text_line(ctx, comm_detail_copy_btn_.x + 39.0f, top_y + 19.0f, "Copy Link", 12.0f, 500,
                    hov_dcopy ? colors::kText : colors::kSoft, 0);
+    const bool is_own_rig =
+        snap_.community_logged_in && !rig.id.empty() &&
+        ((!snap_.community_user_id.empty() && snap_.community_user_id == rig.author.id) ||
+         (!snap_.community_handle.empty() && snap_.community_handle == rig.author.handle) ||
+         snap_.community_is_admin);
     const bool hov_drep = comm_detail_report_btn_.contains(hover_x_, hover_y_);
     draw_outline_btn(ctx, comm_detail_report_btn_, 6.0f,
-                     hov_drep ? colors::kRedBg : colors::kControlBg,
-                     hov_drep ? colors::kRedBorder : colors::kBorderSubtle);
-    draw_text_line(ctx, comm_detail_report_btn_.x + 32.0f, top_y + 19.0f, "Report", 12.0f, 500,
-                   hov_drep ? colors::kRedText : colors::kMuted, 0);
+                     hov_drep ? 0x36F06A6Au : (is_own_rig ? 0x1CF06A6Au : colors::kControlBg),
+                     hov_drep ? 0x99F06A6Au : (is_own_rig ? 0x54F06A6Au : colors::kBorderSubtle));
+    draw_text_line(ctx, comm_detail_report_btn_.x + 32.0f, top_y + 19.0f,
+                   is_own_rig ? "Delete" : "Report", 12.0f, is_own_rig ? 600 : 500,
+                   (hov_drep || is_own_rig) ? colors::kRedText : colors::kMuted, 0);
 
     const float content_y = top_y + bar_h;
     const float content_h = full_h - bar_h;
@@ -2183,7 +2189,34 @@ void UiRenderer::draw_community_workspace(BLContext& ctx) {
 void UiRenderer::draw_community_modals(BLContext& ctx) {
   if (snap_.community_modal == 0u) return;
 
-  ctx.fill_rect(BLRect(0.0f, 0.0f, layout_.width, layout_.height), rgba(colors::kScrim));
+  ctx.fill_rect(BLRect(0.0f, 0.0f, layout_.width, layout_.height), rgba(0x9C0A0908u));
+
+  auto draw_comm_modal_glass = [&](const UiRect& r, float radius = 12.0f) {
+    struct ModalShadowLayer {
+      float spread;
+      float dy;
+      uint32_t col;
+    };
+    constexpr ModalShadowLayer kSh[6] = {
+        {18.0f, 14.0f, 0x0A000000u},
+        {13.0f, 10.0f, 0x10000000u},
+        {9.0f,  7.0f,  0x18000000u},
+        {5.5f,  4.2f,  0x22000000u},
+        {3.0f,  2.2f,  0x30000000u},
+        {1.2f,  1.0f,  0x42000000u},
+    };
+    for (const auto& sh : kSh) {
+      ctx.fill_round_rect(BLRoundRect(r.x - sh.spread * 0.5f, r.y + sh.dy - sh.spread * 0.35f,
+                                      r.w + sh.spread, r.h + sh.spread, radius + sh.spread * 0.45f),
+                          rgba(sh.col));
+    }
+    ctx.set_stroke_width(1.0);
+    ctx.stroke_round_rect(BLRoundRect(r.x - 0.5f, r.y - 0.5f, r.w + 1.0f, r.h + 1.0f, radius + 0.5f),
+                          rgba(0xE6000000u));
+    ctx.fill_round_rect(BLRoundRect(r.x, r.y, r.w, r.h, radius), rgba(0xEB1C1B1Au));
+    ctx.stroke_round_rect(BLRoundRect(r.x + 0.5f, r.y + 0.5f, r.w - 1.0f, r.h - 1.0f, radius),
+                          rgba(0x2BFFFFFFu));
+  };
 
   auto text_cb = [this](BLContext& c, float x, float cy, const char* txt, float sz, int w,
                         uint32_t col, int align, float max_w) {
@@ -2221,7 +2254,7 @@ void UiRenderer::draw_community_modals(BLContext& ctx) {
     const float mw = 740.0f;
     const float mh = 438.0f;
     comm_modal_rect_ = {(layout_.width - mw) * 0.5f, (layout_.height - mh) * 0.5f, mw, mh};
-    draw_outline_btn(ctx, comm_modal_rect_, 11.0f, colors::kFaceplate, colors::kLine);
+    draw_comm_modal_glass(comm_modal_rect_, 12.0f);
 
     draw_text_line(ctx, comm_modal_rect_.x + 20.0f, comm_modal_rect_.y + 24.0f,
                    "Share Rig to Community", 15.0f, 700, colors::kText, -1);
@@ -2381,7 +2414,7 @@ void UiRenderer::draw_community_modals(BLContext& ctx) {
     const float mw = 392.0f;
     const float mh = 208.0f;
     comm_modal_rect_ = {(layout_.width - mw) * 0.5f, (layout_.height - mh) * 0.5f, mw, mh};
-    draw_outline_btn(ctx, comm_modal_rect_, 11.0f, colors::kFaceplate, colors::kLine);
+    draw_comm_modal_glass(comm_modal_rect_, 12.0f);
     draw_text_line(ctx, comm_modal_rect_.x + 22.0f, comm_modal_rect_.y + 28.0f,
                    "Sign in to NamStage", 16.0f, 700, colors::kText, -1);
     comm_modal_close_btn_ = {comm_modal_rect_.x + mw - 38.0f, comm_modal_rect_.y + 14.0f, 26.0f,
@@ -2416,7 +2449,7 @@ void UiRenderer::draw_community_modals(BLContext& ctx) {
     const float mw = 392.0f;
     const float mh = 210.0f;
     comm_modal_rect_ = {(layout_.width - mw) * 0.5f, (layout_.height - mh) * 0.5f, mw, mh};
-    draw_outline_btn(ctx, comm_modal_rect_, 11.0f, colors::kFaceplate, colors::kLine);
+    draw_comm_modal_glass(comm_modal_rect_, 12.0f);
     draw_text_line(ctx, comm_modal_rect_.x + 22.0f, comm_modal_rect_.y + 28.0f,
                    "Connect TONE3000", 16.0f, 700, colors::kText, -1);
     comm_modal_close_btn_ = {comm_modal_rect_.x + mw - 38.0f, comm_modal_rect_.y + 14.0f, 26.0f,
@@ -2450,7 +2483,7 @@ void UiRenderer::draw_community_modals(BLContext& ctx) {
     const float mw = 392.0f;
     const float mh = 198.0f;
     comm_modal_rect_ = {(layout_.width - mw) * 0.5f, (layout_.height - mh) * 0.5f, mw, mh};
-    draw_outline_btn(ctx, comm_modal_rect_, 11.0f, colors::kFaceplate, colors::kLine);
+    draw_comm_modal_glass(comm_modal_rect_, 12.0f);
     draw_text_line(ctx, comm_modal_rect_.x + 22.0f, comm_modal_rect_.y + 28.0f, "Report Rig",
                    16.0f, 700, colors::kText, -1);
     comm_modal_close_btn_ = {comm_modal_rect_.x + mw - 38.0f, comm_modal_rect_.y + 14.0f, 26.0f,
@@ -2495,7 +2528,7 @@ void UiRenderer::draw_community_modals(BLContext& ctx) {
     const float mw = 480.0f;
     const float mh = 356.0f;
     comm_modal_rect_ = {(layout_.width - mw) * 0.5f, (layout_.height - mh) * 0.5f, mw, mh};
-    draw_outline_btn(ctx, comm_modal_rect_, 11.0f, colors::kFaceplate, colors::kLine);
+    draw_comm_modal_glass(comm_modal_rect_, 12.0f);
 
     draw_text_line(ctx, comm_modal_rect_.x + 20.0f, comm_modal_rect_.y + 24.0f, "Edit Profile",
                    15.0f, 700, colors::kText, -1);
@@ -2551,6 +2584,43 @@ void UiRenderer::draw_community_modals(BLContext& ctx) {
     draw_text_line(ctx, comm_modal_primary_btn_.x + 51.0f, comm_modal_primary_btn_.y + 14.0f,
                    snap_.community_profile_saving ? "Saving..." : "Save Changes", 12.0f, 600,
                    colors::kText, 0);
+  } else if (snap_.community_modal == 6u) {
+    const float mw = 416.0f;
+    const float mh = 168.0f;
+    comm_modal_rect_ = {(layout_.width - mw) * 0.5f, (layout_.height - mh) * 0.5f, mw, mh};
+    draw_comm_modal_glass(comm_modal_rect_, 12.0f);
+    draw_text_line(ctx, comm_modal_rect_.x + 20.0f, comm_modal_rect_.y + 28.0f, "Delete Rig?",
+                   15.0f, 700, colors::kText, -1);
+    comm_modal_close_btn_ = {comm_modal_rect_.x + mw - 38.0f, comm_modal_rect_.y + 14.0f, 24.0f,
+                             24.0f};
+    draw_comm_close_icon(ctx, comm_modal_close_btn_.x + 12.0f, comm_modal_close_btn_.y + 12.0f,
+                         11.0f,
+                         comm_modal_close_btn_.contains(hover_x_, hover_y_) ? colors::kText
+                                                                            : colors::kMuted);
+    const std::string rtitle = snap_.community_detail_rig.title.empty()
+                                   ? std::string("this rig")
+                                   : snap_.community_detail_rig.title;
+    const std::string l1 = "Permanently delete \"" + rtitle + "\"?";
+    draw_text_line(ctx, comm_modal_rect_.x + 20.0f, comm_modal_rect_.y + 58.0f, l1.c_str(), 12.5f,
+                   500, colors::kSoft, -1, mw - 40.0f);
+    draw_text_line(ctx, comm_modal_rect_.x + 20.0f, comm_modal_rect_.y + 78.0f,
+                   "It will be removed from NamStage Community for everyone.", 12.0f, 400,
+                   colors::kMuted, -1, mw - 40.0f);
+    ctx.fill_rect(BLRect(comm_modal_rect_.x + 1.0f, comm_modal_rect_.y + mh - 56.0f, mw - 2.0f, 1.0f),
+                  rgba(0x16FFFFFFu));
+    const float by = comm_modal_rect_.y + mh - 43.0f;
+    comm_modal_primary_btn_ = {comm_modal_rect_.x + mw - 108.0f, by, 88.0f, 30.0f};
+    comm_modal_secondary_btn_ = {comm_modal_primary_btn_.x - 84.0f, by, 76.0f, 30.0f};
+    const bool hov_can = comm_modal_secondary_btn_.contains(hover_x_, hover_y_);
+    draw_outline_btn(ctx, comm_modal_secondary_btn_, 7.0f, hov_can ? 0x22FFFFFFu : 0x10FFFFFFu,
+                     hov_can ? 0x38FFFFFFu : 0x1FFFFFFFu);
+    draw_text_line(ctx, comm_modal_secondary_btn_.x + comm_modal_secondary_btn_.w * 0.5f, by + 15.0f,
+                   "Cancel", 12.0f, 500, hov_can ? colors::kText : colors::kSoft, 0);
+    const bool hov_del = comm_modal_primary_btn_.contains(hover_x_, hover_y_);
+    draw_outline_btn(ctx, comm_modal_primary_btn_, 7.0f, hov_del ? 0x44F06A6Au : 0x26F06A6Au,
+                     hov_del ? 0xB8F06A6Au : 0x6EF06A6Au);
+    draw_text_line(ctx, comm_modal_primary_btn_.x + comm_modal_primary_btn_.w * 0.5f, by + 15.0f,
+                   "Delete", 12.0f, 600, hov_del ? 0xFFFFB2B2u : colors::kRedText, 0);
   }
 }
 
@@ -2885,6 +2955,18 @@ bool UiRenderer::handle_community_pointer_down(float x, float y, uint32_t button
         sync_from_bridge();
         return true;
       }
+    } else if (snap_.community_modal == 6u) {
+      if (comm_modal_secondary_btn_.contains(x, y)) {
+        bridge_->community_set_modal(0);
+        sync_from_bridge();
+        return true;
+      }
+      if (comm_modal_primary_btn_.contains(x, y) && !snap_.community_detail_rig.id.empty()) {
+        bridge_->community_delete_rig(snap_.community_detail_rig.id);
+        bridge_->community_set_modal(0);
+        sync_from_bridge();
+        return true;
+      }
     }
     return true;
   }
@@ -3031,8 +3113,19 @@ bool UiRenderer::handle_community_pointer_down(float x, float y, uint32_t button
       return true;
     }
     if (comm_detail_report_btn_.contains(x, y) && !snap_.community_detail_rig.id.empty()) {
+      const auto& drig = snap_.community_detail_rig;
+      const bool is_own_rig =
+          snap_.community_logged_in &&
+          ((!snap_.community_user_id.empty() && snap_.community_user_id == drig.author.id) ||
+           (!snap_.community_handle.empty() && snap_.community_handle == drig.author.handle) ||
+           snap_.community_is_admin);
+      if (is_own_rig) {
+        bridge_->community_set_modal(6);
+        sync_from_bridge();
+        return true;
+      }
       if (!snap_.community_logged_in) {
-        bridge_->community_set_modal(1);
+        bridge_->community_set_modal(2);
         sync_from_bridge();
         return true;
       }

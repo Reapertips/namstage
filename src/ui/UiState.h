@@ -394,9 +394,11 @@ struct UiSnapshot {
   // v2.0 Community Rigs state
   bool community_open = false;
   uint8_t community_view = 0;   // 0=Feed, 1=Detail, 2=Profile
-  uint8_t community_modal = 0;  // 0=None, 1=Publish, 2=SignIn, 3=Tone3000Prompt, 4=Report
+  uint8_t community_modal = 0;  // 0=None, 1=Publish, 2=SignIn, 3=Tone3000Prompt, 4=Report, 5=EditProfile, 6=DeleteConfirm
   bool community_logged_in = false;
   bool community_auth_busy = false;
+  std::string community_user_id;
+  bool community_is_admin = false;
   std::string community_handle;
   std::string community_display_name;
   std::string community_bio;
@@ -899,6 +901,7 @@ class UiHostBridge {
                                              bool /*allow_without_t3k*/ = false) {}
   virtual void community_toggle_favorite(const std::string& /*rig_id*/, bool /*favorite*/) {}
   virtual void community_report_rig(const std::string& /*rig_id*/, const std::string& /*reason*/) {}
+  virtual void community_delete_rig(const std::string& /*rig_id*/) {}
   virtual void community_open_publish_modal() {}
   virtual void community_publish_current_rig(const std::string& /*title*/,
                                              const std::string& /*category*/,

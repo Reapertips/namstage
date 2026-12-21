@@ -152,18 +152,20 @@ class Rotary {
     const bool is_wide = (mode_ == 2);
 
     const double mic_angle_rad = is_wide ? (kPi * 0.50) : (is_bright ? (kPi * 0.42) : (kPi * 0.34));
-    const double horn_base_s = 0.0042;
-    const double drum_base_s = 0.0052;
-    const double horn_doppler_s = is_wide ? 0.00255 : (is_bright ? 0.00165 : 0.00145);
-    const double drum_doppler_s = is_wide ? 0.00095 : (is_bright ? 0.00040 : 0.00060);
-    const double horn_am_depth = is_wide ? 0.44 : (is_bright ? 0.50 : 0.38);
-    const double drum_am_depth = is_wide ? 0.30 : (is_bright ? 0.20 : 0.25);
-    const double horn_min_fc = is_bright ? 2500.0 : (is_wide ? 2100.0 : 1650.0);
+    const double horn_base_s = 0.0036;
+    const double drum_base_s = 0.0046;
+    // Physically authentic Leslie 122 rotor radii (~17 cm horn -> ~0.49 ms max Doppler).
+    // Keeps Fast mode (~5.8-6.2 Hz) silky and musical (+/-25..40 ct) instead of cartoon pitch vibrato.
+    const double horn_doppler_s = is_wide ? 0.00062 : (is_bright ? 0.00046 : 0.00042);
+    const double drum_doppler_s = is_wide ? 0.00034 : (is_bright ? 0.00018 : 0.00024);
+    const double horn_am_depth = is_wide ? 0.48 : (is_bright ? 0.54 : 0.46);
+    const double drum_am_depth = is_wide ? 0.32 : (is_bright ? 0.22 : 0.28);
+    const double horn_min_fc = is_bright ? 1950.0 : (is_wide ? 1650.0 : 1350.0);
     const double horn_max_fc = is_bright ? 11200.0 : (is_wide ? 9200.0 : 5800.0);
-    const double drum_min_fc = is_bright ? 500.0 : 360.0;
+    const double drum_min_fc = is_bright ? 460.0 : 340.0;
     const double drum_max_fc = is_bright ? 1400.0 : 1100.0;
-    const double pre_drive_scale = is_bright ? 3.8 : (is_wide ? 3.2 : 5.4);
-    const double side_width = is_wide ? 1.54 : (is_bright ? 1.20 : 1.04);
+    const double pre_drive_scale = is_bright ? 3.8 : (is_wide ? 3.2 : 5.2);
+    const double side_width = is_wide ? 1.56 : (is_bright ? 1.22 : 1.04);
     const double cab_refl_amt = is_wide ? 0.16 : (is_bright ? 0.09 : 0.22);
     const double r_tap1 = 0.0017 * sample_rate_;
     const double r_tap2 = 0.0029 * sample_rate_;

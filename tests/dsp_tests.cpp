@@ -548,7 +548,7 @@ bool test_factory_assets_and_presets() {
   CHECK(rt_amp::assets::factory_amp_count() == 21);
   CHECK(rt_amp::assets::factory_ir_count() == 15);
   CHECK(rt_amp::assets::factory_fuzz_count() == 3);
-  CHECK(rt_amp::assets::kMasterPresets.size() == 63);
+  CHECK(rt_amp::assets::kMasterPresets.size() == 62);
 
   const std::vector<float> di = make_guitar_di_signal(8192);
   std::vector<float> out_l(8192, 0.0f);
@@ -10945,17 +10945,17 @@ bool test_reverb_overhaul_phase_a() {
 }
 
 bool test_delay_overhaul_phase_b() {
-  std::printf("[Test] Phase B Delay Overhaul (6 distinct modes + global Duck toggle)...\n");
+  std::printf("[Test] Phase B Delay Overhaul (5 distinct modes + global Duck toggle)...\n");
   constexpr double kSr = 48000.0;
 
-  // 1. All 6 modes produce finite, NaN-free audio
+  // 1. All 5 modes produce finite, NaN-free audio
   {
     const size_t n = 48000;
     std::vector<float> in(n, 0.0f), ol(n), or_(n);
     for (size_t i = 0; i < 6000; ++i) {
       in[i] = static_cast<float>(0.4 * std::sin(2.0 * rt_amp::dsp::kPi * 440.0 * static_cast<double>(i) / kSr));
     }
-    for (int m = 0; m < 6; ++m) {
+    for (int m = 0; m < 5; ++m) {
       rt_amp::dsp::StereoDelay d;
       d.prepare(kSr);
       d.set_enabled(true);
@@ -11005,33 +11005,28 @@ bool test_delay_overhaul_phase_b() {
     CHECK(std::abs(static_cast<int>(pk_l) - 9700) < 250);
   }
 
-  // 3. Crystal (mode 5): adds strong +1 octave spectral energy (880 Hz from 440 Hz input)
+  // 3. Legacy mode 5 (removed Crystal) safely falls back to Digital (mode 0)
   {
-    const size_t n = 48000;
-    std::vector<float> in(n, 0.0f), ol(n), or_(n);
-    for (size_t i = 0; i < 16000; ++i) {
-      in[i] = static_cast<float>(0.35 * std::sin(2.0 * rt_amp::dsp::kPi * 440.0 * static_cast<double>(i) / kSr));
+    const size_t n = 16000;
+    std::vector<float> in(n, 0.0f), d0_l(n), d0_r(n), d5_l(n), d5_r(n);
+    in[100] = 0.7f;
+    rt_amp::dsp::StereoDelay d0, d5;
+    d0.prepare(kSr); d5.prepare(kSr);
+    d0.set_enabled(true); d5.set_enabled(true);
+    d0.set_mode(0); d5.set_mode(5);
+    d0.set_sync(0); d5.set_sync(0);
+    d0.set_time_ms(120.0); d5.set_time_ms(120.0);
+    d0.set_feedback_pct(35.0); d5.set_feedback_pct(35.0);
+    d0.set_mix_pct(100.0); d5.set_mix_pct(100.0);
+    d0.snap_targets(); d5.snap_targets();
+    d0.process(in.data(), in.data(), d0_l.data(), d0_r.data(), static_cast<uint32_t>(n));
+    d5.process(in.data(), in.data(), d5_l.data(), d5_r.data(), static_cast<uint32_t>(n));
+    double max_diff = 0.0;
+    for (size_t i = 0; i < n; ++i) {
+      max_diff = std::max(max_diff, static_cast<double>(std::abs(d0_l[i] - d5_l[i])));
+      max_diff = std::max(max_diff, static_cast<double>(std::abs(d0_r[i] - d5_r[i])));
     }
-    rt_amp::dsp::StereoDelay d;
-    d.prepare(kSr);
-    d.set_enabled(true);
-    d.set_mode(5);  // Crystal
-    d.set_sync(0);
-    d.set_time_ms(120.0);
-    d.set_feedback_pct(40.0);
-    d.set_mix_pct(100.0);
-    d.set_mod_pct(100.0);  // Full Crystal blend
-    d.set_ping_pong(false);
-    d.set_duck(false);
-    d.snap_targets();
-    d.process(in.data(), in.data(), ol.data(), or_.data(), static_cast<uint32_t>(n));
-    const double e_440 = goertzel_db(ol, 16000, 8192, 440.0, kSr);
-    double e_880_band = -120.0;
-    for (double f = 850.0; f <= 910.0; f += 2.5) {
-      e_880_band = std::max(e_880_band, goertzel_db(ol, 16000, 8192, f, kSr));
-    }
-    std::printf("    Crystal spectral check: f0(440)=%.1f dB, +1oct_band(850-910)=%.1f dB\n", e_440, e_880_band);
-    CHECK(e_880_band > e_440 - 3.0);
+    CHECK(max_diff < 1e-6);
   }
 
   // 4. Analog (mode 2) is darker than Digital (mode 0)
@@ -11113,7 +11108,7 @@ bool test_delay_overhaul_phase_b() {
     CHECK(off_db > on_db + 6.0);
   }
 
-  std::printf("  [PASS] Phase B Delay Overhaul (6 distinct modes, Dual Tap 0.75x, Crystal +1oct, Analog darkness, global Duck toggle)\n");
+  std::printf("  [PASS] Phase B Delay Overhaul (5 distinct modes, Dual Tap 0.75x, legacy mode 5 fallback, Analog darkness, global Duck toggle)\n");
   return true;
 }
 
@@ -11296,7 +11291,6 @@ bool test_rotary_phase_c() {
       "test_fx_velvet_bloom_swell",
       "test_fx_vintage_122_blues_organ",
       "test_fx_vibratone_sparkle_clean",
-      "test_fx_crystal_harp_arpeggios",
       "test_fx_edge_polyrhythm_dual_tap",
       "test_fx_dreamy_reverse_shoegaze",
   };
