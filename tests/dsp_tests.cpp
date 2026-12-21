@@ -1415,8 +1415,8 @@ bool test_clap_ext_gui_contract() {
   CHECK(gui->create(plug, pref_api, false));
   uint32_t w = 0, h = 0;
   CHECK(gui->get_size(plug, &w, &h));
-  // Initial size uses kUiZoomBaseline (1186x711) on clean install or persisted user ui_zoom
-  CHECK(w >= 780 && w <= 1872 && h >= 468 && h <= 1124);
+  // Initial size uses kUiZoomBaseline (1186x711) on clean install or persisted free window size
+  CHECK(w >= 780 && w <= 2560 && h >= 468 && h <= 1600);
 #if defined(__APPLE__) || defined(_WIN32) || defined(__linux__)
   CHECK(gui->can_resize(plug));
 

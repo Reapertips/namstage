@@ -2679,6 +2679,105 @@ int main(int argc, char** argv) {
   if (argc >= 3 && std::string_view(argv[1]) == "--export-website-pedals") {
     return export_website_pedals(fs::path(argv[2])) ? 0 : 1;
   }
+  if (argc >= 3 && std::string_view(argv[1]) == "--export-t3k-density-audit") {
+    std::error_code ec;
+    const fs::path out_dir(argv[2]);
+    fs::create_directories(out_dir, ec);
+    const fs::path temp_presets = fs::temp_directory_path() / "rt_amp_t3k_density_audit";
+    fs::remove_all(temp_presets, ec);
+    MockUiBridge bridge(temp_presets);
+    rt_amp::ui::UiRenderer ui(&bridge);
+    bridge.load_master(0);
+    bridge.snap_.t3k_logged_in = true;
+    bridge.snap_.t3k_username = "Alejandro";
+    bridge.snap_.t3k_items.clear();
+    static constexpr const char* kSampleTitles[8] = {
+        "Marshall JTM-100 Black Flag 1967 - Crunch",
+        "Fender Tweed Bassman 5F6A 1957 - Edge",
+        "Marshall Silver Jubilee 2555 1987 - Drive",
+        "Fender Super Reverb 1965 - Edge of Breakup",
+        "Mesa Boogie Dual Rectifier Rev F - High Gain",
+        "Friedman BE-100 Deluxe - BE Channel Drive",
+        "Peavey 5150 Block Letter - Boosted High Gain",
+        "Matchless HC-30 EF86 - Edge of Breakup",
+    };
+    for (int i = 0; i < 30; ++i) {
+      rt_amp::assets::Tone3000ToneItem it{};
+      it.id = "t3k-dens-" + std::to_string(i + 1);
+      it.title = std::string(kSampleTitles[i % 8]) + " #" + std::to_string(i + 1);
+      it.creator = (i % 2 == 0) ? "amalgamaudio" : "ampspedalspickups";
+      it.gear = (i % 5 == 3) ? "pedal" : ((i % 3 == 0) ? "amp-cab" : "amp");
+      it.format = "nam";
+      it.is_a2 = (i % 4 == 0);
+      it.is_favorited = (i == 1 || i == 6);
+      it.downloads_count = 2400 + i * 731;
+      it.favorites_count = 140 + i * 29;
+      it.models_count = (i % 3 == 0) ? 9 : 1;
+      bridge.snap_.t3k_items.push_back(std::move(it));
+    }
+    bridge.snap_.t3k_items_revision = 42u;
+    bridge.snap_.t3k_selected_tone_id = "t3k-dens-3";
+    ui.sync_from_bridge();
+
+    bool ok = true;
+    // 1. Wide sidebar (420px) on Presets tab - verify zero empty gap
+    ui.set_viewport_size(1520.0f, 820.0f);
+    ui.set_sidebar_open_for_test(true);
+    ui.set_sidebar_width_for_test(420.0f);
+    ui.set_sidebar_tab(rt_amp::ui::SidebarTab::kPresets);
+    ui.compute_layout_only();
+    ok = ok && render_png(ui, out_dir / "01_wide_sidebar_420_presets.png");
+
+    // 2. Tone3000 Sidebar Ultra-Compact List (density=0) on tall window (1280x880) -> 20+ items!
+    ui.set_viewport_size(1280.0f, 880.0f);
+    ui.set_sidebar_width_for_test(280.0f);
+    ui.set_sidebar_tab(rt_amp::ui::SidebarTab::kTone3000);
+    ui.set_t3k_expanded_for_test(false);
+    ui.set_t3k_grid_view_for_test(false);
+    ui.set_t3k_list_density_for_test(0);
+    ui.compute_layout_only();
+    ok = ok && render_png(ui, out_dir / "02_t3k_sidebar_ultra_compact_20plus.png");
+
+    // 3. Tone3000 Sidebar Compact Mini-Thumb List (density=1)
+    ui.set_t3k_list_density_for_test(1);
+    ui.compute_layout_only();
+    ok = ok && render_png(ui, out_dir / "03_t3k_sidebar_compact_thumb.png");
+
+    // 4. Tone3000 Wide Sidebar (420px) in 4-col Grid mode
+    ui.set_viewport_size(1520.0f, 840.0f);
+    ui.set_sidebar_width_for_test(420.0f);
+    ui.set_t3k_grid_view_for_test(true);
+    ui.set_t3k_sb_grid_cols_for_test(4);
+    ui.compute_layout_only();
+    ok = ok && render_png(ui, out_dir / "04_t3k_sidebar_wide_grid_4col.png");
+
+    // 5. Tone3000 Expanded Grid at 7 columns on wide window (1520x860)
+    ui.set_viewport_size(1520.0f, 860.0f);
+    ui.set_t3k_expanded_for_test(true);
+    ui.set_t3k_grid_view_for_test(true);
+    ui.set_t3k_exp_grid_cols_for_test(7);
+    ui.compute_layout_only();
+    ok = ok && render_png(ui, out_dir / "05_t3k_expanded_grid_7col.png");
+
+    // 6. Tone3000 Expanded Ultra-Compact List (density=0) with List Density Slider
+    ui.set_t3k_grid_view_for_test(false);
+    ui.set_t3k_list_density_for_test(0);
+    ui.compute_layout_only();
+    ok = ok && render_png(ui, out_dir / "06_t3k_expanded_list_ultra_compact.png");
+
+    // 7. Right-click canvas menu ("Wheel Adjusts Knobs" not truncated)
+    ui.set_t3k_expanded_for_test(false);
+    ui.set_viewport_size(1280.0f, 780.0f);
+    ui.set_sidebar_width_for_test(259.0f);
+    ui.compute_layout_only();
+    ui.on_pointer_down(640.0f, 360.0f, 3u, 0u, 10.0);
+    ui.on_pointer_up(640.0f, 360.0f, 3u, 0u);
+    ui.compute_layout_only();
+    ok = ok && render_png(ui, out_dir / "07_board_context_menu.png");
+
+    fs::remove_all(temp_presets, ec);
+    return ok ? 0 : 1;
+  }
   if (argc >= 3 && std::string_view(argv[1]) == "--export-reverb-overhaul") {
     std::error_code ec;
     const fs::path out_dir(argv[2]);
@@ -6504,6 +6603,102 @@ int main(int argc, char** argv) {
     return true;
   };
   if (!verify_v10_release_ui_snapshots()) return 1;
+
+  auto verify_t3k_density_and_wide_sidebar = [&]() -> bool {
+    const fs::path temp_root = out_dir / "_t3k_density_tmp";
+    std::error_code ec_t;
+    fs::remove_all(temp_root, ec_t);
+    fs::create_directories(temp_root, ec_t);
+    MockUiBridge bridge(temp_root);
+    rt_amp::ui::UiRenderer ui(&bridge);
+    bridge.load_master(0);
+    bridge.snap_.t3k_logged_in = true;
+    bridge.snap_.t3k_items.clear();
+    for (int i = 0; i < 30; ++i) {
+      rt_amp::assets::Tone3000ToneItem it{};
+      it.id = "t3k-test-" + std::to_string(i + 1);
+      it.title = "Boutique Tube Amp #" + std::to_string(i + 1);
+      it.creator = "amalgamaudio";
+      it.gear = "amp-cab";
+      it.format = "nam";
+      it.downloads_count = 1500 + i * 97;
+      it.models_count = 3;
+      bridge.snap_.t3k_items.push_back(std::move(it));
+    }
+    bridge.snap_.t3k_items_revision = 99u;
+    ui.sync_from_bridge();
+
+    // 1. Wide sidebar stretch (420px on 1520x820): inner list & tabs must match 420px (zero empty gap)
+    ui.set_viewport_size(1520.0f, 820.0f);
+    ui.set_sidebar_open_for_test(true);
+    ui.set_sidebar_width_for_test(420.0f);
+    ui.set_sidebar_tab(rt_amp::ui::SidebarTab::kTone3000);
+    ui.compute_layout_only();
+    CHECK(std::abs(ui.layout().sidebar_rect.w - 420.0f) < 1.5f);
+    CHECK(std::abs(ui.layout().t3k_list_rect.w - 420.0f) < 1.5f);
+
+    // 2. Sidebar [- | +] density stepper: 2 -> 1 -> 0 fits >= 20 items simultaneously on 1280x880!
+    ui.set_viewport_size(1280.0f, 880.0f);
+    ui.set_sidebar_width_for_test(280.0f);
+    ui.set_t3k_grid_view_for_test(false);
+    ui.set_t3k_list_density_for_test(2);
+    ui.compute_layout_only();
+    CHECK(!ui.layout().t3k_density_dec_btn.empty());
+    CHECK(!ui.layout().t3k_density_inc_btn.empty());
+    const auto click_rect = [&](const rt_amp::ui::UiRect& r) {
+      ui.on_pointer_down(r.x + r.w * 0.5f, r.y + r.h * 0.5f, 1u, 0u, 1.0);
+      ui.on_pointer_up(r.x + r.w * 0.5f, r.y + r.h * 0.5f, 1u, 0u);
+    };
+    click_rect(ui.layout().t3k_density_dec_btn);
+    CHECK(ui.t3k_list_density_for_test() == 1);
+    click_rect(ui.layout().t3k_density_dec_btn);
+    CHECK(ui.t3k_list_density_for_test() == 0);
+    int visible_rows = 0;
+    const auto lr = ui.layout().t3k_list_rect;
+    for (const auto& c : ui.layout().t3k_cards) {
+      if (c.rect.y >= lr.y - 1.0f && (c.rect.y + c.rect.h) <= (lr.y + lr.h + 1.0f)) {
+        ++visible_rows;
+      }
+    }
+    CHECK(visible_rows >= 20);
+
+    // 3. Sidebar Grid mode supports 1..4 columns when wide
+    ui.set_viewport_size(1520.0f, 840.0f);
+    ui.set_sidebar_width_for_test(420.0f);
+    ui.set_t3k_grid_view_for_test(true);
+    ui.set_t3k_sb_grid_cols_for_test(2);
+    ui.compute_layout_only();
+    click_rect(ui.layout().t3k_density_dec_btn);
+    CHECK(ui.t3k_sb_grid_cols_for_test() == 3);
+    click_rect(ui.layout().t3k_density_dec_btn);
+    CHECK(ui.t3k_sb_grid_cols_for_test() == 4);
+    click_rect(ui.layout().t3k_density_inc_btn);
+    CHECK(ui.t3k_sb_grid_cols_for_test() == 3);
+
+    // 4. Expanded mode: Grid supports up to 8 cols on wide viewport AND List exposes density slider
+    ui.set_viewport_size(1600.0f, 880.0f);
+    ui.set_t3k_expanded_for_test(true);
+    ui.set_t3k_grid_view_for_test(true);
+    ui.set_t3k_exp_grid_cols_for_test(8);
+    ui.compute_layout_only();
+    CHECK(!ui.layout().t3k_grid_size_slider.empty());
+    CHECK(ui.layout().t3k_cards.size() >= 8u);
+    CHECK(std::abs(ui.layout().t3k_cards[0].rect.y - ui.layout().t3k_cards[7].rect.y) < 1.0f);
+
+    ui.set_t3k_grid_view_for_test(false);
+    ui.set_t3k_list_density_for_test(3);
+    ui.compute_layout_only();
+    CHECK(!ui.layout().t3k_grid_size_slider.empty());
+    const auto sl = ui.layout().t3k_grid_size_slider;
+    ui.on_pointer_down(sl.x + 21.0f, sl.y + sl.h * 0.5f, 1u, 0u, 2.0);
+    ui.on_pointer_up(sl.x + 21.0f, sl.y + sl.h * 0.5f, 1u, 0u);
+    CHECK(ui.t3k_list_density_for_test() == 0);
+
+    fs::remove_all(temp_root, ec_t);
+    std::printf("[PASS] Wide sidebar stretch + Tone3000 List Density (20+ visible) & Expanded/Sidebar Grid levels\n");
+    return true;
+  };
+  if (!verify_t3k_density_and_wide_sidebar()) return 1;
 
   std::printf("ALL V1.1 TACTILE 4-ZONE PEDALBOARD UI SNAPSHOTS + INVARIANT TESTS PASSED!\n");
   return 0;

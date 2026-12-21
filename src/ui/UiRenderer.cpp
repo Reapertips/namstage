@@ -1630,7 +1630,7 @@ void UiRenderer::sync_from_bridge() {
   }
   if (!sidebar_width_pref_synced_) {
     sidebar_width_pref_synced_ = true;
-    const float sw = std::clamp(std::round(snap_.sidebar_width_px), kSidebarMinW, kSidebarMaxW);
+    const float sw = std::clamp(std::round(snap_.sidebar_width_px), kSidebarMinW, kSidebarWideMaxW);
     sidebar_width_ = sw;
     last_open_sidebar_w_ = sw;
     sidebar_drag_preview_w_ = sw;
@@ -1641,7 +1641,15 @@ void UiRenderer::sync_from_bridge() {
   }
   if (!t3k_exp_grid_cols_pref_synced_) {
     t3k_exp_grid_cols_pref_synced_ = true;
-    t3k_exp_grid_cols_ = std::clamp(snap_.t3k_exp_grid_cols, 2, 5);
+    t3k_exp_grid_cols_ = std::clamp(snap_.t3k_exp_grid_cols, 2, 8);
+  }
+  if (!t3k_sb_grid_cols_pref_synced_) {
+    t3k_sb_grid_cols_pref_synced_ = true;
+    t3k_sb_grid_cols_ = std::clamp(snap_.t3k_sb_grid_cols, 1, 4);
+  }
+  if (!t3k_list_density_pref_synced_) {
+    t3k_list_density_pref_synced_ = true;
+    t3k_list_density_ = std::clamp(snap_.t3k_list_density, 0, 3);
   }
   if (!looper_height_pref_synced_) {
     looper_height_pref_synced_ = true;
@@ -4066,6 +4074,8 @@ void UiRenderer::build_layout() {
   layout_.t3k_autoload_btn = {};
   layout_.t3k_collapse_btn = {};
   layout_.t3k_grid_size_slider = {};
+  layout_.t3k_density_dec_btn = {};
+  layout_.t3k_density_inc_btn = {};
   layout_.t3k_format_chips.clear();
   layout_.t3k_inspector_rect = {};
   layout_.t3k_insp_primary_btn = {};
@@ -4116,7 +4126,7 @@ void UiRenderer::build_layout() {
 
     const float col_w = 80.0f;
     layout_.t3k_collapse_btn = {ep.x + ep.w - 14.0f - col_w, r1_y + 1.0f, col_w, 24.0f};
-    if (t3k_grid_view_) {
+    {
       const float sl_l = layout_.t3k_view_list_btn.x + layout_.t3k_view_list_btn.w + 12.0f;
       const float sl_r = layout_.t3k_collapse_btn.x - 10.0f;
       if (sl_r - sl_l >= 76.0f) {
@@ -4195,6 +4205,14 @@ void UiRenderer::build_layout() {
     const float chip_gap_x = 5.0f;
     const float chip_gap_y = 5.0f;
     const float tags_x0 = fmt_end_x;
+    float tags_row_right = row_right;
+    if (!t3k_exp_active) {
+      const float step_w = 36.0f;
+      const float step_x = row_right - step_w;
+      layout_.t3k_density_dec_btn = {step_x, cur_y, 18.0f, chip_h};
+      layout_.t3k_density_inc_btn = {step_x + 18.0f, cur_y, 18.0f, chip_h};
+      tags_row_right = step_x - 4.0f;
+    }
     const float tags_full_max_x = row_right;
 
     // Check if all tags fit on a single row; if they overflow, show expand toggle + fade clip.
@@ -4206,14 +4224,14 @@ void UiRenderer::build_layout() {
                     chip_pad_x;
       if (ti + 1u < ordered_tags.size()) all_tags_w += chip_gap_x;
     }
-    const bool tags_overflow = (tags_x0 + all_tags_w > row_right - 1.0f);
+    const bool tags_overflow = (tags_x0 + all_tags_w > tags_row_right - 1.0f);
     if (tags_overflow) {
-      layout_.t3k_tags_toggle_btn = {row_right - 20.0f, cur_y, 20.0f, chip_h};
+      layout_.t3k_tags_toggle_btn = {tags_row_right - 20.0f, cur_y, 20.0f, chip_h};
     } else {
       layout_.t3k_tags_toggle_btn = {};
     }
     const float tags_max_x = layout_.t3k_tags_toggle_btn.empty()
-                                 ? row_right
+                                 ? tags_row_right
                                  : (layout_.t3k_tags_toggle_btn.x - 5.0f);
     float tx = tags_x0;
     float ty = cur_y;
@@ -4440,16 +4458,17 @@ void UiRenderer::build_layout() {
       out_retry = {lr.x + std::round((lr.w - 118.0f) * 0.5f), lr.y + 84.0f, 118.0f, 26.0f};
     }
 
-    if (use_grid && grid_cols >= 2) {
+    if (use_grid && grid_cols >= 1) {
       const float pad_x = in_exp ? 14.0f : 8.0f;
       const float pad_y = in_exp ? 12.0f : 8.0f;
-      const float gap_x = in_exp ? 11.0f : 7.0f;
-      const float gap_y = in_exp ? 11.0f : 8.0f;
-      const float usable_w = std::max(100.0f, lr.w - 2.0f * pad_x - static_cast<float>(grid_cols - 1) * gap_x);
+      const float gap_x = in_exp ? ((grid_cols >= 6) ? 9.0f : 11.0f) : ((grid_cols >= 3) ? 6.0f : 7.0f);
+      const float gap_y = in_exp ? ((grid_cols >= 6) ? 9.0f : 11.0f) : ((grid_cols >= 3) ? 7.0f : 8.0f);
+      const float usable_w = std::max(84.0f, lr.w - 2.0f * pad_x - static_cast<float>(grid_cols - 1) * gap_x);
       const float card_w = std::floor(usable_w / static_cast<float>(grid_cols));
       const float photo_h = std::round(card_w * 0.72f);
-      const float card_scale_t = std::clamp((card_w - 135.0f) / (320.0f - 135.0f), 0.0f, 1.0f);
-      const float info_h = in_exp ? std::round(60.0f + 22.0f * card_scale_t) : 66.0f;
+      const float card_scale_t = std::clamp((card_w - 110.0f) / (300.0f - 110.0f), 0.0f, 1.0f);
+      const float info_h = in_exp ? std::round(56.0f + 24.0f * card_scale_t)
+                                  : std::round(52.0f + 16.0f * card_scale_t);
       const float card_h = photo_h + info_h;
 
       float cy = lr.y + pad_y - scroll_ref;
@@ -4505,15 +4524,19 @@ void UiRenderer::build_layout() {
       return;
     }
 
-    // Clean-Divider List View with Sidebar-Scaling Thumbnails (106px+ in Sidebar, 168px in Expanded)
+    // Clean-Divider List View with 4 User-Configurable Density Levels (0=Ultra-Compact..3=Large)
+    const int density = std::clamp(t3k_list_density_, 0, 3);
     const float kThumbW = t3k_list_thumb_w(in_exp);
-    const float kThumbH = in_exp ? std::round(kThumbW * 0.72f) : std::round(kThumbW * 0.735f);
+    const float kThumbH =
+        (density == 0) ? 0.0f
+                       : (in_exp ? std::round(kThumbW * 0.72f) : std::round(kThumbW * 0.735f));
     const float kPadX = in_exp ? 14.0f : 10.0f;
-    const float kPadY = 7.0f;
-    const float kBaseRowH = kThumbH + 2.0f * kPadY;
-    const float kTextX = lr.x + kPadX + kThumbW + 11.0f;
-    float cy = lr.y + 4.0f - scroll_ref;
-    const float content_start = cy - 4.0f;
+    const float kPadY = (density == 0) ? 0.0f : ((density == 1) ? 5.0f : ((density == 2) ? 7.0f : 8.0f));
+    const float kBaseRowH = (density == 0) ? (in_exp ? 30.0f : 28.0f) : (kThumbH + 2.0f * kPadY);
+    const float kHeaderBot = (density == 0) ? kBaseRowH : (kPadY + kThumbH);
+    const float kTextX = (density == 0) ? (lr.x + kPadX) : (lr.x + kPadX + kThumbW + ((density == 1) ? 8.0f : 11.0f));
+    float cy = lr.y + ((density == 0) ? 2.0f : 4.0f) - scroll_ref;
+    const float content_start = cy - ((density == 0) ? 2.0f : 4.0f);
     const float row_x = lr.x;
     const float row_w = lr.w;
     for (size_t idx : item_indices) {
@@ -4525,14 +4548,17 @@ void UiRenderer::build_layout() {
       std::vector<UiLayout::T3kChipHit> chips;
       std::vector<UiLayout::T3kChipHit> tag_chips;
       float row_h = kBaseRowH;
-      float next_chip_y = kPadY + kThumbH + 8.0f;
+      const float exp_pad_bot = (density == 0) ? 6.0f : kPadY;
+      float next_chip_y = kHeaderBot + ((density == 0) ? 4.0f : 8.0f);
       if (!in_exp && is_sel && !snap_.t3k_logged_in && item.local_model_path.empty()) {
-        out_inline_signin = {kTextX, cy + kPadY + kThumbH + 6.0f, std::min(158.0f, row_x + row_w - kTextX - 10.0f), 24.0f};
-        next_chip_y = kPadY + kThumbH + 6.0f + 24.0f + 6.0f;
-        row_h = kPadY + kThumbH + 6.0f + 24.0f + kPadY;
+        const float si_x = (density <= 1) ? (row_x + 8.0f) : kTextX;
+        const float si_y = kHeaderBot + ((density == 0) ? 3.0f : 6.0f);
+        out_inline_signin = {si_x, cy + si_y, std::min(158.0f, row_x + row_w - si_x - 10.0f), 24.0f};
+        next_chip_y = si_y + 24.0f + 6.0f;
+        row_h = si_y + 24.0f + exp_pad_bot;
       } else if (!in_exp && is_sel && item.models.size() > 1u) {
         const auto labels = smart_capture_labels(item.models);
-        float chy = kPadY + kThumbH + 8.0f;
+        float chy = kHeaderBot + ((density == 0) ? 3.0f : 8.0f);
         const float ch_w = row_w - 14.0f;
         for (size_t vi = 0; vi < item.models.size(); ++vi) {
           const auto& mv = item.models[vi];
@@ -4542,10 +4568,11 @@ void UiRenderer::build_layout() {
           chy += 27.0f;
         }
         next_chip_y = chy + 4.0f;
-        row_h = std::max(kBaseRowH, chy + kPadY);
+        row_h = std::max(kBaseRowH, chy + exp_pad_bot);
       } else if (!in_exp && is_sel && (snap_.t3k_models_loading || !snap_.t3k_browse_error.empty())) {
-        next_chip_y = kPadY + kThumbH + 8.0f + 16.0f + 6.0f;
-        row_h = kPadY + kThumbH + 8.0f + 16.0f + kPadY;
+        const float msg_y = kHeaderBot + ((density == 0) ? 3.0f : 8.0f);
+        next_chip_y = msg_y + 16.0f + 6.0f;
+        row_h = msg_y + 16.0f + exp_pad_bot;
       }
       if (!in_exp && is_sel && !item.tags.empty()) {
         const float tx_max = row_x + row_w - 10.0f;
@@ -4579,29 +4606,36 @@ void UiRenderer::build_layout() {
           ++added_tags;
         }
         if (!tag_chips.empty()) {
-          row_h = std::max(row_h, thy + 17.0f + kPadY);
+          row_h = std::max(row_h, thy + 17.0f + exp_pad_bot);
         }
       }
       const UiRect cr{row_x, cy, row_w, row_h};
-      const UiRect sr{row_x + kPadX + kThumbW - 25.0f, cy + kPadY + 5.0f, 20.0f, 20.0f};
+      const UiRect sr =
+          (density <= 1)
+              ? UiRect{row_x + row_w - kPadX - 18.0f, cy + std::round((kBaseRowH - 18.0f) * 0.5f),
+                       18.0f, 18.0f}
+              : UiRect{row_x + kPadX + kThumbW - 25.0f, cy + kPadY + 5.0f, 20.0f, 20.0f};
       const UiRect stk_r =
           (is_pedal_item && has_nam_pedal_in_chain)
-              ? UiRect{row_x + row_w - 30.0f, cy + kPadY + 2.0f, 20.0f, 20.0f}
+              ? ((density <= 1)
+                     ? UiRect{sr.x - 22.0f, cy + std::round((kBaseRowH - 18.0f) * 0.5f), 18.0f, 18.0f}
+                     : UiRect{row_x + row_w - 30.0f, cy + kPadY + 2.0f, 20.0f, 20.0f})
               : UiRect{};
       UiRect creator_r{};
-      if (in_exp && !item.creator.empty()) {
+      if (in_exp && density >= 1 && !item.creator.empty()) {
         const char* glbl = "AMP";
         if (item.gear == "cab" && item.format == "nam") glbl = "CAB NAM";
         else if (item.format == "ir" || item.gear == "cab" || item.gear == "ir" || item.gear == "space") glbl = "IR";
         else if (item.gear == "amp-cab" || item.gear == "amp_cab" || item.gear == "full-rig") glbl = "AMP+CAB";
         else if (is_pedal_item) glbl = "PEDAL";
-        float mx_est = kTextX + measure_micro_text(glbl, 9.0f, 600) + 12.0f;
-        if (item.is_a2) mx_est += measure_micro_text("NAM A2", 9.0f, 600) + 12.0f;
+        const float b_fs = (density == 1) ? 8.4f : 9.0f;
+        float mx_est = kTextX + measure_micro_text(glbl, b_fs, 650) + ((density == 1) ? 9.0f : 12.0f);
+        if (item.is_a2 && density >= 2) mx_est += measure_micro_text("NAM A2", 9.0f, 650) + 12.0f;
         const std::string clbl = (item.creator[0] == '@') ? item.creator : ("@" + item.creator);
-        const float cw_est = std::min(measure_text(clbl.c_str(), 11.0f, 400) + 4.0f,
-                                      std::max(0.0f, (row_x + row_w - 14.0f) - mx_est));
+        const float cw_est = std::min(measure_text(clbl.c_str(), (density == 1) ? 10.4f : 11.0f, 400) + 4.0f,
+                                      std::max(0.0f, (row_x + row_w - 64.0f) - mx_est));
         if (cw_est > 14.0f) {
-          creator_r = {mx_est - 2.0f, cy + kPadY + kThumbH - 18.0f, cw_est, 16.0f};
+          creator_r = {mx_est - 2.0f, cy + kHeaderBot - 18.0f, cw_est, 16.0f};
         }
       }
       out_cards.push_back(
@@ -4625,9 +4659,12 @@ void UiRenderer::build_layout() {
         filtered_idx.push_back(i);
       }
     }
+    const int eff_grid_cols = t3k_exp_active
+                                  ? std::clamp(t3k_exp_grid_cols_, 2, t3k_max_exp_grid_cols())
+                                  : std::clamp(t3k_sb_grid_cols_, 1, t3k_max_sb_grid_cols());
     build_t3k_rows(layout_.t3k_list_rect, t3k_scroll_, t3k_max_scroll_, filtered_idx, layout_.t3k_cards,
                    layout_.t3k_inline_signin_btn, layout_.t3k_retry_btn,
-                   t3k_grid_view_, t3k_exp_active ? std::clamp(t3k_exp_grid_cols_, 2, 5) : 2,
+                   t3k_grid_view_, eff_grid_cols,
                    t3k_exp_active);
     if (bridge_ && sidebar_tab_ == SidebarTab::kTone3000 && snap_.t3k_has_more &&
         !snap_.t3k_loading && !snap_.t3k_loading_more && snap_.t3k_source != 3u &&
@@ -9624,10 +9661,12 @@ std::string UiRenderer::t3k_effective_query() const {
 }
 
 float UiRenderer::t3k_list_thumb_w(bool in_exp) const noexcept {
-  if (in_exp) return 168.0f;
-  const float cur_w = std::clamp(sidebar_width_, kSidebarMinW, kSidebarMaxW);
-  const float t = (cur_w - 259.0f) / (360.0f - 259.0f);
-  return std::clamp(std::round(106.0f + t * 58.0f), 68.0f, 180.0f);
+  switch (std::clamp(t3k_list_density_, 0, 3)) {
+    case 0: return 0.0f;
+    case 1: return in_exp ? 60.0f : 48.0f;
+    case 2: return in_exp ? 116.0f : 86.0f;
+    default: return in_exp ? 168.0f : 118.0f;
+  }
 }
 
 void UiRenderer::scroll_t3k_to_selected() {
@@ -9917,7 +9956,7 @@ void UiRenderer::draw_t3k_list_rows(BLContext& ctx, const UiRect& lr,
     }
 
     if (card.is_grid) {
-      const bool in_exp = (lr.w > 460.0f);
+      const bool in_exp = (t3k_expanded_ && !layout_.t3k_expanded_panel_rect.empty());
       const float photo_h = std::round(card.rect.w * 0.72f);
       draw_btn(card.rect, is_sel ? 0xFF252A36u : (hov ? 0xFF2B2A27u : colors::kSheet),
                is_sel ? colors::kAccBorder : (hov ? colors::kBorderMid : colors::kBorderSubtle),
@@ -9932,13 +9971,17 @@ void UiRenderer::draw_t3k_list_rows(BLContext& ctx, const UiRect& lr,
 
       const int cap_cnt =
           static_cast<int>(item.models.size() > 0u ? item.models.size() : item.models_count);
-      if (cap_cnt > 1) {
+      if (cap_cnt > 1 && tr.h >= 54.0f) {
         char cbuf[24]{};
-        std::snprintf(cbuf, sizeof(cbuf), "%d captures", cap_cnt);
-        const float cw = measure_micro_text(cbuf, 8.8f, 600) + 10.0f;
+        if (card.rect.w < 126.0f) {
+          std::snprintf(cbuf, sizeof(cbuf), "%dx", cap_cnt);
+        } else {
+          std::snprintf(cbuf, sizeof(cbuf), "%d captures", cap_cnt);
+        }
+        const float cw = measure_micro_text(cbuf, 8.6f, 600) + 9.0f;
         const UiRect cr{tr.x + 5.0f, tr.y + tr.h - 19.0f, cw, 15.0f};
         draw_btn(cr, 0xCC141312u, colors::kBorderSubtle, 4.0f);
-        draw_micro_text_line(ctx, cr.x + cr.w * 0.5f, cr.y + cr.h * 0.5f, cbuf, 8.8f, 600,
+        draw_micro_text_line(ctx, cr.x + cr.w * 0.5f, cr.y + cr.h * 0.5f, cbuf, 8.6f, 600,
                              colors::kSoft, 0);
       }
 
@@ -9952,27 +9995,27 @@ void UiRenderer::draw_t3k_list_rows(BLContext& ctx, const UiRect& lr,
                        item.is_favorited);
       }
 
-      // Responsive card metrics driven smoothly by actual card width (2..5 columns)
-      const float card_scale_t = in_exp ? std::clamp((card.rect.w - 135.0f) / (320.0f - 135.0f), 0.0f, 1.0f) : 0.35f;
-      const float pad_x = in_exp ? std::round(8.0f + 4.0f * card_scale_t) : 8.0f;
+      // Responsive card metrics driven smoothly by actual card width (1..4 sidebar / 2..8 expanded)
+      const float card_scale_t = std::clamp((card.rect.w - 110.0f) / (300.0f - 110.0f), 0.0f, 1.0f);
+      const float pad_x = std::round(6.0f + 5.0f * card_scale_t);
       const float ix = card.rect.x + pad_x;
       const float iw = std::max(40.0f, card.rect.w - 2.0f * pad_x);
-      const float g_title_sz = in_exp ? (11.2f + 4.0f * card_scale_t) : 12.2f;
-      const float title_top = tr.y + tr.h + (in_exp ? (12.0f + 4.0f * card_scale_t) : 13.0f);
+      const float g_title_sz = 10.6f + 4.4f * card_scale_t;
+      const float title_top = tr.y + tr.h + std::round(10.0f + 5.0f * card_scale_t);
       draw_2line_title(ix, title_top, iw, item.title, g_title_sz, 600);
 
       // Quiet Tonal Pill (responsive size) + clean right-aligned download metric
-      const float meta_cy = card.rect.y + card.rect.h - (in_exp ? (14.5f + 3.5f * card_scale_t) : 16.0f);
-      const float badge_fs = in_exp ? (8.2f + 1.4f * card_scale_t) : 9.0f;
-      const float badge_h = in_exp ? std::round(14.5f + 2.5f * card_scale_t) : 16.0f;
-      const float pw = measure_micro_text(gear_lbl, badge_fs, 650) + (in_exp ? (8.0f + 4.0f * card_scale_t) : 11.0f);
+      const float meta_cy = card.rect.y + card.rect.h - std::round(12.5f + 4.5f * card_scale_t);
+      const float badge_fs = 8.0f + 1.4f * card_scale_t;
+      const float badge_h = std::round(14.0f + 2.5f * card_scale_t);
+      const float pw = measure_micro_text(gear_lbl, badge_fs, 650) + (7.0f + 4.0f * card_scale_t);
       const UiRect pr{ix, meta_cy - badge_h * 0.5f, pw, badge_h};
       ctx.fill_round_rect(BLRoundRect(pr.x, pr.y, pr.w, pr.h, 4.0f),
                           rgba(is_nam_badge ? 0x1C7094EBu : 0x0EFFFFFFu));
       draw_micro_text_line(ctx, pr.x + pr.w * 0.5f, meta_cy, gear_lbl, badge_fs, 650,
                            is_nam_badge ? 0xFF8CA6DDu : 0xFF9A9890u, 0);
 
-      const bool hide_grid_dl = (!in_exp && card.rect.w < 118.0f);
+      const bool hide_grid_dl = (card.rect.w < 126.0f);
       const float right_after_dl =
           hide_grid_dl ? (card.rect.x + card.rect.w - pad_x)
                        : draw_dl_metric(card.rect.x + card.rect.w - pad_x, meta_cy,
@@ -10051,12 +10094,17 @@ void UiRenderer::draw_t3k_list_rows(BLContext& ctx, const UiRect& lr,
       continue;
     }
 
-    // Clean-Divider List View with Sidebar-Scaling Thumbnails & D · Hairline Band Selection
-    const bool in_exp = (lr.w > 460.0f);
+    // Clean-Divider List View with 4 User-Configurable Density Levels & Hairline Band Selection
+    const bool in_exp = (t3k_expanded_ && !layout_.t3k_expanded_panel_rect.empty());
+    const int density = std::clamp(t3k_list_density_, 0, 3);
     const float kThumbW = t3k_list_thumb_w(in_exp);
-    const float kThumbH = in_exp ? std::round(kThumbW * 0.72f) : std::round(kThumbW * 0.735f);
+    const float kThumbH =
+        (density == 0) ? 0.0f
+                       : (in_exp ? std::round(kThumbW * 0.72f) : std::round(kThumbW * 0.735f));
     const float kPadX = in_exp ? 14.0f : 10.0f;
-    const float kPadY = 7.0f;
+    const float kPadY = (density == 0) ? 0.0f : ((density == 1) ? 5.0f : ((density == 2) ? 7.0f : 8.0f));
+    const float kBaseRowH = (density == 0) ? (in_exp ? 30.0f : 28.0f) : (kThumbH + 2.0f * kPadY);
+    const float kHeaderBot = (density == 0) ? kBaseRowH : (kPadY + kThumbH);
     if (is_sel) {
       // Option D: Hairline Band (subtle cobalt fill + 1px top/bottom cobalt hairlines, no side borders)
       ctx.fill_rect(BLRect(card.rect.x, card.rect.y, card.rect.w, card.rect.h), rgba(0x183C6BE5u));
@@ -10072,102 +10120,210 @@ void UiRenderer::draw_t3k_list_rows(BLContext& ctx, const UiRect& lr,
                     rgba(colors::kBorderFaint));
     }
 
-    const UiRect tr{card.rect.x + kPadX, card.rect.y + kPadY, kThumbW, kThumbH};
-    draw_thumb_image(item, tr, 6.0f);
-    ctx.set_stroke_width(1.0);
-    ctx.stroke_round_rect(BLRoundRect(tr.x + 0.5f, tr.y + 0.5f, tr.w - 1.0f, tr.h - 1.0f, 6.0f),
-                          rgba(colors::kBorderFaint));
-
-    // Captures count pill bottom-left of thumbnail (same as Grid)
     const int list_cap_cnt =
         static_cast<int>(item.models.size() > 0u ? item.models.size() : item.models_count);
-    if (list_cap_cnt > 1) {
-      char cbuf[24]{};
-      std::snprintf(cbuf, sizeof(cbuf), "%d captures", list_cap_cnt);
-      const float cw = measure_micro_text(cbuf, 8.8f, 600) + 10.0f;
-      const UiRect cap_r{tr.x + 5.0f, tr.y + tr.h - 19.0f, cw, 15.0f};
-      draw_btn(cap_r, 0xCC141312u, colors::kBorderSubtle, 4.0f);
-      draw_micro_text_line(ctx, cap_r.x + cap_r.w * 0.5f, cap_r.y + cap_r.h * 0.5f, cbuf, 8.8f, 600,
-                           colors::kSoft, 0);
-    }
-
-    // Favorite star overlay top-right of thumbnail (same as Grid)
     const bool show_star = item.is_favorited || hov || is_sel;
-    if (show_star) {
-      const UiRect& sr = card.star_rect;
-      const bool hov_star = sr.contains(hover_x_, hover_y_);
-      draw_btn(sr, 0xB8141312u, colors::kBorderSubtle, 5.0f);
-      const uint32_t scol = item.is_favorited
-                                ? colors::kAmber
-                                : (hov_star ? colors::kText : colors::kMuted);
-      draw_icon_star(ctx, sr.x + sr.w * 0.5f, sr.y + sr.h * 0.5f, 10.5f, scol, item.is_favorited);
-    }
-
     const bool show_stack = (!card.stack_rect.empty() && (hov || is_sel));
-    if (show_stack) {
-      const UiRect& sr = card.stack_rect;
-      const bool hov_stk = sr.contains(hover_x_, hover_y_);
-      draw_btn(sr, hov_stk ? colors::kAccBg : colors::kControlBg,
-               hov_stk ? colors::kAccBorder : colors::kBorderSubtle, 4.5f);
-      const float cx_p = sr.x + sr.w * 0.5f;
-      const float cy_p = sr.y + sr.h * 0.5f;
-      ctx.set_stroke_width(1.5);
-      ctx.set_stroke_caps(BL_STROKE_CAP_ROUND);
-      const uint32_t pcol = hov_stk ? colors::kAcc2 : colors::kSoft;
-      ctx.stroke_line(cx_p - 4.0f, cy_p, cx_p + 4.0f, cy_p, rgba(pcol));
-      ctx.stroke_line(cx_p, cy_p - 4.0f, cx_p, cy_p + 4.0f, rgba(pcol));
-    }
+    const float right_limit = card.rect.x + card.rect.w - kPadX;
 
-    const float tx = tr.x + tr.w + 11.0f;
-    const float right_limit = card.rect.x + card.rect.w - (in_exp ? 14.0f : 10.0f);
-    const float title_right_limit = show_stack ? (card.stack_rect.x - 5.0f) : right_limit;
-    const float title_sz = in_exp ? 15.8f : 12.6f;
-    const float title_max_w = std::max(40.0f, title_right_limit - tx);
-    const float list_text_w = std::max(40.0f, right_limit - tx);
-    const bool is_2line = (measure_text(item.title.c_str(), title_sz, 600) > title_max_w);
-    const float title_block_h = is_2line ? (title_sz * 2.0f + 3.0f) : title_sz;
-    const float row_gap = 7.0f;
-    const float meta_h = 16.0f;
-    const float stack_h = title_block_h + row_gap + meta_h;
-    const float stack_top = tr.y + (tr.h - stack_h) * 0.5f;
-    const float title_cy = stack_top + title_sz * 0.5f;
-    const float meta_cy = stack_top + title_block_h + row_gap + meta_h * 0.5f;
-    draw_2line_title(tx, title_cy, title_max_w, item.title, title_sz, 600);
+    if (density == 0) {
+      // Density 0: Ultra-Compact single-line text row (20+ items on tall windows, zero thumbnail)
+      const float mid_y = card.rect.y + kBaseRowH * 0.5f;
+      float rx = right_limit;
+      if (show_star) {
+        const UiRect& sr = card.star_rect;
+        const bool hov_star = sr.contains(hover_x_, hover_y_);
+        const uint32_t scol = item.is_favorited
+                                  ? colors::kAmber
+                                  : (hov_star ? colors::kText : colors::kMuted);
+        draw_icon_star(ctx, sr.x + sr.w * 0.5f, sr.y + sr.h * 0.5f, 10.0f, scol, item.is_favorited);
+        rx = sr.x - 5.0f;
+      }
+      if (show_stack) {
+        const UiRect& sr = card.stack_rect;
+        const bool hov_stk = sr.contains(hover_x_, hover_y_);
+        draw_btn(sr, hov_stk ? colors::kAccBg : colors::kControlBg,
+                 hov_stk ? colors::kAccBorder : colors::kBorderSubtle, 4.0f);
+        const float cx_p = sr.x + sr.w * 0.5f;
+        const float cy_p = sr.y + sr.h * 0.5f;
+        ctx.set_stroke_width(1.4);
+        ctx.set_stroke_caps(BL_STROKE_CAP_ROUND);
+        const uint32_t pcol = hov_stk ? colors::kAcc2 : colors::kSoft;
+        ctx.stroke_line(cx_p - 3.5f, cy_p, cx_p + 3.5f, cy_p, rgba(pcol));
+        ctx.stroke_line(cx_p, cy_p - 3.5f, cx_p, cy_p + 3.5f, rgba(pcol));
+        rx = sr.x - 6.0f;
+      }
+      if (in_exp || card.rect.w >= 330.0f) {
+        rx = draw_dl_metric(rx, mid_y, item.downloads_count) - 7.0f;
+      }
+      if (list_cap_cnt > 1) {
+        char cbuf[16]{};
+        std::snprintf(cbuf, sizeof(cbuf), "%dx", list_cap_cnt);
+        const float cw = measure_micro_text(cbuf, 8.4f, 600);
+        draw_micro_text_line(ctx, rx, mid_y, cbuf, 8.4f, 600, colors::kDim, 1);
+        rx -= cw + 6.0f;
+      }
+      {
+        const float pw = measure_micro_text(gear_lbl, 8.2f, 650) + 9.0f;
+        const UiRect pr{rx - pw, mid_y - 7.0f, pw, 14.0f};
+        ctx.fill_round_rect(BLRoundRect(pr.x, pr.y, pr.w, pr.h, 3.5f),
+                            rgba(is_nam_badge ? 0x1C7094EBu : 0x0EFFFFFFu));
+        draw_micro_text_line(ctx, pr.x + pr.w * 0.5f, mid_y, gear_lbl, 8.2f, 650,
+                             is_nam_badge ? 0xFF8CA6DDu : 0xFF9A9890u, 0);
+        rx = pr.x - 8.0f;
+      }
+      if (in_exp && !item.creator.empty() && rx - (card.rect.x + kPadX) > 260.0f) {
+        const std::string clbl =
+            (item.creator[0] == '@') ? item.creator : ("@" + item.creator);
+        const float cw = std::min(130.0f, measure_text(clbl.c_str(), 10.6f, 400));
+        draw_text_line(ctx, rx, mid_y, clbl.c_str(), 10.6f, 400, colors::kMuted, 1, cw);
+        rx -= cw + 10.0f;
+      }
+      const float title_x = card.rect.x + kPadX;
+      const float title_max_w = std::max(44.0f, rx - title_x);
+      draw_text_line(ctx, title_x, mid_y, item.title.c_str(), in_exp ? 12.6f : 11.6f,
+                     is_sel ? 600 : 500, is_sel ? colors::kText : 0xFFE6E4DEu, -1, title_max_w);
+    } else {
+      const UiRect tr{card.rect.x + kPadX, card.rect.y + kPadY, kThumbW, kThumbH};
+      const float thumb_rad = (density == 1) ? 4.5f : 6.0f;
+      draw_thumb_image(item, tr, thumb_rad);
+      ctx.set_stroke_width(1.0);
+      ctx.stroke_round_rect(
+          BLRoundRect(tr.x + 0.5f, tr.y + 0.5f, tr.w - 1.0f, tr.h - 1.0f, thumb_rad),
+          rgba(colors::kBorderFaint));
 
-    float mx = tx;
-    auto draw_meta_pill = [&](const char* txt, bool nam_style) {
-      const float pw = measure_micro_text(txt, 9.0f, 650) + 11.0f;
-      if (mx + pw > right_limit) return;
-      const UiRect pr{mx, meta_cy - 8.0f, pw, 16.0f};
-      // Quiet Tonal Pill (Option A: soft fill, no border)
-      ctx.fill_round_rect(BLRoundRect(pr.x, pr.y, pr.w, pr.h, 4.0f),
-                          rgba(nam_style ? 0x1C7094EBu : 0x0EFFFFFFu));
-      draw_micro_text_line(ctx, pr.x + pr.w * 0.5f, meta_cy, txt, 9.0f, 650,
-                           nam_style ? 0xFF8CA6DDu : 0xFF9A9890u, 0);
-      mx += pw + 6.0f;
-    };
+      // Captures count pill bottom-left of thumbnail (on Standard/Large thumbs)
+      if (list_cap_cnt > 1 && density >= 2) {
+        char cbuf[24]{};
+        std::snprintf(cbuf, sizeof(cbuf), "%d captures", list_cap_cnt);
+        const float cw = measure_micro_text(cbuf, 8.8f, 600) + 10.0f;
+        const UiRect cap_r{tr.x + 5.0f, tr.y + tr.h - 19.0f, cw, 15.0f};
+        draw_btn(cap_r, 0xCC141312u, colors::kBorderSubtle, 4.0f);
+        draw_micro_text_line(ctx, cap_r.x + cap_r.w * 0.5f, cap_r.y + cap_r.h * 0.5f, cbuf, 8.8f,
+                             600, colors::kSoft, 0);
+      }
 
-    draw_meta_pill(gear_lbl, is_nam_badge);
-    if (item.is_a2 && (in_exp || list_text_w >= 145.0f)) {
-      draw_meta_pill("NAM A2", false);
-    }
-    const bool hide_list_dl = (!in_exp && list_text_w < 124.0f);
-    const float creator_right_limit =
-        hide_list_dl ? right_limit : draw_dl_metric(right_limit, meta_cy, item.downloads_count);
-    const bool show_creator = in_exp || list_text_w >= 152.0f;
-    std::string meta_lbl =
-        item.creator.empty() ? std::string()
-                             : (item.creator[0] == '@' ? item.creator : ("@" + item.creator));
-    const float cmax = creator_right_limit - mx;
-    const bool hov_creator =
-        (!card.creator_rect.empty() && card.creator_rect.contains(hover_x_, hover_y_));
-    if (show_creator && !meta_lbl.empty() && cmax > 14.0f) {
-      draw_text_line(ctx, mx, meta_cy, meta_lbl.c_str(), 11.0f, 400,
-                     hov_creator ? colors::kAcc2 : colors::kMuted, -1, cmax);
+      if (show_star) {
+        const UiRect& sr = card.star_rect;
+        const bool hov_star = sr.contains(hover_x_, hover_y_);
+        if (density >= 2) {
+          draw_btn(sr, 0xB8141312u, colors::kBorderSubtle, 5.0f);
+        }
+        const uint32_t scol = item.is_favorited
+                                  ? colors::kAmber
+                                  : (hov_star ? colors::kText : colors::kMuted);
+        draw_icon_star(ctx, sr.x + sr.w * 0.5f, sr.y + sr.h * 0.5f, (density == 1) ? 10.0f : 10.5f,
+                       scol, item.is_favorited);
+      }
+
+      if (show_stack) {
+        const UiRect& sr = card.stack_rect;
+        const bool hov_stk = sr.contains(hover_x_, hover_y_);
+        draw_btn(sr, hov_stk ? colors::kAccBg : colors::kControlBg,
+                 hov_stk ? colors::kAccBorder : colors::kBorderSubtle, 4.5f);
+        const float cx_p = sr.x + sr.w * 0.5f;
+        const float cy_p = sr.y + sr.h * 0.5f;
+        ctx.set_stroke_width(1.5);
+        ctx.set_stroke_caps(BL_STROKE_CAP_ROUND);
+        const uint32_t pcol = hov_stk ? colors::kAcc2 : colors::kSoft;
+        ctx.stroke_line(cx_p - 4.0f, cy_p, cx_p + 4.0f, cy_p, rgba(pcol));
+        ctx.stroke_line(cx_p, cy_p - 4.0f, cx_p, cy_p + 4.0f, rgba(pcol));
+      }
+
+      const float tx = tr.x + tr.w + ((density == 1) ? 8.0f : 11.0f);
+      const float row_right = (density == 1 && show_star) ? (card.star_rect.x - 5.0f) : right_limit;
+      const float title_right_limit = show_stack ? (card.stack_rect.x - 5.0f) : row_right;
+      const float title_max_w = std::max(40.0f, title_right_limit - tx);
+      const float list_text_w = std::max(40.0f, row_right - tx);
+
+      if (density == 1) {
+        // Density 1: Compact mini-thumb + 1-line title + compact meta row
+        const float title_sz = in_exp ? 13.0f : 11.8f;
+        const float title_cy = tr.y + 9.0f;
+        const float meta_cy = tr.y + tr.h - 8.0f;
+        draw_text_line(ctx, tx, title_cy, item.title.c_str(), title_sz, 600, colors::kText, -1,
+                       title_max_w);
+        float mx = tx;
+        {
+          const float pw = measure_micro_text(gear_lbl, 8.4f, 650) + 9.0f;
+          const UiRect pr{mx, meta_cy - 7.0f, pw, 14.0f};
+          ctx.fill_round_rect(BLRoundRect(pr.x, pr.y, pr.w, pr.h, 3.5f),
+                              rgba(is_nam_badge ? 0x1C7094EBu : 0x0EFFFFFFu));
+          draw_micro_text_line(ctx, pr.x + pr.w * 0.5f, meta_cy, gear_lbl, 8.4f, 650,
+                               is_nam_badge ? 0xFF8CA6DDu : 0xFF9A9890u, 0);
+          mx += pw + 5.0f;
+        }
+        if (list_cap_cnt > 1 && mx + 26.0f < row_right) {
+          char cbuf[16]{};
+          std::snprintf(cbuf, sizeof(cbuf), "%dx", list_cap_cnt);
+          const float cw = measure_micro_text(cbuf, 8.4f, 600);
+          draw_micro_text_line(ctx, mx, meta_cy, cbuf, 8.4f, 600, colors::kDim, -1);
+          mx += cw + 6.0f;
+        }
+        const bool hide_dl = (!in_exp && list_text_w < 130.0f);
+        const float creator_right =
+            hide_dl ? row_right : draw_dl_metric(row_right, meta_cy, item.downloads_count);
+        const bool show_cr = in_exp || list_text_w >= 175.0f;
+        std::string meta_lbl =
+            item.creator.empty() ? std::string()
+                                 : (item.creator[0] == '@' ? item.creator : ("@" + item.creator));
+        const float cmax = creator_right - mx - 4.0f;
+        const bool hov_creator =
+            (!card.creator_rect.empty() && card.creator_rect.contains(hover_x_, hover_y_));
+        if (show_cr && !meta_lbl.empty() && cmax > 20.0f) {
+          draw_text_line(ctx, mx, meta_cy, meta_lbl.c_str(), 10.2f, 400,
+                         hov_creator ? colors::kAcc2 : colors::kMuted, -1, cmax);
+        }
+      } else {
+        // Density 2 (Standard) & Density 3 (Large)
+        const float title_sz = in_exp ? ((density == 3) ? 15.8f : 14.2f)
+                                      : ((density == 3) ? 13.0f : 12.2f);
+        const bool is_2line = (measure_text(item.title.c_str(), title_sz, 600) > title_max_w);
+        const float title_block_h = is_2line ? (title_sz * 2.0f + 3.0f) : title_sz;
+        const float row_gap = (density == 3) ? 7.0f : 6.0f;
+        const float meta_h = 16.0f;
+        const float stack_h = title_block_h + row_gap + meta_h;
+        const float stack_top = tr.y + (tr.h - stack_h) * 0.5f;
+        const float title_cy = stack_top + title_sz * 0.5f;
+        const float meta_cy = stack_top + title_block_h + row_gap + meta_h * 0.5f;
+        draw_2line_title(tx, title_cy, title_max_w, item.title, title_sz, 600);
+
+        float mx = tx;
+        auto draw_meta_pill = [&](const char* txt, bool nam_style) {
+          const float pw = measure_micro_text(txt, 9.0f, 650) + 11.0f;
+          if (mx + pw > right_limit) return;
+          const UiRect pr{mx, meta_cy - 8.0f, pw, 16.0f};
+          // Quiet Tonal Pill (Option A: soft fill, no border)
+          ctx.fill_round_rect(BLRoundRect(pr.x, pr.y, pr.w, pr.h, 4.0f),
+                              rgba(nam_style ? 0x1C7094EBu : 0x0EFFFFFFu));
+          draw_micro_text_line(ctx, pr.x + pr.w * 0.5f, meta_cy, txt, 9.0f, 650,
+                               nam_style ? 0xFF8CA6DDu : 0xFF9A9890u, 0);
+          mx += pw + 6.0f;
+        };
+
+        draw_meta_pill(gear_lbl, is_nam_badge);
+        if (item.is_a2 && (in_exp || list_text_w >= 145.0f)) {
+          draw_meta_pill("NAM A2", false);
+        }
+        const bool hide_list_dl = (!in_exp && list_text_w < 124.0f);
+        const float creator_right_limit =
+            hide_list_dl ? right_limit : draw_dl_metric(right_limit, meta_cy, item.downloads_count);
+        const bool show_creator = in_exp || list_text_w >= 152.0f;
+        std::string meta_lbl =
+            item.creator.empty() ? std::string()
+                                 : (item.creator[0] == '@' ? item.creator : ("@" + item.creator));
+        const float cmax = creator_right_limit - mx;
+        const bool hov_creator =
+            (!card.creator_rect.empty() && card.creator_rect.contains(hover_x_, hover_y_));
+        if (show_creator && !meta_lbl.empty() && cmax > 14.0f) {
+          draw_text_line(ctx, mx, meta_cy, meta_lbl.c_str(), 11.0f, 400,
+                         hov_creator ? colors::kAcc2 : colors::kMuted, -1, cmax);
+        }
+      }
     }
 
     if (is_sel && !in_exp) {
-      const float exp_y = tr.y + tr.h + 8.0f;
+      const float exp_y = card.rect.y + kHeaderBot + ((density == 0) ? 3.0f : 8.0f);
       if (!snap_.t3k_logged_in && item.local_model_path.empty() && !inline_signin_btn.empty()) {
         const UiRect& ib = inline_signin_btn;
         const bool hov_ib = ib.contains(hover_x_, hover_y_);
@@ -10484,6 +10640,37 @@ void UiRenderer::draw_sidebar_tone3000(BLContext& ctx) {
                         t3k_tags_expanded_ ? 2 : 0,
                         t3k_tags_expanded_ ? colors::kText : (hov_tg ? colors::kText : 0xFF9A9890u));
     }
+
+    // Compact [- | +] List Density / Grid Size stepper pill anchored flush-right on Tags row
+    if (!layout_.t3k_density_dec_btn.empty() && !layout_.t3k_density_inc_btn.empty()) {
+      const UiRect& db = layout_.t3k_density_dec_btn;
+      const UiRect& ib = layout_.t3k_density_inc_btn;
+      const UiRect pill{db.x, db.y, db.w + ib.w, db.h};
+      const int max_sb = t3k_max_sb_grid_cols();
+      const int cur_sb = std::clamp(t3k_sb_grid_cols_, 1, max_sb);
+      const bool can_dec = t3k_grid_view_ ? (cur_sb < max_sb) : (t3k_list_density_ > 0);
+      const bool can_inc = t3k_grid_view_ ? (cur_sb > 1) : (t3k_list_density_ < 3);
+      const bool hov_d = can_dec && db.contains(hover_x_, hover_y_);
+      const bool hov_i = can_inc && ib.contains(hover_x_, hover_y_);
+      ctx.fill_round_rect(BLRoundRect(pill.x, pill.y, pill.w, pill.h, 4.0f), rgba(0x0EFFFFFFu));
+      if (hov_d) {
+        ctx.fill_round_rect(BLRoundRect(db.x, db.y, db.w, db.h, 4.0f), rgba(0x16FFFFFFu));
+      } else if (hov_i) {
+        ctx.fill_round_rect(BLRoundRect(ib.x, ib.y, ib.w, ib.h, 4.0f), rgba(0x16FFFFFFu));
+      }
+      ctx.fill_rect(BLRect(ib.x - 0.5f, pill.y + 3.5f, 1.0f, pill.h - 7.0f), rgba(0x1AFFFFFFu));
+      ctx.set_stroke_width(1.3);
+      ctx.set_stroke_caps(BL_STROKE_CAP_ROUND);
+      const uint32_t dcol = !can_dec ? 0xFF565552u : (hov_d ? colors::kText : 0xFFA6A49Cu);
+      const uint32_t icol = !can_inc ? 0xFF565552u : (hov_i ? colors::kText : 0xFFA6A49Cu);
+      const float dcx = db.x + db.w * 0.5f;
+      const float dcy = db.y + db.h * 0.5f;
+      ctx.stroke_line(dcx - 3.2f, dcy, dcx + 3.2f, dcy, rgba(dcol));
+      const float icx = ib.x + ib.w * 0.5f;
+      const float icy = ib.y + ib.h * 0.5f;
+      ctx.stroke_line(icx - 3.2f, icy, icx + 3.2f, icy, rgba(icol));
+      ctx.stroke_line(icx, icy - 3.2f, icx, icy + 3.2f, rgba(icol));
+    }
   }
 
   // 5. Filters popover now renders on top in draw_overlay() using draw_floating_popover_surface()
@@ -10678,31 +10865,48 @@ void UiRenderer::draw_expanded_tone3000(BLContext& ctx) {
     draw_icon_chevron(ctx, cb.x + 12.0f, cb.y + cb.h * 0.5f, 8.5f, -1, colors::kText);
     draw_text_line(ctx, cb.x + 21.0f, cb.y + cb.h * 0.5f, "Collapse", 11.0f, 600, colors::kText, -1);
   }
-  // Cohesive Finder-style Grid Card Size slider (left = 5 cols / compact, right = 2 cols / large)
+  // Cohesive Finder-style Item Size / Density slider (Grid: 2..max_cols; List: 0..3 density)
   if (!layout_.t3k_grid_size_slider.empty()) {
     const UiRect& sr = layout_.t3k_grid_size_slider;
     const bool hov_s = sr.contains(hover_x_, hover_y_) || dragging_t3k_grid_size_;
     const float mid_y = sr.y + sr.h * 0.5f;
     // Recessed control pill matching adjacent toolbar controls
     draw_btn(sr, colors::kRecessed, hov_s ? colors::kBorderMid : colors::kBorderSubtle, 5.5f);
-    // Flanking small/large square card icons
+    // Flanking small/large icons (square cards in Grid, compact/large rows in List)
     const uint32_t ico_col = hov_s ? colors::kText : colors::kDim;
     ctx.set_stroke_width(1.1);
-    ctx.stroke_round_rect(BLRoundRect(sr.x + 7.0f, mid_y - 3.0f, 6.0f, 6.0f, 1.2f), rgba(ico_col));
-    ctx.stroke_round_rect(BLRoundRect(sr.x + sr.w - 15.5f, mid_y - 4.5f, 9.0f, 9.0f, 1.6f), rgba(ico_col));
-    // Track geometry (norm 0.0 = 5 cols small, 1.0 = 2 cols large)
+    if (t3k_grid_view_) {
+      ctx.stroke_round_rect(BLRoundRect(sr.x + 7.0f, mid_y - 3.0f, 6.0f, 6.0f, 1.2f), rgba(ico_col));
+      ctx.stroke_round_rect(BLRoundRect(sr.x + sr.w - 15.5f, mid_y - 4.5f, 9.0f, 9.0f, 1.6f), rgba(ico_col));
+    } else {
+      ctx.set_stroke_caps(BL_STROKE_CAP_ROUND);
+      ctx.stroke_line(sr.x + 6.5f, mid_y - 3.0f, sr.x + 13.5f, mid_y - 3.0f, rgba(ico_col));
+      ctx.stroke_line(sr.x + 6.5f, mid_y, sr.x + 13.5f, mid_y, rgba(ico_col));
+      ctx.stroke_line(sr.x + 6.5f, mid_y + 3.0f, sr.x + 13.5f, mid_y + 3.0f, rgba(ico_col));
+      ctx.stroke_round_rect(BLRoundRect(sr.x + sr.w - 16.0f, mid_y - 4.0f, 5.5f, 8.0f, 1.2f), rgba(ico_col));
+      ctx.stroke_line(sr.x + sr.w - 8.5f, mid_y - 2.0f, sr.x + sr.w - 5.5f, mid_y - 2.0f, rgba(ico_col));
+      ctx.stroke_line(sr.x + sr.w - 8.5f, mid_y + 2.0f, sr.x + sr.w - 5.5f, mid_y + 2.0f, rgba(ico_col));
+    }
     const float tx0 = sr.x + 20.0f;
     const float tx1 = sr.x + sr.w - 22.0f;
     const float tw = std::max(16.0f, tx1 - tx0);
-    const float norm = std::clamp((5.0f - static_cast<float>(std::clamp(t3k_exp_grid_cols_, 2, 5))) / 3.0f,
-                                  0.0f, 1.0f);
+    int steps = 3;
+    float norm = 0.0f;
+    if (t3k_grid_view_) {
+      const int max_c = t3k_max_exp_grid_cols();
+      steps = std::max(1, max_c - 2);
+      const int cur_c = std::clamp(t3k_exp_grid_cols_, 2, max_c);
+      norm = std::clamp(static_cast<float>(max_c - cur_c) / static_cast<float>(steps), 0.0f, 1.0f);
+    } else {
+      steps = 3;
+      norm = std::clamp(static_cast<float>(std::clamp(t3k_list_density_, 0, 3)) / 3.0f, 0.0f, 1.0f);
+    }
     const float thumb_x = tx0 + tw * norm;
     ctx.fill_round_rect(BLRoundRect(tx0, mid_y - 1.5f, tw, 3.0f, 1.5f), rgba(0x28FFFFFFu));
     ctx.fill_round_rect(BLRoundRect(tx0, mid_y - 1.5f, std::max(2.0f, thumb_x - tx0), 3.0f, 1.5f),
                         rgba(hov_s ? colors::kAcc2 : colors::kAcc));
-    // Subtle snap ticks for 5/4/3/2 columns
-    for (int ti = 0; ti < 4; ++ti) {
-      const float tk_x = tx0 + tw * (static_cast<float>(ti) / 3.0f);
+    for (int ti = 0; ti <= steps; ++ti) {
+      const float tk_x = tx0 + tw * (static_cast<float>(ti) / static_cast<float>(steps));
       ctx.fill_circle(BLCircle(tk_x, mid_y, 1.1f), rgba(0x30FFFFFFu));
     }
     // Crisp matte thumb
@@ -19493,7 +19697,7 @@ void UiRenderer::draw_menu_popup(BLContext& ctx) {
                     : ("UI Scale\t" + std::to_string(cur_zoom_pct) + "% >");
     rows.push_back({scale_lbl, 30, 2, false, false, true, {}});
     rows.push_back({"Reactive Backdrop", 30, 8, reactive_backdrop_enabled_, false, false, {}});
-    rows.push_back({"Mouse Wheel Controls Knobs", 30, 10, mouse_wheel_knobs_, false, false, {}});
+    rows.push_back({"Wheel Adjusts Knobs", 30, 10, mouse_wheel_knobs_, false, false, {}});
     rows.push_back({"Copy System & Plugin Info", 30, 3, false, false, true, {}});
     rows.push_back({"Open User Data Folder", 30, 4, false, false, false, {}});
     rows.push_back({"Restore Factory Presets...", 30, 5, false, false, false, {}});
@@ -19526,7 +19730,7 @@ void UiRenderer::draw_menu_popup(BLContext& ctx) {
                     : ("UI Scale\t" + std::to_string(cur_zoom_pct) + "% >");
     rows.push_back({scale_lbl, 31, 2, false, false, true, {}});
     rows.push_back({"Reactive Backdrop", 31, 4, reactive_backdrop_enabled_, false, false, {}});
-    rows.push_back({"Mouse Wheel Controls Knobs", 31, 5, mouse_wheel_knobs_, false, false, {}});
+    rows.push_back({"Wheel Adjusts Knobs", 31, 5, mouse_wheel_knobs_, false, false, {}});
     rows.push_back({"About NamStage...", 31, 3, false, false, true, {}});
   } else if (active_overlay_ == OverlayKind::kUiZoomSubmenu) {
     const int cur_zoom_pct = static_cast<int>(std::lround((snap_.ui_zoom / kUiZoomBaseline) * 100.0f));
@@ -27530,6 +27734,9 @@ void UiRenderer::update_cursor_hint(float x, float y, uint32_t mods) {
         layout_.t3k_gear_dd.contains(x, y) ||
         (!layout_.t3k_filters_btn.empty() && layout_.t3k_filters_btn.contains(x, y)) ||
         (!layout_.t3k_tags_toggle_btn.empty() && layout_.t3k_tags_toggle_btn.contains(x, y)) ||
+        (!layout_.t3k_density_dec_btn.empty() && layout_.t3k_density_dec_btn.contains(x, y)) ||
+        (!layout_.t3k_density_inc_btn.empty() && layout_.t3k_density_inc_btn.contains(x, y)) ||
+        (!layout_.t3k_grid_size_slider.empty() && layout_.t3k_grid_size_slider.contains(x, y)) ||
         (!layout_.t3k_tags_clear_btn.empty() && layout_.t3k_tags_clear_btn.contains(x, y)) ||
         (!layout_.t3k_filters_reset_btn.empty() && layout_.t3k_filters_reset_btn.contains(x, y)) ||
         (!layout_.t3k_qual_cal_btn.empty() && layout_.t3k_qual_cal_btn.contains(x, y)) ||
@@ -29643,7 +29850,7 @@ bool UiRenderer::on_pointer_down(float x, float y, uint32_t button, uint32_t mod
     }
     sidebar_open_ = !sidebar_open_;
       if (sidebar_open_) {
-        sidebar_width_ = std::clamp(last_open_sidebar_w_, kSidebarMinW, kSidebarMaxW);
+        sidebar_width_ = std::clamp(last_open_sidebar_w_, kSidebarMinW, current_sidebar_max_w());
       }
       sidebar_pref_synced_ = true;
       sidebar_anim_last_ms_ = now_steady_ms();
@@ -30141,12 +30348,24 @@ bool UiRenderer::on_pointer_down(float x, float y, uint32_t button, uint32_t mod
         const float tx0 = sr.x + 20.0f;
         const float tw = std::max(16.0f, (sr.x + sr.w - 22.0f) - tx0);
         const float norm = std::clamp((x - tx0) / tw, 0.0f, 1.0f);
-        const int cols = std::clamp(static_cast<int>(std::lround(5.0f - norm * 3.0f)), 2, 5);
         dragging_t3k_grid_size_ = true;
-        if (cols != t3k_exp_grid_cols_) {
-          t3k_exp_grid_cols_ = cols;
-          if (bridge_) bridge_->set_t3k_exp_grid_cols(cols);
-          build_layout();
+        if (t3k_grid_view_) {
+          const int max_c = t3k_max_exp_grid_cols();
+          const int cols = std::clamp(
+              static_cast<int>(std::lround(static_cast<float>(max_c) - norm * static_cast<float>(max_c - 2))),
+              2, max_c);
+          if (cols != t3k_exp_grid_cols_) {
+            t3k_exp_grid_cols_ = cols;
+            if (bridge_) bridge_->set_t3k_exp_grid_cols(cols);
+            build_layout();
+          }
+        } else {
+          const int dens = std::clamp(static_cast<int>(std::lround(norm * 3.0f)), 0, 3);
+          if (dens != t3k_list_density_) {
+            t3k_list_density_ = dens;
+            if (bridge_) bridge_->set_t3k_list_density(dens);
+            build_layout();
+          }
         }
         return true;
       }
@@ -30331,6 +30550,47 @@ bool UiRenderer::on_pointer_down(float x, float y, uint32_t button, uint32_t mod
             return true;
           }
         }
+      }
+      // Sidebar [- | +] List Density / Grid Size stepper
+      if (button == 1u && !layout_.t3k_density_dec_btn.empty() &&
+          layout_.t3k_density_dec_btn.contains(x, y)) {
+        if (t3k_grid_view_) {
+          const int max_sb = t3k_max_sb_grid_cols();
+          const int next_c = std::clamp(std::clamp(t3k_sb_grid_cols_, 1, max_sb) + 1, 1, max_sb);
+          if (next_c != t3k_sb_grid_cols_) {
+            t3k_sb_grid_cols_ = next_c;
+            if (bridge_) bridge_->set_t3k_sb_grid_cols(next_c);
+            build_layout();
+          }
+        } else {
+          const int next_d = std::clamp(t3k_list_density_ - 1, 0, 3);
+          if (next_d != t3k_list_density_) {
+            t3k_list_density_ = next_d;
+            if (bridge_) bridge_->set_t3k_list_density(next_d);
+            build_layout();
+          }
+        }
+        return true;
+      }
+      if (button == 1u && !layout_.t3k_density_inc_btn.empty() &&
+          layout_.t3k_density_inc_btn.contains(x, y)) {
+        if (t3k_grid_view_) {
+          const int max_sb = t3k_max_sb_grid_cols();
+          const int next_c = std::clamp(std::clamp(t3k_sb_grid_cols_, 1, max_sb) - 1, 1, max_sb);
+          if (next_c != t3k_sb_grid_cols_) {
+            t3k_sb_grid_cols_ = next_c;
+            if (bridge_) bridge_->set_t3k_sb_grid_cols(next_c);
+            build_layout();
+          }
+        } else {
+          const int next_d = std::clamp(t3k_list_density_ + 1, 0, 3);
+          if (next_d != t3k_list_density_) {
+            t3k_list_density_ = next_d;
+            if (bridge_) bridge_->set_t3k_list_density(next_d);
+            build_layout();
+          }
+        }
+        return true;
       }
       // Inline click-to-expand Tags row
       if (button == 1u && !layout_.t3k_tags_toggle_btn.empty() &&
@@ -33488,11 +33748,23 @@ bool UiRenderer::on_pointer_move(float x, float y, uint32_t mods) {
     const float tx0 = sr.x + 20.0f;
     const float tw = std::max(16.0f, (sr.x + sr.w - 22.0f) - tx0);
     const float norm = std::clamp((x - tx0) / tw, 0.0f, 1.0f);
-    const int cols = std::clamp(static_cast<int>(std::lround(5.0f - norm * 3.0f)), 2, 5);
-    if (cols != t3k_exp_grid_cols_) {
-      t3k_exp_grid_cols_ = cols;
-      if (bridge_) bridge_->set_t3k_exp_grid_cols(cols);
-      build_layout();
+    if (t3k_grid_view_) {
+      const int max_c = t3k_max_exp_grid_cols();
+      const int cols = std::clamp(
+          static_cast<int>(std::lround(static_cast<float>(max_c) - norm * static_cast<float>(max_c - 2))),
+          2, max_c);
+      if (cols != t3k_exp_grid_cols_) {
+        t3k_exp_grid_cols_ = cols;
+        if (bridge_) bridge_->set_t3k_exp_grid_cols(cols);
+        build_layout();
+      }
+    } else {
+      const int dens = std::clamp(static_cast<int>(std::lround(norm * 3.0f)), 0, 3);
+      if (dens != t3k_list_density_) {
+        t3k_list_density_ = dens;
+        if (bridge_) bridge_->set_t3k_list_density(dens);
+        build_layout();
+      }
     }
     return true;
   }
@@ -36039,12 +36311,23 @@ bool UiRenderer::on_scroll(float x, float y, float dx, float dy, uint32_t mods) 
     if (sidebar_tab_ == SidebarTab::kTone3000 && t3k_expanded_ &&
         !layout_.t3k_grid_size_slider.empty() &&
         layout_.t3k_grid_size_slider.contains(x, y)) {
-      const int step = (dy > 0.0f) ? -1 : 1;  // scroll up = bigger cards (fewer cols)
-      const int next_c = std::clamp(t3k_exp_grid_cols_ + step, 2, 5);
-      if (next_c != t3k_exp_grid_cols_) {
-        t3k_exp_grid_cols_ = next_c;
-        if (bridge_) bridge_->set_t3k_exp_grid_cols(next_c);
-        build_layout();
+      if (t3k_grid_view_) {
+        const int max_c = t3k_max_exp_grid_cols();
+        const int step = (dy > 0.0f) ? -1 : 1;  // scroll up = bigger cards (fewer cols)
+        const int next_c = std::clamp(std::clamp(t3k_exp_grid_cols_, 2, max_c) + step, 2, max_c);
+        if (next_c != t3k_exp_grid_cols_) {
+          t3k_exp_grid_cols_ = next_c;
+          if (bridge_) bridge_->set_t3k_exp_grid_cols(next_c);
+          build_layout();
+        }
+      } else {
+        const int step = (dy > 0.0f) ? 1 : -1;  // scroll up = larger rows
+        const int next_d = std::clamp(t3k_list_density_ + step, 0, 3);
+        if (next_d != t3k_list_density_) {
+          t3k_list_density_ = next_d;
+          if (bridge_) bridge_->set_t3k_list_density(next_d);
+          build_layout();
+        }
       }
       return true;
     }
@@ -36800,7 +37083,7 @@ bool UiRenderer::on_key_down(uint32_t key, uint32_t mods) {
     }
     sidebar_open_ = !sidebar_open_;
     if (sidebar_open_) {
-      sidebar_width_ = std::clamp(last_open_sidebar_w_, kSidebarMinW, kSidebarMaxW);
+      sidebar_width_ = std::clamp(last_open_sidebar_w_, kSidebarMinW, current_sidebar_max_w());
     } else {
       sidebar_search_focused_ = false;
       t3k_search_focused_ = false;

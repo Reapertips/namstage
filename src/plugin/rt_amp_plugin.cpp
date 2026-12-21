@@ -989,6 +989,8 @@ class RtAmpPlugin final : public ui::UiHostBridge {
     out.sidebar_width_px = sidebar_width_px_.load(std::memory_order_relaxed);
     out.rail_height_offset = rail_height_offset_.load(std::memory_order_relaxed);
     out.t3k_exp_grid_cols = t3k_exp_grid_cols_.load(std::memory_order_relaxed);
+    out.t3k_sb_grid_cols = t3k_sb_grid_cols_.load(std::memory_order_relaxed);
+    out.t3k_list_density = t3k_list_density_.load(std::memory_order_relaxed);
     out.mouse_wheel_knobs = mouse_wheel_knobs_.load(std::memory_order_relaxed);
     out.looper_open = looper_open_.load(std::memory_order_relaxed);
     out.looper_height_px = looper_height_px_.load(std::memory_order_relaxed);
@@ -3584,8 +3586,22 @@ class RtAmpPlugin final : public ui::UiHostBridge {
   }
 
   void set_t3k_exp_grid_cols(int cols) override {
-    const int clamped = std::clamp(cols, 2, 5);
+    const int clamped = std::clamp(cols, 2, 8);
     if (t3k_exp_grid_cols_.exchange(clamped, std::memory_order_relaxed) != clamped) {
+      save_ui_prefs();
+    }
+  }
+
+  void set_t3k_sb_grid_cols(int cols) override {
+    const int clamped = std::clamp(cols, 1, 4);
+    if (t3k_sb_grid_cols_.exchange(clamped, std::memory_order_relaxed) != clamped) {
+      save_ui_prefs();
+    }
+  }
+
+  void set_t3k_list_density(int density) override {
+    const int clamped = std::clamp(density, 0, 3);
+    if (t3k_list_density_.exchange(clamped, std::memory_order_relaxed) != clamped) {
       save_ui_prefs();
     }
   }
@@ -14194,8 +14210,18 @@ class RtAmpPlugin final : public ui::UiHostBridge {
     }
     if (j.is_object() && j.contains("t3k_exp_grid_cols") &&
         j["t3k_exp_grid_cols"].is_number_integer()) {
-      t3k_exp_grid_cols_.store(std::clamp(j["t3k_exp_grid_cols"].get<int>(), 2, 5),
+      t3k_exp_grid_cols_.store(std::clamp(j["t3k_exp_grid_cols"].get<int>(), 2, 8),
                                std::memory_order_relaxed);
+    }
+    if (j.is_object() && j.contains("t3k_sb_grid_cols") &&
+        j["t3k_sb_grid_cols"].is_number_integer()) {
+      t3k_sb_grid_cols_.store(std::clamp(j["t3k_sb_grid_cols"].get<int>(), 1, 4),
+                              std::memory_order_relaxed);
+    }
+    if (j.is_object() && j.contains("t3k_list_density") &&
+        j["t3k_list_density"].is_number_integer()) {
+      t3k_list_density_.store(std::clamp(j["t3k_list_density"].get<int>(), 0, 3),
+                              std::memory_order_relaxed);
     }
     if (j.is_object() && j.contains("rail_height_offset") &&
         j["rail_height_offset"].is_number()) {
@@ -14282,6 +14308,10 @@ class RtAmpPlugin final : public ui::UiHostBridge {
                          static_cast<double>(rail_height_offset_.load(std::memory_order_relaxed))},
                         {"t3k_exp_grid_cols",
                          t3k_exp_grid_cols_.load(std::memory_order_relaxed)},
+                        {"t3k_sb_grid_cols",
+                         t3k_sb_grid_cols_.load(std::memory_order_relaxed)},
+                        {"t3k_list_density",
+                         t3k_list_density_.load(std::memory_order_relaxed)},
                         {"tuner_ref_hz",
                          static_cast<double>(tuner_ref_hz_.load(std::memory_order_relaxed))},
                         {"auto_check_updates",
@@ -15939,6 +15969,8 @@ class RtAmpPlugin final : public ui::UiHostBridge {
   std::atomic<float> sidebar_width_px_{ui::kSidebarDefaultW};
   std::atomic<float> rail_height_offset_{0.0f};
   std::atomic<int> t3k_exp_grid_cols_{3};
+  std::atomic<int> t3k_sb_grid_cols_{2};
+  std::atomic<int> t3k_list_density_{2};
   std::atomic<float> tuner_ref_hz_{440.0f};
   std::atomic<bool> looper_open_{false};
   std::atomic<float> looper_height_px_{ui::kLooperCompactH};

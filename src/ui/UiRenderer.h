@@ -486,6 +486,8 @@ struct UiLayout {
   UiRect t3k_expand_tab_btn;
   UiRect t3k_collapse_btn;
   UiRect t3k_grid_size_slider;
+  UiRect t3k_density_dec_btn;
+  UiRect t3k_density_inc_btn;
   UiRect t3k_expanded_panel_rect;
   UiRect t3k_inspector_rect;
   UiRect t3k_insp_primary_btn;
@@ -1181,12 +1183,38 @@ class UiRenderer {
   }
   bool sidebar_open_for_test() const noexcept { return sidebar_open_; }
   void set_sidebar_width_for_test(float w) {
-    sidebar_width_ = std::clamp(std::round(w), kSidebarMinW, kSidebarMaxW);
+    sidebar_width_ = std::clamp(std::round(w), kSidebarMinW, kSidebarWideMaxW);
     last_open_sidebar_w_ = sidebar_width_;
     sidebar_width_pref_synced_ = true;
     build_layout();
   }
   float sidebar_width_for_test() const noexcept { return sidebar_width_; }
+  void set_t3k_list_density_for_test(int density) {
+    t3k_list_density_ = std::clamp(density, 0, 3);
+    t3k_list_density_pref_synced_ = true;
+    build_layout();
+  }
+  int t3k_list_density_for_test() const noexcept { return t3k_list_density_; }
+  void set_t3k_sb_grid_cols_for_test(int cols) {
+    t3k_sb_grid_cols_ = std::clamp(cols, 1, 4);
+    t3k_sb_grid_cols_pref_synced_ = true;
+    build_layout();
+  }
+  int t3k_sb_grid_cols_for_test() const noexcept { return t3k_sb_grid_cols_; }
+  void set_t3k_exp_grid_cols_for_test(int cols) {
+    t3k_exp_grid_cols_ = std::clamp(cols, 2, 8);
+    t3k_exp_grid_cols_pref_synced_ = true;
+    build_layout();
+  }
+  int t3k_exp_grid_cols_for_test() const noexcept { return t3k_exp_grid_cols_; }
+  void set_t3k_grid_view_for_test(bool grid) {
+    t3k_grid_view_ = grid;
+    build_layout();
+  }
+  void set_t3k_expanded_for_test(bool expanded) {
+    t3k_expanded_ = expanded;
+    build_layout();
+  }
   void set_looper_height_for_test(float h) {
     looper_height_ = std::clamp(std::round(h), kLooperMinH, kLooperMaxH);
     looper_height_pref_synced_ = true;
@@ -1696,13 +1724,14 @@ class UiRenderer {
   uint64_t sidebar_anim_last_ms_ = 0;
 
   float current_sidebar_layout_w() const noexcept {
+    const float max_w = current_sidebar_max_w();
     if (sidebar_dragging_) {
-      return std::clamp(sidebar_drag_preview_w_, kSidebarMinW, kSidebarMaxW);
+      return std::clamp(sidebar_drag_preview_w_, kSidebarMinW, max_w);
     }
     if (!sidebar_open_ && spotlight_target_ != SpotlightTarget::kNone) {
-      return std::clamp(last_open_sidebar_w_, kSidebarMinW, kSidebarMaxW);
+      return std::clamp(last_open_sidebar_w_, kSidebarMinW, max_w);
     }
-    return std::clamp(sidebar_width_, kSidebarMinW, kSidebarMaxW);
+    return std::clamp(sidebar_width_, kSidebarMinW, max_w);
   }
   uint64_t presets_callout_start_ms_ = 0;
   uint64_t last_seen_t3k_load_seq_ = 0;
@@ -1765,6 +1794,21 @@ class UiRenderer {
   bool t3k_expanded_ = false;
   int t3k_exp_grid_cols_ = 3;
   bool t3k_exp_grid_cols_pref_synced_ = false;
+  int t3k_sb_grid_cols_ = 2;
+  bool t3k_sb_grid_cols_pref_synced_ = false;
+  int t3k_list_density_ = 2;
+  bool t3k_list_density_pref_synced_ = false;
+  int t3k_max_exp_grid_cols() const noexcept {
+    const float lw = !layout_.t3k_list_rect.empty() ? layout_.t3k_list_rect.w
+                                                    : std::max(400.0f, viewport_w_ - 288.0f);
+    return std::clamp(static_cast<int>(std::floor(lw / 128.0f)), 5, 8);
+  }
+  int t3k_max_sb_grid_cols() const noexcept {
+    const float sw = current_sidebar_layout_w();
+    if (sw >= 400.0f) return 4;
+    if (sw >= 305.0f) return 3;
+    return 2;
+  }
   bool dragging_t3k_grid_size_ = false;
   float t3k_insp_scroll_ = 0.0f;
   std::string t3k_insp_scroll_tone_id_;
