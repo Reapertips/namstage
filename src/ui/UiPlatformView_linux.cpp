@@ -442,20 +442,22 @@ class LinuxPlatformView final : public UiPlatformView {
     }
   }
 
+  double effective_scale_for(uint32_t w, uint32_t h) const noexcept {
+    const double fit = std::min(static_cast<double>(w) / static_cast<double>(kMinViewportW),
+                                static_cast<double>(h) / static_cast<double>(kMinViewportH));
+    return std::clamp(std::min(scale_, fit), 0.5, 4.0);
+  }
+
   void paint_frame(Display* dpy, Window win, GC gc, Visual* visual, int depth,
                    uint32_t w, uint32_t h) {
     if (!dpy || !win || !gc || !renderer_ || w == 0 || h == 0) return;
 
-    if (backbuffer_.width() != static_cast<int>(w) ||
-        backbuffer_.height() != static_cast<int>(h)) {
-      backbuffer_.create(static_cast<int>(w), static_cast<int>(h), BL_FORMAT_PRGB32);
-    }
-
-    const double sx = static_cast<double>(w) / static_cast<double>(kWinWidth);
-    const double sy = static_cast<double>(h) / static_cast<double>(kWinHeight);
-    const double render_scale = std::max(0.5, std::min(sx, sy));
-
-    renderer_->render(backbuffer_, static_cast<float>(render_scale));
+    const double render_scale = effective_scale_for(w, h);
+    renderer_->sync_from_bridge();
+    renderer_->set_viewport_size(static_cast<float>(static_cast<double>(w) / render_scale),
+                                 static_cast<float>(static_cast<double>(h) / render_scale));
+    renderer_->render(backbuffer_, static_cast<float>(render_scale),
+                      static_cast<int>(w), static_cast<int>(h));
 
     BLImageData data{};
     if (backbuffer_.get_data(&data) != BL_SUCCESS || !data.pixel_data) return;
@@ -587,8 +589,8 @@ class LinuxPlatformView final : public UiPlatformView {
       while (XPending(dpy) > 0) {
         XEvent ev{};
         XNextEvent(dpy, &ev);
-        const double sx = static_cast<double>(cur_w) / static_cast<double>(kWinWidth);
-        const double sy = static_cast<double>(cur_h) / static_cast<double>(kWinHeight);
+        const double sx = effective_scale_for(cur_w, cur_h);
+        const double sy = sx;
 
         switch (ev.type) {
           case Expose:

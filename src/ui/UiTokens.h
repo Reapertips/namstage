@@ -10,12 +10,20 @@
 
 namespace rt_amp::ui {
 
-// TipRig v0.8.0 -> NamStage v1.4.0 single-window dimensions (logical px @1x)
+// TipRig v0.8.0 -> NamStage single-window default logical dimensions (px @1x)
 inline constexpr uint32_t kWinWidth = 1040;
 inline constexpr uint32_t kWinHeight = 624;
 inline constexpr uint32_t kEditWidth = kWinWidth;
 inline constexpr uint32_t kEditHeight = kWinHeight;
-inline constexpr float kUiZoomBaseline = 1.14f;  // 100% UI Zoom = 114% of base canvas (1186x711)
+inline constexpr float kMinViewportW = static_cast<float>(kWinWidth);
+inline constexpr float kMinViewportH = static_cast<float>(kWinHeight);
+inline constexpr float kMaxViewportW = 3200.0f;
+inline constexpr float kMaxViewportH = 2200.0f;
+inline constexpr uint32_t kMinWindowW = 780;
+inline constexpr uint32_t kMinWindowH = 468;
+inline constexpr uint32_t kMaxWindowW = 3840;
+inline constexpr uint32_t kMaxWindowH = 2160;
+inline constexpr float kUiZoomBaseline = 1.14f;  // 100% UI Scale = 114% of base canvas (1186x711)
 inline constexpr float kUiZoomMin = 0.75f;
 inline constexpr float kUiZoomMax = 1.80f;
 
@@ -23,6 +31,7 @@ inline constexpr float kSidebarW = 296.0f;
 inline constexpr float kSidebarDefaultW = 263.0f;
 inline constexpr float kSidebarMinW = 205.0f;
 inline constexpr float kSidebarMaxW = 360.0f;
+inline constexpr float kSidebarWideMaxW = 480.0f;
 inline constexpr float kSidebarSnapCloseW = 150.0f;
 inline constexpr float kPresetFontSize = 12.6f;
 inline constexpr float kPresetPadY = 3.5f;

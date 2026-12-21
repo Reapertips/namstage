@@ -314,7 +314,9 @@ class MacPlatformView final : public UiPlatformView {
     [container setAutoresizesSubviews:YES];
     [container registerForDraggedTypes:@[ NSPasteboardTypeFileURL ]];
     container.onDropFiles = [this](float lx, float ly, const std::vector<std::string>& paths) -> bool {
-      const float z = static_cast<float>(std::max(0.5, current_view_zoom()));
+      double vp_w = 0.0, vp_h = 0.0;
+      const float z = static_cast<float>(effective_view_scale(vp_w, vp_h));
+      if (renderer_) renderer_->set_viewport_size(static_cast<float>(vp_w), static_cast<float>(vp_h));
       if (renderer_ && renderer_->on_files_drop(lx / z, ly / z, paths)) {
         request_redraw();
         return true;
@@ -322,8 +324,10 @@ class MacPlatformView final : public UiPlatformView {
       return false;
     };
     container.onDragHover = [this](float lx, float ly, const rt_amp::ui::UiDragPayload& payload) {
-      const float z = static_cast<float>(std::max(0.5, current_view_zoom()));
+      double vp_w = 0.0, vp_h = 0.0;
+      const float z = static_cast<float>(effective_view_scale(vp_w, vp_h));
       if (renderer_) {
+        renderer_->set_viewport_size(static_cast<float>(vp_w), static_cast<float>(vp_h));
         renderer_->on_files_drag_hover(lx / z, ly / z, payload);
         request_redraw();
       }
@@ -336,7 +340,9 @@ class MacPlatformView final : public UiPlatformView {
     };
     container.onScrollFallback = [this](float lx, float ly, float dx, float dy,
                                         uint32_t ns_mods) -> bool {
-      const float z = static_cast<float>(std::max(0.5, current_view_zoom()));
+      double vp_w = 0.0, vp_h = 0.0;
+      const float z = static_cast<float>(effective_view_scale(vp_w, vp_h));
+      if (renderer_) renderer_->set_viewport_size(static_cast<float>(vp_w), static_cast<float>(vp_h));
       const uint32_t mods = map_ns_mods(static_cast<NSEventModifierFlags>(ns_mods));
       if (renderer_ && renderer_->on_scroll(lx / z, ly / z, dx, dy, mods)) {
         request_redraw();
@@ -354,8 +360,6 @@ class MacPlatformView final : public UiPlatformView {
       }
       logical_w_ = static_cast<uint32_t>(std::lround(w));
       logical_h_ = static_cast<uint32_t>(std::lround(h));
-      user_zoom_ = std::clamp(static_cast<double>(w) / static_cast<double>(kWinWidth),
-                              static_cast<double>(kUiZoomMin), static_cast<double>(kUiZoomMax));
       const double backing = std::max(1.0, puglGetScaleFactor(view_));
       const unsigned px_w = static_cast<unsigned>(std::lround(static_cast<double>(logical_w_) * backing));
       const unsigned px_h = static_cast<unsigned>(std::lround(static_cast<double>(logical_h_) * backing));
@@ -365,7 +369,7 @@ class MacPlatformView final : public UiPlatformView {
       sync_pugl_subview_frames();
       syncing_frames_ = false;
       if (bridge_) {
-        bridge_->sync_ui_zoom_from_view(static_cast<float>(user_zoom_));
+        bridge_->sync_window_size_from_view(logical_w_, logical_h_);
       }
       puglObscureView(view_);
     };
@@ -415,12 +419,8 @@ class MacPlatformView final : public UiPlatformView {
   }
 
   bool set_size(uint32_t width, uint32_t height) override {
-    if (width > 0u) {
-      user_zoom_ = std::clamp(static_cast<double>(width) / static_cast<double>(kWinWidth),
-                              static_cast<double>(kUiZoomMin), static_cast<double>(kUiZoomMax));
-    }
-    logical_w_ = width;
-    logical_h_ = height;
+    if (width > 0u) logical_w_ = width;
+    if (height > 0u) logical_h_ = height;
     if (!view_) {
       return false;
     }
@@ -783,18 +783,32 @@ class MacPlatformView final : public UiPlatformView {
   }
 
  private:
-  double current_view_zoom() const {
+  void current_bounds_pt(double& out_w, double& out_h) const {
     if (realized_ && view_) {
       NSView* wrapper_view = (__bridge NSView*)reinterpret_cast<void*>(puglGetNativeView(view_));
       if (wrapper_view) {
         const NSSize sz = [wrapper_view bounds].size;
-        if (sz.width > 100.0 && kWinWidth > 0u) {
-          return std::clamp(static_cast<double>(sz.width) / static_cast<double>(kWinWidth),
-                            static_cast<double>(kUiZoomMin), static_cast<double>(kUiZoomMax));
+        if (sz.width > 100.0 && sz.height > 100.0) {
+          out_w = static_cast<double>(sz.width);
+          out_h = static_cast<double>(sz.height);
+          return;
         }
       }
     }
-    return user_zoom_;
+    out_w = static_cast<double>(std::max<uint32_t>(kMinWindowW, logical_w_));
+    out_h = static_cast<double>(std::max<uint32_t>(kMinWindowH, logical_h_));
+  }
+
+  double effective_view_scale(double& out_vp_w, double& out_vp_h) const {
+    double w_pt = 0.0, h_pt = 0.0;
+    current_bounds_pt(w_pt, h_pt);
+    const double fit_z = std::min(w_pt / static_cast<double>(kMinViewportW),
+                                  h_pt / static_cast<double>(kMinViewportH));
+    const double eff_z = std::clamp(std::min(user_zoom_, fit_z), 0.5,
+                                    static_cast<double>(kUiZoomMax));
+    out_vp_w = w_pt / eff_z;
+    out_vp_h = h_pt / eff_z;
+    return eff_z;
   }
 
   void sync_pugl_subview_frames() {
@@ -840,8 +854,11 @@ class MacPlatformView final : public UiPlatformView {
       return PUGL_SUCCESS;
     }
     const double backing = std::max(1.0, puglGetScaleFactor(view_));
-    const double view_zoom = current_view_zoom();
+    double vp_w = static_cast<double>(kWinWidth);
+    double vp_h = static_cast<double>(kWinHeight);
+    const double view_zoom = effective_view_scale(vp_w, vp_h);
     const double scale = backing * view_zoom;
+    renderer_->set_viewport_size(static_cast<float>(vp_w), static_cast<float>(vp_h));
 
     switch (ev->type) {
       case PUGL_CONFIGURE: {
@@ -852,10 +869,8 @@ class MacPlatformView final : public UiPlatformView {
              std::abs(h_pt - static_cast<double>(logical_h_)) >= 1.0)) {
           logical_w_ = static_cast<uint32_t>(std::lround(w_pt));
           logical_h_ = static_cast<uint32_t>(std::lround(h_pt));
-          user_zoom_ = std::clamp(w_pt / static_cast<double>(kWinWidth),
-                                  static_cast<double>(kUiZoomMin), static_cast<double>(kUiZoomMax));
           if (bridge_) {
-            bridge_->sync_ui_zoom_from_view(static_cast<float>(user_zoom_));
+            bridge_->sync_window_size_from_view(logical_w_, logical_h_);
           }
           puglObscureView(view_);
         }
@@ -864,7 +879,12 @@ class MacPlatformView final : public UiPlatformView {
 
       case PUGL_EXPOSE: {
         renderer_->sync_from_bridge();
-        renderer_->render(backbuffer_, static_cast<float>(scale));
+        double w_pt = 0.0, h_pt = 0.0;
+        current_bounds_pt(w_pt, h_pt);
+        renderer_->set_viewport_size(static_cast<float>(vp_w), static_cast<float>(vp_h));
+        const int px_w = std::max(1, static_cast<int>(std::lround(w_pt * backing)));
+        const int px_h = std::max(1, static_cast<int>(std::lround(h_pt * backing)));
+        renderer_->render(backbuffer_, static_cast<float>(scale), px_w, px_h);
 
         BLImageData data{};
         if (backbuffer_.get_data(&data) != BL_SUCCESS || !data.pixel_data) {
@@ -935,6 +955,9 @@ class MacPlatformView final : public UiPlatformView {
         const bool was_resize_drag = resize_drag_active_;
         resize_drag_active_ = false;
         if (was_resize_drag) {
+          if (bridge_) {
+            bridge_->request_window_size(logical_w_, logical_h_, true);
+          }
           renderer_->sync_from_bridge();
         }
         const uint32_t btn = map_pugl_button(ev->button.button, ev->button.state);
@@ -953,16 +976,16 @@ class MacPlatformView final : public UiPlatformView {
         if (resize_drag_active_ && bridge_) {
           const double dx = ev->motion.xRoot - resize_drag_xroot_;
           const double dy = ev->motion.yRoot - resize_drag_yroot_;
-          const double target_w = resize_drag_start_w_ + dx;
-          const double target_h = resize_drag_start_h_ + dy;
-          const double next_z =
-              std::clamp(std::max(target_w / static_cast<double>(kWinWidth),
-                                  target_h / static_cast<double>(kWinHeight)),
-                         static_cast<double>(kUiZoomMin), static_cast<double>(kUiZoomMax));
+          const uint32_t target_w = static_cast<uint32_t>(std::clamp(
+              std::lround(resize_drag_start_w_ + dx),
+              static_cast<long>(kMinWindowW), static_cast<long>(kMaxWindowW)));
+          const uint32_t target_h = static_cast<uint32_t>(std::clamp(
+              std::lround(resize_drag_start_h_ + dy),
+              static_cast<long>(kMinWindowH), static_cast<long>(kMaxWindowH)));
           if ((ev->motion.time - resize_last_req_time_) >= 0.012 &&
-              std::abs(next_z - view_zoom) >= 0.004) {
+              (target_w != logical_w_ || target_h != logical_h_)) {
             resize_last_req_time_ = ev->motion.time;
-            bridge_->set_ui_zoom(static_cast<float>(next_z), false);
+            bridge_->request_window_size(target_w, target_h, false);
             renderer_->sync_from_bridge();
           }
           apply_cursor_hint();

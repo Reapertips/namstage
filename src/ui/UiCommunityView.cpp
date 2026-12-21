@@ -1451,16 +1451,19 @@ void UiRenderer::draw_community_workspace(BLContext& ctx) {
                      13.5f, 500, colors::kMuted, 0);
     } else {
       const float card_gap = 14.0f;
-      const float card_w = (full_w - 32.0f - card_gap * 3.0f) * 0.25f;
+      const size_t cols = static_cast<size_t>(
+          std::clamp(static_cast<int>(std::floor((full_w - 32.0f + card_gap) / 252.0f)), 3, 7));
+      const float card_w = (full_w - 32.0f - card_gap * static_cast<float>(cols - 1u)) /
+                           static_cast<float>(cols);
       const float card_h = 214.0f;
-      const size_t rows = (grid_items.size() + 3u) / 4u;
+      const size_t rows = (grid_items.size() + cols - 1u) / cols;
       const float total_h = 14.0f + static_cast<float>(rows) * (card_h + card_gap) + 16.0f;
       comm_prof_max_scroll_y_ = std::max(0.0f, total_h - grid_clip_h);
       comm_prof_scroll_y_ = std::clamp(comm_prof_scroll_y_, 0.0f, comm_prof_max_scroll_y_);
       const float grid_y = grid_clip_y + 14.0f - comm_prof_scroll_y_;
       for (size_t i = 0; i < grid_items.size(); ++i) {
-        const size_t col = i % 4u;
-        const size_t row = i / 4u;
+        const size_t col = i % cols;
+        const size_t row = i / cols;
         const UiRect cr{16.0f + static_cast<float>(col) * (card_w + card_gap),
                         grid_y + static_cast<float>(row) * (card_h + card_gap), card_w, card_h};
         if (cr.y + cr.h < grid_clip_y - 20.0f || cr.y > grid_clip_y + grid_clip_h + 20.0f) continue;
@@ -2014,12 +2017,15 @@ void UiRenderer::draw_community_workspace(BLContext& ctx) {
         comm_max_scroll_y_ = 0.0f;
       } else {
         const float card_gap = 14.0f;
-        const float card_w = (full_w - 32.0f - card_gap * 3.0f) * 0.25f;
+        const size_t cols = static_cast<size_t>(
+            std::clamp(static_cast<int>(std::floor((full_w - 32.0f + card_gap) / 252.0f)), 3, 7));
+        const float card_w = (full_w - 32.0f - card_gap * static_cast<float>(cols - 1u)) /
+                             static_cast<float>(cols);
         const float card_h = 214.0f;
-        const size_t rows = (snap_.community_items.size() + 3) / 4;
+        const size_t rows = (snap_.community_items.size() + cols - 1u) / cols;
         for (size_t i = 0; i < snap_.community_items.size(); ++i) {
-          const size_t col = i % 4;
-          const size_t row = i / 4;
+          const size_t col = i % cols;
+          const size_t row = i / cols;
           const UiRect cr{16.0f + static_cast<float>(col) * (card_w + card_gap),
                           grid_start_y + static_cast<float>(row) * (card_h + card_gap), card_w,
                           card_h};
@@ -3664,8 +3670,8 @@ bool UiRenderer::render_community_board_png(std::vector<uint8_t>& out_png, const
   const StageZone saved_zone = active_zone_;
   const float saved_hx = hover_x_;
   const float saved_hy = hover_y_;
-  const float saved_w = layout_.width;
-  const float saved_h = layout_.height;
+  const float saved_w = viewport_w_;
+  const float saved_h = viewport_h_;
   const auto saved_sel = selected_uids_;
   const SpotlightTarget saved_spot = spotlight_target_;
 
@@ -3675,8 +3681,8 @@ bool UiRenderer::render_community_board_png(std::vector<uint8_t>& out_png, const
   hover_y_ = -9999.0f;
   selected_uids_.clear();
   spotlight_target_ = SpotlightTarget::kNone;
-  layout_.width = static_cast<float>(kWinWidth);
-  layout_.height = static_cast<float>(kWinHeight);
+  viewport_w_ = static_cast<float>(kWinWidth);
+  viewport_h_ = static_cast<float>(kWinHeight);
 
   struct CapturedCard {
     BLImage img;
@@ -3742,7 +3748,8 @@ bool UiRenderer::render_community_board_png(std::vector<uint8_t>& out_png, const
   hover_x_ = saved_hx;
   hover_y_ = saved_hy;
   layout_.width = saved_w;
-  layout_.height = saved_h;
+  viewport_w_ = saved_w;
+  viewport_h_ = saved_h;
   selected_uids_ = saved_sel;
   spotlight_target_ = saved_spot;
   build_layout();

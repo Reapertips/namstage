@@ -2412,13 +2412,13 @@ bool verify_v08_interactions(rt_amp::ui::UiRenderer& ui, MockUiBridge& bridge) {
 
 bool render_png(rt_amp::ui::UiRenderer& ui, const fs::path& out_path) {
   constexpr float kScale = 2.0f;
-  const int px_w = static_cast<int>(rt_amp::ui::kWinWidth * kScale);
-  const int px_h = static_cast<int>(rt_amp::ui::kWinHeight * kScale);
+  const int px_w = static_cast<int>(std::lround(ui.viewport_width() * kScale));
+  const int px_h = static_cast<int>(std::lround(ui.viewport_height() * kScale));
   BLImage img(px_w, px_h, BL_FORMAT_PRGB32);
   ui.render(img, kScale);
   const BLResult res = img.write_to_file(out_path.string().c_str());
   CHECK(res == BL_SUCCESS);
-  std::printf("Wrote %s (%dx%d)\n", out_path.filename().c_str(), px_w, px_h);
+  std::printf("Wrote %s (%dx%d)\n", out_path.filename().c_str(), img.width(), img.height());
   return true;
 }
 
@@ -2762,6 +2762,128 @@ int main(int argc, char** argv) {
     ui.compute_layout_only();
     ok = ok && render_png(ui, out_dir / "delay_dualtap_duck_2x.png");
 
+    fs::remove_all(temp_presets, ec);
+    return ok ? 0 : 1;
+  }
+  if (argc >= 3 && std::string_view(argv[1]) == "--export-responsive-audit") {
+    std::error_code ec;
+    const fs::path out_dir(argv[2]);
+    fs::create_directories(out_dir, ec);
+    const fs::path temp_presets = fs::temp_directory_path() / "rt_amp_responsive_audit_presets";
+    fs::remove_all(temp_presets, ec);
+    MockUiBridge bridge(temp_presets);
+    rt_amp::ui::UiRenderer ui(&bridge);
+    bridge.load_master(0);
+
+    // Populate mock Tone3000 tones & Community items so lists/grids are genuinely full
+    bridge.snap_.t3k_logged_in = true;
+    bridge.snap_.t3k_username = "Alejandro";
+    bridge.snap_.t3k_items.clear();
+    for (int i = 0; i < 18; ++i) {
+      rt_amp::assets::Tone3000ToneItem it{};
+      it.id = "t3k-" + std::to_string(i + 1);
+      it.title = "Boutique Tube Amp Capture #" + std::to_string(i + 1);
+      it.creator = (i % 2 == 0) ? "VoLum" : "ToneLab";
+      it.gear = "amp";
+      it.format = "nam";
+      it.downloads_count = 1200 + i * 137;
+      it.favorites_count = 140 + i * 19;
+      it.models_count = 3;
+      bridge.snap_.t3k_items.push_back(std::move(it));
+    }
+    bridge.snap_.t3k_items_revision = 1;
+    bridge.snap_.community_logged_in = true;
+    bridge.snap_.community_handle = "alejandro";
+    bridge.snap_.community_items.clear();
+    for (int i = 0; i < 12; ++i) {
+      rt_amp::assets::CommunityRigItem cr{};
+      cr.id = "rig-" + std::to_string(i + 1);
+      cr.slug = "rig-" + std::to_string(i + 1);
+      cr.title = "Studio Clean & Ambient Rig #" + std::to_string(i + 1);
+      cr.category = (i % 5 == 0) ? "clean" : ((i % 5 == 1) ? "dist" : ((i % 5 == 2) ? "crunch" : ((i % 5 == 3) ? "lead" : "special")));
+      cr.author.id = "u1";
+      cr.author.handle = "alejandro";
+      cr.author.display_name = "Alejandro";
+      cr.downloads_count = 420 + i * 53;
+      cr.favorites_count = 88 + i * 11;
+      bridge.snap_.community_items.push_back(std::move(cr));
+    }
+    bridge.snap_.community_items_revision = 1;
+    bridge.snap_.community_total = 12;
+
+    // 1. Wide 1520x780: 5 Post-FX pedals side-by-side + signal chain + responsive bottom bar
+    bridge.add_chain_module(rt_amp::dsp::ModuleType::kRotary, -1);
+    bridge.add_chain_module(rt_amp::dsp::ModuleType::kChorus, -1);
+    ui.sync_from_bridge();
+    ui.set_sidebar_open_for_test(true);
+    ui.set_sidebar_tab(rt_amp::ui::SidebarTab::kPresets);
+    ui.set_active_zone(rt_amp::ui::StageZone::kPostFx);
+    ui.set_viewport_size(1520.0f, 780.0f);
+    ui.compute_layout_only();
+    bool ok = render_png(ui, out_dir / "01_wide_pedalboard_1520x780.png");
+    // Verify Output panic button anchored near right edge (1520)
+    ok = ok && (ui.layout().out_panic_btn.x > 1480.0f);
+    ok = ok && (ui.layout().out_panic_btn.x + ui.layout().out_panic_btn.w <= 1520.0f);
+    // Verify wide canvas fits all 5 Post-FX cards with NO overflow scroll arrows
+    ok = ok && ui.layout().board_scroll_right_btn.empty();
+
+    // 2. Tall 1080x880: Tone3000 sidebar shows way more than 5 amps vertically
+    ui.set_sidebar_tab(rt_amp::ui::SidebarTab::kTone3000);
+    ui.set_viewport_size(1080.0f, 880.0f);
+    ui.compute_layout_only();
+    ok = ok && render_png(ui, out_dir / "02_tall_t3k_sidebar_1080x880.png");
+    const size_t tall_t3k_cards = ui.layout().t3k_cards.size();
+    ok = ok && (tall_t3k_cards >= 8u);
+
+    // 3. Wide 1540x840: Dual Chain + Amp Head
+    bridge.set_dual_enabled(true);
+    ui.sync_from_bridge();
+    ui.set_sidebar_tab(rt_amp::ui::SidebarTab::kPresets);
+    ui.set_active_zone(rt_amp::ui::StageZone::kAmp);
+    ui.set_viewport_size(1540.0f, 840.0f);
+    ui.compute_layout_only();
+    ok = ok && render_png(ui, out_dir / "03_wide_dual_amp_1540x840.png");
+
+    // 4. Wide 1540x840: Community Feed Grid (should dynamically expand to 5-6 columns!)
+    bridge.set_dual_enabled(false);
+    bridge.snap_.community_open = true;
+    bridge.snap_.community_view = 0;
+    ui.sync_from_bridge();
+    ui.set_community_ui_state_for_test(false, false, false);
+    ui.set_viewport_size(1540.0f, 840.0f);
+    ui.compute_layout_only();
+    ok = ok && render_png(ui, out_dir / "04_wide_community_grid_1540x840.png");
+
+    // 5. Wide 1480x820: Looper Compact + Post FX
+    bridge.snap_.community_open = false;
+    bridge.snap_.looper_open = true;
+    ui.sync_from_bridge();
+    ui.set_active_zone(rt_amp::ui::StageZone::kPostFx);
+    ui.set_viewport_size(1480.0f, 820.0f);
+    ui.compute_layout_only();
+    ok = ok && render_png(ui, out_dir / "05_wide_looper_1480x820.png");
+
+    // 6. Wide 1440x780: Save Preset glass modal centered cleanly
+    bridge.snap_.looper_open = false;
+    ui.sync_from_bridge();
+    ui.set_viewport_size(1440.0f, 780.0f);
+    ui.compute_layout_only();
+    const auto& sb = ui.layout().preset_save_btn;
+    ui.on_pointer_down(sb.x + 12.0f, sb.y + 12.0f, 1u, 0u, 1.0);
+    ui.on_pointer_up(sb.x + 12.0f, sb.y + 12.0f, 1u, 0u);
+    ok = ok && render_png(ui, out_dir / "06_wide_save_modal_1440x780.png");
+
+    // 7. Wide 1400x760: Brand menu -> UI Scale submenu
+    ui.on_key_down(27u, 0u);
+    ui.set_viewport_size(1400.0f, 760.0f);
+    ui.compute_layout_only();
+    const auto& bb = ui.layout().hdr_brand_btn;
+    ui.on_pointer_down(bb.x + 12.0f, bb.y + 12.0f, 1u, 0u, 2.0);
+    ui.on_pointer_up(bb.x + 12.0f, bb.y + 12.0f, 1u, 0u);
+    ok = ok && render_png(ui, out_dir / "07_wide_brand_menu_1400x760.png");
+
+    std::printf("Responsive audit %s (tall_t3k_cards=%zu, out_panic_x=%.1f)\n",
+                ok ? "PASS" : "FAIL", tall_t3k_cards, ui.layout().out_panic_btn.x);
     fs::remove_all(temp_presets, ec);
     return ok ? 0 : 1;
   }

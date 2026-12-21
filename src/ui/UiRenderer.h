@@ -706,6 +706,7 @@ struct UiLayout {
   // Bottom Two-Tier Footer (v1.4)
   UiRect bottom_tier1;
   UiRect bottom_tier2;
+  std::array<float, 5> tier1_dividers{226.0f, 396.0f, 548.0f, 636.0f, 790.0f};
   UiRect in_meter_rect;
   UiRect in_popover_btn;
   UiRect in_lock_btn;
@@ -978,7 +979,10 @@ class UiRenderer {
   ~UiRenderer();
 
   void sync_from_bridge();
-  void render(BLImage& target, float scale);
+  void set_viewport_size(float w, float h);
+  float viewport_width() const noexcept { return viewport_w_; }
+  float viewport_height() const noexcept { return viewport_h_; }
+  void render(BLImage& target, float scale, int exact_px_w = 0, int exact_px_h = 0);
   bool render_community_board_png(std::vector<uint8_t>& out_png,
                                   const std::string& category = {});
   bool needs_continuous_redraw() const noexcept;
@@ -2059,6 +2063,11 @@ class UiRenderer {
   float drag_preset_start_y_ = -100.0f;
 
   double panic_flash_until_ms_ = 0.0;
+  float viewport_w_ = static_cast<float>(kWinWidth);
+  float viewport_h_ = static_cast<float>(kWinHeight);
+  float current_sidebar_max_w() const noexcept {
+    return std::clamp(viewport_w_ - 680.0f, kSidebarMaxW, kSidebarWideMaxW);
+  }
   bool dragging_resize_ = false;
   float resize_anchor_dx_ = 0.0f;
   float resize_anchor_dy_ = 0.0f;

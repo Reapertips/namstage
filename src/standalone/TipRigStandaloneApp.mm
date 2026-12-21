@@ -167,9 +167,8 @@ static void on_standalone_plugin_resize(void* ctx, uint32_t w, uint32_t h) {
                                                    blue:0x1D / 255.0
                                                   alpha:1.0]];
   [_window setTitlebarAppearsTransparent:YES];
-  [_window setContentAspectRatio:NSMakeSize(kDefaultWinW, kDefaultWinH)];
   [_window setContentMinSize:NSMakeSize(780.0, 468.0)];
-  [_window setContentMaxSize:NSMakeSize(1664.0, 998.0)];
+  [_window setContentMaxSize:NSMakeSize(3840.0, 2160.0)];
   [_window setDelegate:self];
   [_window center];
   [_window setFrameAutosaveName:@"NamStageMainWindow"];

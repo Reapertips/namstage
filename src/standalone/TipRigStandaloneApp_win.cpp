@@ -232,11 +232,6 @@ LRESULT CALLBACK standalone_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM 
       const LONG frame_h = empty_r.bottom - empty_r.top;
       uint32_t cw = static_cast<uint32_t>(std::max<LONG>(400, (r->right - r->left) - frame_w));
       uint32_t ch = static_cast<uint32_t>(std::max<LONG>(240, (r->bottom - r->top) - frame_h));
-      if (wparam == WMSZ_TOP || wparam == WMSZ_BOTTOM) {
-        cw = static_cast<uint32_t>(
-            std::lround(static_cast<double>(ch) * static_cast<double>(kDefaultWinW) /
-                        static_cast<double>(kDefaultWinH)));
-      }
       app->gui->adjust_size(app->plugin, &cw, &ch);
       const LONG tw = static_cast<LONG>(cw) + frame_w;
       const LONG th = static_cast<LONG>(ch) + frame_h;
@@ -259,27 +254,11 @@ LRESULT CALLBACK standalone_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM 
       const uint32_t cw = static_cast<uint32_t>(LOWORD(lparam));
       const uint32_t ch = static_cast<uint32_t>(HIWORD(lparam));
       if (cw >= 400u && ch >= 240u) {
-        const double aspect = static_cast<double>(kDefaultWinW) / static_cast<double>(kDefaultWinH);
         uint32_t fit_w = cw;
         uint32_t fit_h = ch;
-        if (static_cast<double>(cw) / static_cast<double>(ch) > aspect) {
-          fit_w = static_cast<uint32_t>(std::lround(static_cast<double>(ch) * aspect));
-        } else {
-          fit_h = static_cast<uint32_t>(std::lround(static_cast<double>(cw) / aspect));
-        }
         app->gui->adjust_size(app->plugin, &fit_w, &fit_h);
-        if (fit_w > cw || fit_h > ch) {
-          const double dpi_scale =
-              std::clamp(static_cast<double>(query_window_dpi(hwnd)) / 96.0, 1.0, 4.0);
-          const double max_fit = std::min(
-              static_cast<double>(cw) / (static_cast<double>(kDefaultWinW) * dpi_scale),
-              static_cast<double>(ch) / (static_cast<double>(kDefaultWinH) * dpi_scale));
-          const double clamped_fit = std::clamp(max_fit, 0.75, 1.60);
-          fit_w = static_cast<uint32_t>(
-              std::floor(static_cast<double>(kDefaultWinW) * dpi_scale * clamped_fit));
-          fit_h = static_cast<uint32_t>(
-              std::floor(static_cast<double>(kDefaultWinH) * dpi_scale * clamped_fit));
-        }
+        fit_w = std::min(fit_w, cw);
+        fit_h = std::min(fit_h, ch);
         app->syncing_resize = true;
         app->gui->set_size(app->plugin, fit_w, fit_h);
         position_child_view(hwnd, fit_w, fit_h);

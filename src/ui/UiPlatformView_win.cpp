@@ -476,20 +476,60 @@ class WinPlatformView final : public UiPlatformView {
   }
 
   void client_scale(double& out_sx, double& out_sy) const noexcept {
+    double cw = static_cast<double>(width_px_);
+    double ch = static_cast<double>(height_px_);
     if (hwnd_) {
       RECT rc{};
       if (GetClientRect(hwnd_, &rc)) {
-        const LONG cw = rc.right - rc.left;
-        const LONG ch = rc.bottom - rc.top;
-        if (cw > 0 && ch > 0) {
-          out_sx = static_cast<double>(cw) / static_cast<double>(kWinWidth);
-          out_sy = static_cast<double>(ch) / static_cast<double>(kWinHeight);
-          return;
+        const LONG w = rc.right - rc.left;
+        const LONG h = rc.bottom - rc.top;
+        if (w > 0 && h > 0) {
+          cw = static_cast<double>(w);
+          ch = static_cast<double>(h);
         }
       }
     }
-    out_sx = scale_;
-    out_sy = scale_;
+    const double fit = std::min(cw / static_cast<double>(kMinViewportW),
+                                ch / static_cast<double>(kMinViewportH));
+    const double eff = std::clamp(std::min(scale_, fit), 0.5, 4.0);
+    out_sx = eff;
+    out_sy = eff;
+  }
+
+  void sync_renderer_viewport(double& out_scale) {
+    double cw = static_cast<double>(width_px_);
+    double ch = static_cast<double>(height_px_);
+    if (hwnd_) {
+      RECT rc{};
+      if (GetClientRect(hwnd_, &rc)) {
+        const LONG w = rc.right - rc.left;
+        const LONG h = rc.bottom - rc.top;
+        if (w > 0 && h > 0) {
+          cw = static_cast<double>(w);
+          ch = static_cast<double>(h);
+        }
+      }
+    }
+    double sx = 1.0, sy = 1.0;
+    client_scale(sx, sy);
+    out_scale = std::clamp(sx, 0.5, 4.0);
+    if (renderer_) {
+      renderer_->set_viewport_size(static_cast<float>(cw / out_scale),
+                                   static_cast<float>(ch / out_scale));
+    }
+  }
+
+  double current_win_dpi_scale() const noexcept {
+    if (!hwnd_) return 1.0;
+    if (HMODULE u32 = GetModuleHandleW(L"user32.dll")) {
+      using GetDpiForWindowFn = UINT(WINAPI*)(HWND);
+      auto fn = reinterpret_cast<GetDpiForWindowFn>(GetProcAddress(u32, "GetDpiForWindow"));
+      if (fn) {
+        const UINT d = fn(hwnd_);
+        if (d >= 72u && d <= 480u) return std::clamp(static_cast<double>(d) / 96.0, 1.0, 4.0);
+      }
+    }
+    return 1.0;
   }
 
   void paint_to_dc(HDC hdc) {
@@ -500,11 +540,14 @@ class WinPlatformView final : public UiPlatformView {
     GetClientRect(hwnd_, &rc);
     const int cw = static_cast<int>(std::max<LONG>(1L, rc.right - rc.left));
     const int ch = static_cast<int>(std::max<LONG>(1L, rc.bottom - rc.top));
-    const double render_scale =
-        std::clamp(static_cast<double>(cw) / static_cast<double>(kWinWidth), 1.0, 4.0);
+    double sx = 1.0, sy = 1.0;
+    client_scale(sx, sy);
+    const double render_scale = std::clamp(sx, 0.5, 4.0);
 
     renderer_->sync_from_bridge();
-    renderer_->render(backbuffer_, static_cast<float>(render_scale));
+    renderer_->set_viewport_size(static_cast<float>(static_cast<double>(cw) / render_scale),
+                                 static_cast<float>(static_cast<double>(ch) / render_scale));
+    renderer_->render(backbuffer_, static_cast<float>(render_scale), cw, ch);
 
     BLImageData data{};
     if (backbuffer_.get_data(&data) != BL_SUCCESS || !data.pixel_data || data.size.w <= 0 ||
@@ -607,14 +650,27 @@ class WinPlatformView final : public UiPlatformView {
       case WM_MBUTTONDOWN: {
         SetFocus(hwnd);
         SetCapture(hwnd);
-        double sx = 1.0, sy = 1.0;
-        client_scale(sx, sy);
+        double sx = 1.0;
+        sync_renderer_viewport(sx);
         const float lx = static_cast<float>(static_cast<double>(GET_X_LPARAM(lparam)) / sx);
-        const float ly = static_cast<float>(static_cast<double>(GET_Y_LPARAM(lparam)) / sy);
+        const float ly = static_cast<float>(static_cast<double>(GET_Y_LPARAM(lparam)) / sx);
         const uint32_t btn = (msg == WM_LBUTTONDOWN) ? 1u : ((msg == WM_RBUTTONDOWN) ? 2u : 3u);
         const double t_sec = static_cast<double>(GetMessageTime()) * 0.001;
         if (renderer_->on_pointer_down(lx, ly, btn, current_win_mods(), t_sec)) {
           InvalidateRect(hwnd, nullptr, FALSE);
+        }
+        if (renderer_->is_dragging_resize()) {
+          POINT sp{};
+          GetCursorPos(&sp);
+          RECT cr{};
+          GetClientRect(hwnd, &cr);
+          const double dpi = current_win_dpi_scale();
+          resize_drag_active_ = true;
+          resize_drag_start_x_ = sp.x;
+          resize_drag_start_y_ = sp.y;
+          resize_drag_start_w_pt_ = static_cast<double>(std::max<LONG>(400, cr.right - cr.left)) / dpi;
+          resize_drag_start_h_pt_ = static_cast<double>(std::max<LONG>(240, cr.bottom - cr.top)) / dpi;
+          resize_last_tick_ = GetTickCount64();
         }
         apply_cursor_hint();
         return 0;
@@ -626,10 +682,21 @@ class WinPlatformView final : public UiPlatformView {
         if (GetCapture() == hwnd) {
           ReleaseCapture();
         }
-        double sx = 1.0, sy = 1.0;
-        client_scale(sx, sy);
+        const bool was_resize = resize_drag_active_;
+        resize_drag_active_ = false;
+        if (was_resize && bridge_) {
+          RECT cr{};
+          GetClientRect(hwnd, &cr);
+          const double dpi = current_win_dpi_scale();
+          const uint32_t cur_w = static_cast<uint32_t>(std::lround(static_cast<double>(std::max<LONG>(400, cr.right - cr.left)) / dpi));
+          const uint32_t cur_h = static_cast<uint32_t>(std::lround(static_cast<double>(std::max<LONG>(240, cr.bottom - cr.top)) / dpi));
+          bridge_->request_window_size(cur_w, cur_h, true);
+          renderer_->sync_from_bridge();
+        }
+        double sx = 1.0;
+        sync_renderer_viewport(sx);
         const float lx = static_cast<float>(static_cast<double>(GET_X_LPARAM(lparam)) / sx);
-        const float ly = static_cast<float>(static_cast<double>(GET_Y_LPARAM(lparam)) / sy);
+        const float ly = static_cast<float>(static_cast<double>(GET_Y_LPARAM(lparam)) / sx);
         const uint32_t btn = (msg == WM_LBUTTONUP) ? 1u : ((msg == WM_RBUTTONUP) ? 2u : 3u);
         if (renderer_->on_pointer_up(lx, ly, btn, current_win_mods())) {
           InvalidateRect(hwnd, nullptr, FALSE);
@@ -639,10 +706,31 @@ class WinPlatformView final : public UiPlatformView {
       }
 
       case WM_MOUSEMOVE: {
-        double sx = 1.0, sy = 1.0;
-        client_scale(sx, sy);
+        if (resize_drag_active_ && bridge_) {
+          const ULONGLONG now = GetTickCount64();
+          if (now - resize_last_tick_ >= 12u) {
+            resize_last_tick_ = now;
+            POINT sp{};
+            GetCursorPos(&sp);
+            const double dpi = current_win_dpi_scale();
+            const double dx_pt = static_cast<double>(sp.x - resize_drag_start_x_) / dpi;
+            const double dy_pt = static_cast<double>(sp.y - resize_drag_start_y_) / dpi;
+            const uint32_t tw = static_cast<uint32_t>(std::clamp(
+                std::lround(resize_drag_start_w_pt_ + dx_pt),
+                static_cast<long>(kMinWindowW), static_cast<long>(kMaxWindowW)));
+            const uint32_t th = static_cast<uint32_t>(std::clamp(
+                std::lround(resize_drag_start_h_pt_ + dy_pt),
+                static_cast<long>(kMinWindowH), static_cast<long>(kMaxWindowH)));
+            bridge_->request_window_size(tw, th, false);
+            renderer_->sync_from_bridge();
+          }
+          apply_cursor_hint();
+          return 0;
+        }
+        double sx = 1.0;
+        sync_renderer_viewport(sx);
         const float lx = static_cast<float>(static_cast<double>(GET_X_LPARAM(lparam)) / sx);
-        const float ly = static_cast<float>(static_cast<double>(GET_Y_LPARAM(lparam)) / sy);
+        const float ly = static_cast<float>(static_cast<double>(GET_Y_LPARAM(lparam)) / sx);
         if (renderer_->on_pointer_move(lx, ly, current_win_mods())) {
           InvalidateRect(hwnd, nullptr, FALSE);
         }
@@ -654,10 +742,10 @@ class WinPlatformView final : public UiPlatformView {
       case WM_MOUSEHWHEEL: {
         POINT pt{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
         ScreenToClient(hwnd, &pt);
-        double sx = 1.0, sy = 1.0;
-        client_scale(sx, sy);
+        double sx = 1.0;
+        sync_renderer_viewport(sx);
         const float lx = static_cast<float>(static_cast<double>(pt.x) / sx);
-        const float ly = static_cast<float>(static_cast<double>(pt.y) / sy);
+        const float ly = static_cast<float>(static_cast<double>(pt.y) / sx);
         const float delta =
             static_cast<float>(GET_WHEEL_DELTA_WPARAM(wparam)) / static_cast<float>(WHEEL_DELTA);
         const float dx = (msg == WM_MOUSEHWHEEL) ? delta : 0.0f;
@@ -818,6 +906,12 @@ class WinPlatformView final : public UiPlatformView {
   uint32_t height_px_ = kWinHeight;
   bool realized_ = false;
   bool visible_ = false;
+  bool resize_drag_active_ = false;
+  LONG resize_drag_start_x_ = 0;
+  LONG resize_drag_start_y_ = 0;
+  double resize_drag_start_w_pt_ = 0.0;
+  double resize_drag_start_h_pt_ = 0.0;
+  ULONGLONG resize_last_tick_ = 0;
   wchar_t pending_high_surrogate_ = 0;
 };
 

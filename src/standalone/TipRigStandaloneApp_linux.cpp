@@ -140,13 +140,9 @@ int main(int argc, char** argv) {
 
   XSizeHints* sh = XAllocSizeHints();
   if (sh) {
-    sh->flags = PMinSize | PAspect;
+    sh->flags = PMinSize;
     sh->min_width = 780;
     sh->min_height = 468;
-    sh->min_aspect.x = static_cast<int>(kDefaultWinW);
-    sh->min_aspect.y = static_cast<int>(kDefaultWinH);
-    sh->max_aspect.x = static_cast<int>(kDefaultWinW);
-    sh->max_aspect.y = static_cast<int>(kDefaultWinH);
     XSetWMNormalHints(dpy, win, sh);
     XFree(sh);
   }

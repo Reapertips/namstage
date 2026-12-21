@@ -3867,26 +3867,37 @@ bool UiRenderer::spotlight_supports_tone3000() const noexcept {
          spotlight_target_ == SpotlightTarget::kReverbIr;
 }
 
+void UiRenderer::set_viewport_size(float w, float h) {
+  if (!std::isfinite(w) || !std::isfinite(h)) return;
+  const float nw = std::clamp(w, kMinViewportW, kMaxViewportW);
+  const float nh = std::clamp(h, kMinViewportH, kMaxViewportH);
+  if (std::abs(nw - viewport_w_) < 0.25f && std::abs(nh - viewport_h_) < 0.25f) return;
+  viewport_w_ = nw;
+  viewport_h_ = nh;
+  build_layout();
+}
+
 void UiRenderer::build_layout() {
   ensure_valid_selection();
-  layout_.width = static_cast<float>(kWinWidth);
-  layout_.height = static_cast<float>(kWinHeight);
+  layout_.width = viewport_w_;
+  layout_.height = viewport_h_;
 
   const float ease_t = std::clamp(sidebar_anim_t_, 0.0f, 1.0f);
   const float inv_e = 1.0f - ease_t;
+  const float sb_max_w = current_sidebar_max_w();
   const float sb_layout_w = current_sidebar_layout_w();
   const bool t3k_exp_active =
       t3k_expanded_ && sidebar_tab_ == SidebarTab::kTone3000 &&
       spotlight_target_ == SpotlightTarget::kNone && !snap_.looper_open;
   const float raw_sidebar_w =
       sidebar_dragging_
-          ? std::round(std::clamp(sidebar_drag_preview_w_, 0.0f, kSidebarMaxW))
-          : std::round(sidebar_width_ * (1.0f - inv_e * inv_e * inv_e));
+          ? std::round(std::clamp(sidebar_drag_preview_w_, 0.0f, sb_max_w))
+          : std::round(std::min(sidebar_width_, sb_max_w) * (1.0f - inv_e * inv_e * inv_e));
   const float cur_sidebar_w = t3k_exp_active ? 0.0f : raw_sidebar_w;
   const float cur_canvas_x = cur_sidebar_w;
-  const float cur_canvas_w = static_cast<float>(kWinWidth) - cur_sidebar_w;
+  const float cur_canvas_w = layout_.width - cur_sidebar_w;
   const float sy = kHeaderH;
-  const float sh = static_cast<float>(kWinHeight) - kHeaderH - kBottomBarH;
+  const float sh = layout_.height - kHeaderH - kBottomBarH;
 
   const float rail_extra = std::clamp(std::round(rail_height_offset_), -24.0f, 0.0f);
   const float cur_rail_h = (snap_.dual_enabled ? kDualRailH : kRailH) + rail_extra;
@@ -3914,11 +3925,11 @@ void UiRenderer::build_layout() {
     layout_.signal_rail = {cur_canvas_x, sy, cur_canvas_w, cur_rail_h};
     layout_.rail_resize_handle = {cur_canvas_x, sy + cur_rail_h - 4.0f, cur_canvas_w, 8.0f};
     layout_.topbar = layout_.signal_rail;
-    const float stage_bot_y = static_cast<float>(kWinHeight) - kBottomBarH - looper_dh;
+    const float stage_bot_y = layout_.height - kBottomBarH - looper_dh;
     layout_.editor_canvas = {cur_canvas_x, sy + cur_rail_h, cur_canvas_w,
                              std::max(56.0f, stage_bot_y - (sy + cur_rail_h))};
   }
-  layout_.bottombar = {0.0f, static_cast<float>(kWinHeight) - kBottomBarH, layout_.width, kBottomBarH};
+  layout_.bottombar = {0.0f, layout_.height - kBottomBarH, layout_.width, kBottomBarH};
 
   layout_.knobs.clear();
   layout_.toggles.clear();
@@ -5810,7 +5821,15 @@ void UiRenderer::build_layout() {
                           : (layout_.tooltip_rect.y - 8.0f);
     const float min_scale = snap_.looper_open ? 0.56f : 0.80f;
     const float avail_board_h = std::max(80.0f, board_bot_lim - board_top_lim);
-    layout_.board_scale = std::clamp(avail_board_h / 336.0f, min_scale, 1.0f);
+    const bool is_hero_core =
+        !snap_.looper_open && (active_zone_ == StageZone::kAmp || active_zone_ == StageZone::kCab);
+    float max_board_scale = 1.0f;
+    if (is_hero_core && avail_board_h > 420.0f && layout_.editor_canvas.w > 760.0f) {
+      const float h_boost = 1.0f + std::clamp((avail_board_h - 420.0f) / 1400.0f, 0.0f, 0.14f);
+      const float w_cap = std::clamp(layout_.editor_canvas.w / 720.0f, 1.0f, 1.14f);
+      max_board_scale = std::min(h_boost, w_cap);
+    }
+    layout_.board_scale = std::clamp(avail_board_h / 336.0f, min_scale, max_board_scale);
     layout_.board_pivot_x = layout_.editor_canvas.x + layout_.editor_canvas.w * 0.5f;
     layout_.board_pivot_y = 0.5f * (board_top_lim + board_bot_lim);
   }
@@ -7109,7 +7128,22 @@ void UiRenderer::build_layout() {
   layout_.bottom_tier1 = {0.0f, by, layout_.width, kBottomTier1H};
   layout_.bottom_tier2 = {0.0f, by + kBottomTier1H, layout_.width, kBottomTier2H};
 
-  // Tier 1.1 Input (x = 0..226)
+  // Distribute extra width gracefully across Tier 1's 6 zones (pixel-identical at width == 1040)
+  const float t1_extra = std::max(0.0f, layout_.width - static_cast<float>(kWinWidth));
+  const float off_gate = std::round(t1_extra * 0.20f);
+  const float off_tr = std::round(t1_extra * 0.40f);
+  const float off_im = std::round(t1_extra * 0.60f);
+  const float off_dbl = std::round(t1_extra * 0.80f);
+  const float off_out = std::round(t1_extra);
+  layout_.tier1_dividers = {
+      226.0f + std::round(t1_extra * 0.10f),
+      396.0f + std::round(t1_extra * 0.30f),
+      548.0f + std::round(t1_extra * 0.50f),
+      636.0f + std::round(t1_extra * 0.70f),
+      790.0f + std::round(t1_extra * 0.90f),
+  };
+
+  // Tier 1.1 Input (anchored left)
   layout_.knobs.push_back({{kParamInputGainDb, 0, 0, -24.0, 24.0, 0.0, true, false, false, 1,
                             "dB", -1.0, false, false, false, false, false, "Input", 30.0f, bcy,
                             kUtilKnobPx},
@@ -7120,52 +7154,52 @@ void UiRenderer::build_layout() {
   layout_.in_lock_btn = {104.0f, by + 9.0f, 18.0f, 18.0f};
   layout_.in_meter_rect = {134.0f, by + 29.0f, 72.0f, 8.0f};
 
-  // Tier 1.2 Gate (x = 226..396) — vertical 4x24 GR micro-bar tucked beside knob
-  layout_.gate_pwr_btn = {240.0f, by + 17.0f, 20.0f, 20.0f};
+  // Tier 1.2 Gate — vertical 4x24 GR micro-bar tucked beside knob
+  layout_.gate_pwr_btn = {240.0f + off_gate, by + 17.0f, 20.0f, 20.0f};
   layout_.knobs.push_back({{kParamGateThresholdDb, 0, 0, -92.0, -15.0, -79.0, false, false, false,
-                            0, "dB", -1.0, false, false, false, false, false, "Gate", 280.0f, bcy,
-                            kUtilKnobPx},
-                           {262.0f, by + 3.0f, 36.0f, 48.0f},
+                            0, "dB", -1.0, false, false, false, false, false, "Gate",
+                            280.0f + off_gate, bcy, kUtilKnobPx},
+                           {262.0f + off_gate, by + 3.0f, 36.0f, 48.0f},
                            {},
                            1});
-  layout_.gate_gr_rect = {301.0f, by + 15.0f, 4.0f, 24.0f};
-  layout_.gate_popover_btn = {313.0f, by + 9.0f, 48.0f, 19.0f};
-  layout_.gate_lock_btn = {365.0f, by + 9.0f, 18.0f, 18.0f};
+  layout_.gate_gr_rect = {301.0f + off_gate, by + 15.0f, 4.0f, 24.0f};
+  layout_.gate_popover_btn = {313.0f + off_gate, by + 9.0f, 48.0f, 19.0f};
+  layout_.gate_lock_btn = {365.0f + off_gate, by + 9.0f, 18.0f, 18.0f};
 
-  // Tier 1.3 Transpose (x = 396..548)
+  // Tier 1.3 Transpose
   layout_.knobs.push_back({{kParamTransposeSt, 0, 0, -12.0, 12.0, 0.0, true, false, false, 0,
-                            "st", 0.5, false, false, false, false, false, "Transpose", 424.0f, bcy,
-                            kUtilKnobPx},
-                           {406.0f, by + 3.0f, 36.0f, 48.0f},
+                            "st", 0.5, false, false, false, false, false, "Transpose",
+                            424.0f + off_tr, bcy, kUtilKnobPx},
+                           {406.0f + off_tr, by + 3.0f, 36.0f, 48.0f},
                            {},
                            1});
-  layout_.transpose_lock_btn = {516.0f, by + 9.0f, 18.0f, 18.0f};
+  layout_.transpose_lock_btn = {516.0f + off_tr, by + 9.0f, 18.0f, 18.0f};
 
-  // Tier 1.4 Input Mode Stereo/Mono vertical pill switch (x = 548..636)
-  layout_.input_mode_toggle_rect = {558.0f, by + 8.0f, 70.0f, 38.0f};
+  // Tier 1.4 Input Mode Stereo/Mono vertical pill switch
+  layout_.input_mode_toggle_rect = {558.0f + off_im, by + 8.0f, 70.0f, 38.0f};
 
-  // Tier 1.5 Doubler (x = 636..790)
-  layout_.doubler_pwr_btn = {650.0f, by + 17.0f, 20.0f, 20.0f};
+  // Tier 1.5 Doubler
+  layout_.doubler_pwr_btn = {650.0f + off_dbl, by + 17.0f, 20.0f, 20.0f};
   layout_.knobs.push_back({{kParamDoublerSpreadMs, 0, 0, 0.0, 20.0, 6.0, false, false, false, 1,
-                            "ms", -1.0, false, false, false, false, false, "Doubler", 690.0f, bcy,
-                            kUtilKnobPx},
-                           {672.0f, by + 3.0f, 36.0f, 48.0f},
+                            "ms", -1.0, false, false, false, false, false, "Doubler",
+                            690.0f + off_dbl, bcy, kUtilKnobPx},
+                           {672.0f + off_dbl, by + 3.0f, 36.0f, 48.0f},
                            {},
                            1});
-  layout_.doubler_lock_btn = {762.0f, by + 9.0f, 18.0f, 18.0f};
+  layout_.doubler_lock_btn = {762.0f + off_dbl, by + 9.0f, 18.0f, 18.0f};
 
-  // Tier 1.6 Output (x = 790..1040)
-  layout_.out_meter_rect = {808.0f, by + 29.0f, 72.0f, 8.0f};
+  // Tier 1.6 Output (anchored right)
+  layout_.out_meter_rect = {808.0f + off_out, by + 29.0f, 72.0f, 8.0f};
   layout_.knobs.push_back({{kParamOutGainDb, 0, 0, -24.0, 24.0, 0.0, true, false, false, 1, "dB",
-                            -1.0, false, false, false, false, false, "Output", 906.0f, bcy,
-                            kUtilKnobPx},
-                           {888.0f, by + 3.0f, 36.0f, 48.0f},
+                            -1.0, false, false, false, false, false, "Output", 906.0f + off_out,
+                            bcy, kUtilKnobPx},
+                           {888.0f + off_out, by + 3.0f, 36.0f, 48.0f},
                            {},
                            1});
-  layout_.out_popover_btn = {928.0f, by + 9.0f, 62.0f, 19.0f};
-  layout_.out_lock_btn = {996.0f, by + 9.0f, 18.0f, 18.0f};
-  layout_.out_mute_btn = {996.0f, by + 29.0f, 18.0f, 18.0f};
-  layout_.out_panic_btn = {1018.0f, by + 29.0f, 18.0f, 18.0f};
+  layout_.out_popover_btn = {928.0f + off_out, by + 9.0f, 62.0f, 19.0f};
+  layout_.out_lock_btn = {996.0f + off_out, by + 9.0f, 18.0f, 18.0f};
+  layout_.out_mute_btn = {996.0f + off_out, by + 29.0f, 18.0f, 18.0f};
+  layout_.out_panic_btn = {1018.0f + off_out, by + 29.0f, 18.0f, 18.0f};
 
   // Tier 2 Utility Strip (y = 598..624, height 26 px)
   const float t2y = layout_.bottom_tier2.y;
@@ -18105,8 +18139,7 @@ void UiRenderer::draw_bottom_bar(BLContext& ctx, float scale) {
   ctx.fill_rect(BLRect(t2.x, t2.y, t2.w, 1.0f), rgba(colors::kTier2Hair));
 
   // Tier 1 section dividers (26 px tall)
-  static constexpr float kTier1Dividers[5] = {226.0f, 396.0f, 548.0f, 636.0f, 790.0f};
-  for (float dx : kTier1Dividers) {
+  for (float dx : layout_.tier1_dividers) {
     ctx.fill_rect(BLRect(dx, t1.y + 14.0f, 1.0f, 26.0f), rgba(colors::kBorderSubtle));
   }
 
@@ -18234,10 +18267,11 @@ void UiRenderer::draw_bottom_bar(BLContext& ctx, float scale) {
                  format_param_value(kParamGateThresholdDb, param_val(kParamGateThresholdDb)).c_str(),
                  12.0f, 600, gate_on ? colors::kAcc2 : colors::kDim, -1);
 
-  // 3. TRANSPOSE group (x=396..548)
-  draw_text_line(ctx, 446.0f, t1.y + 18.5f, "Transpose", 12.0f, 600, colors::kSoft, -1);
+  // 3. TRANSPOSE group
+  const float tr_lbl_x = layout_.transpose_lock_btn.x - 70.0f;
+  draw_text_line(ctx, tr_lbl_x, t1.y + 18.5f, "Transpose", 12.0f, 600, colors::kSoft, -1);
   draw_lock_btn(layout_.transpose_lock_btn, snap_.lock_transpose);
-  draw_text_line(ctx, 446.0f, t1.y + 36.0f,
+  draw_text_line(ctx, tr_lbl_x, t1.y + 36.0f,
                  format_param_value(kParamTransposeSt, static_cast<double>(transpose_st)).c_str(),
                  12.0f, 600, (transpose_st != 0) ? colors::kAcc2 : colors::kMuted, -1);
 
@@ -18266,21 +18300,23 @@ void UiRenderer::draw_bottom_bar(BLContext& ctx, float scale) {
                          !stereo_mode ? colors::kText : colors::kDim, -1);
   }
 
-  // 5. DOUBLER group (x=636..790)
+  // 5. DOUBLER group
+  const float dbl_lbl_x = layout_.doubler_lock_btn.x - 50.0f;
   draw_power_circle(ctx, layout_.doubler_pwr_btn, doubler_active,
                     layout_.doubler_pwr_btn.contains(hover_x_, hover_y_), false);
-  draw_text_line(ctx, 712.0f, t1.y + 18.5f, "Doubler", 12.0f, 600,
+  draw_text_line(ctx, dbl_lbl_x, t1.y + 18.5f, "Doubler", 12.0f, 600,
                  doubler_active ? colors::kSoft : colors::kDim, -1);
   draw_lock_btn(layout_.doubler_lock_btn, snap_.lock_doubler);
   if (doubler_active) {
-    draw_text_line(ctx, 712.0f, t1.y + 36.0f,
+    draw_text_line(ctx, dbl_lbl_x, t1.y + 36.0f,
                    format_param_value(kParamDoublerSpreadMs, doubler_ms).c_str(), 12.0f, 600,
                    colors::kAcc2, -1);
   } else {
-    draw_text_line(ctx, 712.0f, t1.y + 36.0f, "Off", 12.0f, 600, colors::kDim, -1);
+    draw_text_line(ctx, dbl_lbl_x, t1.y + 36.0f, "Off", 12.0f, 600, colors::kDim, -1);
   }
 
-  // 6. OUTPUT group (x=790..1040)
+  // 6. OUTPUT group (anchored right)
+  const float out_lbl_x = layout_.out_popover_btn.x + 2.0f;
   draw_db_peak(layout_.out_meter_rect, "OUT", snap_.out_peak_l, snap_.out_peak_r, disp_out_db_,
                out_peak_hold_ms_);
   if (throttle_ready) {
@@ -18295,9 +18331,9 @@ void UiRenderer::draw_bottom_bar(BLContext& ctx, float scale) {
                     layout_.out_popover_btn.w, layout_.out_popover_btn.h, 4.0f),
         rgba(out_pop_open ? colors::kSel : colors::kHoverRow));
   }
-  draw_text_line(ctx, 930.0f, t1.y + 18.5f, "Output", 12.0f, 600,
+  draw_text_line(ctx, out_lbl_x, t1.y + 18.5f, "Output", 12.0f, 600,
                  (out_pop_open || hov_out_pop) ? colors::kText : colors::kSoft, -1);
-  draw_icon_chevron(ctx, 983.0f, t1.y + 18.5f, 10.0f, 0,
+  draw_icon_chevron(ctx, layout_.out_popover_btn.x + 55.0f, t1.y + 18.5f, 10.0f, 0,
                     (out_pop_open || hov_out_pop) ? colors::kAcc2 : colors::kMuted);
   draw_lock_btn(layout_.out_lock_btn, snap_.lock_output);
   {
@@ -18345,14 +18381,14 @@ void UiRenderer::draw_bottom_bar(BLContext& ctx, float scale) {
                          p_flash ? colors::kAmber : (p_hov ? colors::kText : colors::kMuted), 0);
   }
   if (snap_.output_mute) {
-    draw_text_line(ctx, 930.0f, t1.y + 36.0f, "Muted", 11.5f, 600, colors::kRedText, -1);
+    draw_text_line(ctx, out_lbl_x, t1.y + 36.0f, "Muted", 11.5f, 600, colors::kRedText, -1);
   } else if (snap_.output_dim_12db || snap_.output_mono_check) {
     char obuf[24]{};
     std::snprintf(obuf, sizeof(obuf), "%s%s", snap_.output_mono_check ? "Mono " : "",
                   snap_.output_dim_12db ? "-12" : "");
-    draw_text_line(ctx, 930.0f, t1.y + 36.0f, obuf, 11.5f, 600, colors::kAmber, -1);
+    draw_text_line(ctx, out_lbl_x, t1.y + 36.0f, obuf, 11.5f, 600, colors::kAmber, -1);
   } else {
-    draw_text_line(ctx, 930.0f, t1.y + 36.0f,
+    draw_text_line(ctx, out_lbl_x, t1.y + 36.0f,
                    format_param_value(kParamOutGainDb, param_val(kParamOutGainDb)).c_str(),
                    12.0f, 600, colors::kAcc2, -1);
   }
@@ -19328,7 +19364,7 @@ void UiRenderer::draw_menu_popup(BLContext& ctx) {
       rows.push_back({"Check for Updates...", 30, 1, false, false, false, {}});
     }
     const int cur_zoom_pct = static_cast<int>(std::lround((snap_.ui_zoom / kUiZoomBaseline) * 100.0f));
-    rows.push_back({"UI Zoom\t" + std::to_string(cur_zoom_pct) + "% >", 30, 2, false, false, true,
+    rows.push_back({"UI Scale\t" + std::to_string(cur_zoom_pct) + "% >", 30, 2, false, false, true,
                     {}});
     rows.push_back({"Reactive Backdrop", 30, 8, reactive_backdrop_enabled_, false, false, {}});
     rows.push_back({"Copy System & Plugin Info", 30, 3, false, false, true, {}});
@@ -19353,19 +19389,20 @@ void UiRenderer::draw_menu_popup(BLContext& ctx) {
                       31, 1, false, false, true, {}});
     }
     const int cur_zoom_pct = static_cast<int>(std::lround((snap_.ui_zoom / kUiZoomBaseline) * 100.0f));
-    rows.push_back({"UI Zoom\t" + std::to_string(cur_zoom_pct) + "% >", 31, 2, false, false, true, {}});
+    rows.push_back({"UI Scale\t" + std::to_string(cur_zoom_pct) + "% >", 31, 2, false, false, true, {}});
     rows.push_back({"Reactive Backdrop", 31, 4, reactive_backdrop_enabled_, false, false, {}});
     rows.push_back({"About NamStage...", 31, 3, false, false, true, {}});
   } else if (active_overlay_ == OverlayKind::kUiZoomSubmenu) {
-    rows.push_back({"UI ZOOM", 0, -1, false, false, false, {}, true, 0u, -1, {}});
-    static constexpr int kZooms[4] = {85, 100, 125, 150};
-    for (int i = 0; i < 4; ++i) {
+    rows.push_back({"UI SCALE", 0, -1, false, false, false, {}, true, 0u, -1, {}});
+    static constexpr int kZooms[6] = {75, 85, 100, 115, 125, 150};
+    for (int i = 0; i < 6; ++i) {
       char zbuf[24]{};
       std::snprintf(zbuf, sizeof(zbuf), "%d%%", kZooms[i]);
       const bool sel_z =
           (std::abs((snap_.ui_zoom / kUiZoomBaseline) * 100.0f - static_cast<float>(kZooms[i])) < 2.0f);
       rows.push_back({zbuf, 9, kZooms[i], sel_z, false, false, {}});
     }
+    rows.push_back({"Reset Window Size", 9, -1, false, false, true, {}});
   } else if (active_overlay_ == OverlayKind::kAudioDriverMenu) {
     for (size_t i = 0; i < snap_.audio_state.audio_drivers.size(); ++i) {
       rows.push_back({snap_.audio_state.audio_drivers[i], 17, static_cast<int>(i),
@@ -23770,10 +23807,14 @@ void UiRenderer::draw_drag_drop_overlays(BLContext& ctx) {
   }
 }
 
-void UiRenderer::render(BLImage& target, float scale) {
-  const float safe_scale = std::clamp(scale, 1.0f, 4.0f);
-  const int px_w = static_cast<int>(std::lround(static_cast<float>(kWinWidth) * safe_scale));
-  const int px_h = static_cast<int>(std::lround(static_cast<float>(kWinHeight) * safe_scale));
+void UiRenderer::render(BLImage& target, float scale, int exact_px_w, int exact_px_h) {
+  const float safe_scale = std::clamp(scale, 0.5f, 4.0f);
+  const int px_w = (exact_px_w > 0)
+                       ? exact_px_w
+                       : static_cast<int>(std::lround(viewport_w_ * safe_scale));
+  const int px_h = (exact_px_h > 0)
+                       ? exact_px_h
+                       : static_cast<int>(std::lround(viewport_h_ * safe_scale));
   if (target.width() != px_w || target.height() != px_h || target.format() != BL_FORMAT_PRGB32) {
     target.create(px_w, px_h, BL_FORMAT_PRGB32);
     drag_board_capture_pending_ = false;
@@ -26553,7 +26594,11 @@ void UiRenderer::execute_menu_action(const UiMenuItemHit& item) {
   }
   if ((active_overlay_ == OverlayKind::kUiZoomMenu ||
        active_overlay_ == OverlayKind::kUiZoomSubmenu) && item.action_kind == 9) {
-    bridge_->set_ui_zoom(static_cast<float>(item.item_index) * 0.01f * kUiZoomBaseline);
+    if (item.item_index < 0) {
+      bridge_->reset_window_size();
+    } else {
+      bridge_->set_ui_zoom(static_cast<float>(item.item_index) * 0.01f * kUiZoomBaseline);
+    }
     sync_from_bridge();
     active_overlay_ = OverlayKind::kNone;
     return;
@@ -32644,7 +32689,7 @@ bool UiRenderer::on_pointer_down(float x, float y, uint32_t button, uint32_t mod
     if (layout_.resize_grip_rect.contains(x, y) &&
         active_overlay_ == OverlayKind::kNone && spotlight_target_ == SpotlightTarget::kNone) {
       dragging_resize_ = true;
-      const float cur_z = std::clamp(snap_.ui_zoom, 0.75f, 1.60f);
+      const float cur_z = std::clamp(snap_.ui_zoom, kUiZoomMin, kUiZoomMax);
       resize_anchor_dx_ = layout_.width * cur_z - x * cur_z;
       resize_anchor_dy_ = layout_.height * cur_z - y * cur_z;
       last_resize_req_ms_ = 0;
@@ -32986,17 +33031,16 @@ bool UiRenderer::on_pointer_move(float x, float y, uint32_t mods) {
   }
 
   if (dragging_resize_ && bridge_) {
-    const float cur_z = std::clamp(snap_.ui_zoom, 0.75f, 1.60f);
-    const float raw_x = x * cur_z;
-    const float raw_y = y * cur_z;
-    const float target_w = raw_x + resize_anchor_dx_;
-    const float target_h = raw_y + resize_anchor_dy_;
-    const float next_z =
-        std::clamp(std::max(target_w / layout_.width, target_h / layout_.height), 0.75f, 1.60f);
+    const float cur_z = std::clamp(snap_.ui_zoom, kUiZoomMin, kUiZoomMax);
+    const float target_w = std::clamp(x * cur_z + resize_anchor_dx_,
+                                      static_cast<float>(kMinWindowW), static_cast<float>(kMaxWindowW));
+    const float target_h = std::clamp(y * cur_z + resize_anchor_dy_,
+                                      static_cast<float>(kMinWindowH), static_cast<float>(kMaxWindowH));
     const uint64_t now_ms = now_steady_ms();
-    if (std::abs(next_z - cur_z) >= 0.008f && (now_ms - last_resize_req_ms_) >= 16u) {
+    if ((now_ms - last_resize_req_ms_) >= 16u) {
       last_resize_req_ms_ = now_ms;
-      bridge_->set_ui_zoom(next_z, false);
+      bridge_->request_window_size(static_cast<uint32_t>(std::lround(target_w)),
+                                   static_cast<uint32_t>(std::lround(target_h)), false);
       sync_from_bridge();
     }
     update_cursor_hint(x, y, mods);
@@ -33004,13 +33048,14 @@ bool UiRenderer::on_pointer_move(float x, float y, uint32_t mods) {
   }
 
   if (sidebar_dragging_) {
-    const float raw_w = std::clamp(x, 0.0f, kSidebarMaxW);
+    const float sb_max_w = current_sidebar_max_w();
+    const float raw_w = std::clamp(x, 0.0f, sb_max_w);
     if (raw_w < kSidebarSnapCloseW) {
       sidebar_snap_closing_ = true;
       sidebar_drag_preview_w_ = std::max(118.0f, raw_w);
     } else {
       sidebar_snap_closing_ = false;
-      sidebar_drag_preview_w_ = std::clamp(raw_w, kSidebarMinW, kSidebarMaxW);
+      sidebar_drag_preview_w_ = std::clamp(raw_w, kSidebarMinW, sb_max_w);
       sidebar_width_ = sidebar_drag_preview_w_;
     }
     build_layout();
@@ -34293,7 +34338,13 @@ bool UiRenderer::on_pointer_up(float x, float y, uint32_t button, uint32_t mods)
   if (dragging_resize_) {
     dragging_resize_ = false;
     if (bridge_) {
-      bridge_->set_ui_zoom(snap_.ui_zoom, true);
+      const uint32_t cur_w = snap_.window_w > 0u
+                                 ? snap_.window_w
+                                 : static_cast<uint32_t>(std::lround(layout_.width * snap_.ui_zoom));
+      const uint32_t cur_h = snap_.window_h > 0u
+                                 ? snap_.window_h
+                                 : static_cast<uint32_t>(std::lround(layout_.height * snap_.ui_zoom));
+      bridge_->request_window_size(cur_w, cur_h, true);
       sync_from_bridge();
     }
     update_cursor_hint(x, y, mods);
@@ -34312,7 +34363,7 @@ bool UiRenderer::on_pointer_up(float x, float y, uint32_t button, uint32_t mods)
       sidebar_width_ = last_open_sidebar_w_;
       if (bridge_) bridge_->set_sidebar_open(false);
     } else {
-      sidebar_width_ = std::clamp(std::round(sidebar_drag_preview_w_), kSidebarMinW, kSidebarMaxW);
+      sidebar_width_ = std::clamp(std::round(sidebar_drag_preview_w_), kSidebarMinW, current_sidebar_max_w());
       last_open_sidebar_w_ = sidebar_width_;
       sidebar_drag_preview_w_ = sidebar_width_;
       sidebar_width_pref_synced_ = true;

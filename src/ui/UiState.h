@@ -315,6 +315,8 @@ struct UiSnapshot {
   std::vector<std::string> asset_favorites;
   bool all_fx_temp_bypass = false;
   float ui_zoom = 1.0f;
+  uint32_t window_w = 0;
+  uint32_t window_h = 0;
   uint8_t full_rig_drop_mode = 0;  // 0=Ask, 1=BlankRig, 2=AmpOnly
 
   // v0.9 Additions: A/B compare, EQ Chug GR + Listen + On-Demand Fizz Spectrum, Input Auto-Calibrate
@@ -648,6 +650,9 @@ class UiHostBridge {
   virtual void set_ui_zoom(float /*zoom*/) {}
   virtual void set_ui_zoom(float zoom, bool /*persist*/) { set_ui_zoom(zoom); }
   virtual void sync_ui_zoom_from_view(float /*zoom*/) {}
+  virtual void request_window_size(uint32_t /*w_pt*/, uint32_t /*h_pt*/, bool /*persist*/) {}
+  virtual void sync_window_size_from_view(uint32_t /*w_pt*/, uint32_t /*h_pt*/) {}
+  virtual void reset_window_size() {}
   virtual void set_sidebar_open(bool /*open*/) {}
   virtual void set_sidebar_width(float /*width_px*/) {}
   virtual void set_rail_height_offset(float /*offset_px*/) {}

@@ -656,6 +656,8 @@ class RtAmpPlugin final : public ui::UiHostBridge {
     }
     out.all_fx_temp_bypass = all_fx_temp_bypass_;
     out.ui_zoom = ui_zoom_.load(std::memory_order_relaxed);
+    out.window_w = window_w_.load(std::memory_order_relaxed);
+    out.window_h = window_h_.load(std::memory_order_relaxed);
     out.full_rig_drop_mode = full_rig_drop_mode_.load(std::memory_order_relaxed);
 
     // Poll Input Auto-Calibrate completion & commit to CLAP param cleanly on UI thread
@@ -3435,74 +3437,18 @@ class RtAmpPlugin final : public ui::UiHostBridge {
       }
       return;
     }
-    if (gui_view_) {
-      if (standalone_resize_cb_) {
-        const uint32_t w = static_cast<uint32_t>(
-            std::lround(static_cast<double>(ui::kWinWidth) * gui_dpi_scale() * static_cast<double>(clamped)));
-        const uint32_t h = static_cast<uint32_t>(
-            std::lround(static_cast<double>(ui::kWinHeight) * gui_dpi_scale() * static_cast<double>(clamped)));
-        gui_set_size_called_ = false;
-        standalone_resize_cb_(standalone_resize_ctx_, w, h);
-        if (!gui_set_size_called_) {
-          ui_zoom_.store(clamped, std::memory_order_relaxed);
-#if defined(__APPLE__) || defined(_WIN32) || defined(__linux__)
-          gui_view_->set_scale(gui_dpi_scale() * static_cast<double>(clamped));
-#endif
-          gui_view_->set_size(w, h);
-        }
-        if (persist) {
-          save_ui_prefs();
-          ui_zoom_prefs_dirty_ = false;
-        } else {
-          ui_zoom_prefs_dirty_ = true;
-        }
-        gui_view_->request_redraw();
-        return;
-      }
-      if (host_gui_ && host_gui_->request_resize) {
-        const uint32_t w = static_cast<uint32_t>(
-            std::lround(static_cast<double>(ui::kWinWidth) * gui_dpi_scale() * static_cast<double>(clamped)));
-        const uint32_t h = static_cast<uint32_t>(
-            std::lround(static_cast<double>(ui::kWinHeight) * gui_dpi_scale() * static_cast<double>(clamped)));
-        gui_set_size_called_ = false;
-        // Keep ui_zoom_ at the old size while request_resize runs: VST3 hosts (REAPER)
-        // call IPlugView::getSize() inside IPlugFrame::resizeView() to read the old size
-        // and skip resizing/onSize() if getSize() already equals the requested size.
-        const bool ok = host_gui_->request_resize(host_, w, h);
-        if (ok) {
-          if (persist && ui_zoom_prefs_dirty_) {
-            save_ui_prefs();
-            ui_zoom_prefs_dirty_ = false;
-          }
-          if (gui_set_size_called_) {
-            gui_view_->request_redraw();
-          }
-        }
-        return;
-      }
-      ui_zoom_.store(clamped, std::memory_order_relaxed);
-      if (persist) {
-        save_ui_prefs();
-        ui_zoom_prefs_dirty_ = false;
-      } else {
-        ui_zoom_prefs_dirty_ = true;
-      }
-      uint32_t w = 0;
-      uint32_t h = 0;
-      compute_gui_size(w, h);
-#if defined(__APPLE__) || defined(_WIN32) || defined(__linux__)
-      gui_view_->set_scale(gui_dpi_scale() * static_cast<double>(clamped));
-#endif
-      gui_view_->set_size(w, h);
-      gui_view_->request_redraw();
-      return;
-    }
     ui_zoom_.store(clamped, std::memory_order_relaxed);
     if (persist) {
       save_ui_prefs();
       ui_zoom_prefs_dirty_ = false;
     } else {
       ui_zoom_prefs_dirty_ = true;
+    }
+    if (gui_view_) {
+#if defined(__APPLE__) || defined(_WIN32) || defined(__linux__)
+      gui_view_->set_scale(gui_dpi_scale() * static_cast<double>(clamped));
+#endif
+      gui_view_->request_redraw();
     }
   }
 
@@ -3514,6 +3460,96 @@ class RtAmpPlugin final : public ui::UiHostBridge {
     }
   }
 
+  void request_window_size(uint32_t w_pt, uint32_t h_pt, bool persist) override {
+    const uint32_t cw = std::clamp(w_pt, ui::kMinWindowW, ui::kMaxWindowW);
+    const uint32_t ch = std::clamp(h_pt, ui::kMinWindowH, ui::kMaxWindowH);
+    const uint32_t cur_w = window_w_.load(std::memory_order_relaxed);
+    const uint32_t cur_h = window_h_.load(std::memory_order_relaxed);
+    if (cw == cur_w && ch == cur_h) {
+      if (persist && ui_zoom_prefs_dirty_) {
+        save_ui_prefs();
+        ui_zoom_prefs_dirty_ = false;
+      }
+      return;
+    }
+    const double dpi = gui_dpi_scale();
+    const uint32_t host_w = static_cast<uint32_t>(std::lround(static_cast<double>(cw) * dpi));
+    const uint32_t host_h = static_cast<uint32_t>(std::lround(static_cast<double>(ch) * dpi));
+    if (gui_view_) {
+      if (standalone_resize_cb_) {
+        gui_set_size_called_ = false;
+        standalone_resize_cb_(standalone_resize_ctx_, host_w, host_h);
+        if (!gui_set_size_called_) {
+          window_w_.store(cw, std::memory_order_relaxed);
+          window_h_.store(ch, std::memory_order_relaxed);
+          gui_view_->set_size(host_w, host_h);
+        }
+        if (persist) {
+          save_ui_prefs();
+          ui_zoom_prefs_dirty_ = false;
+        } else {
+          ui_zoom_prefs_dirty_ = true;
+        }
+        gui_view_->request_redraw();
+        return;
+      }
+      if (host_gui_ && host_gui_->request_resize) {
+        gui_set_size_called_ = false;
+        // Keep window_w_/window_h_ at old size while request_resize runs so VST3 hosts (REAPER)
+        // observe the size delta in IPlugView::getSize().
+        const bool ok = host_gui_->request_resize(host_, host_w, host_h);
+        if (ok) {
+          if (persist && ui_zoom_prefs_dirty_) {
+            save_ui_prefs();
+            ui_zoom_prefs_dirty_ = false;
+          }
+          if (gui_set_size_called_) {
+            gui_view_->request_redraw();
+          }
+        }
+        return;
+      }
+      window_w_.store(cw, std::memory_order_relaxed);
+      window_h_.store(ch, std::memory_order_relaxed);
+      if (persist) {
+        save_ui_prefs();
+        ui_zoom_prefs_dirty_ = false;
+      } else {
+        ui_zoom_prefs_dirty_ = true;
+      }
+      gui_view_->set_size(host_w, host_h);
+      gui_view_->request_redraw();
+      return;
+    }
+    window_w_.store(cw, std::memory_order_relaxed);
+    window_h_.store(ch, std::memory_order_relaxed);
+    if (persist) {
+      save_ui_prefs();
+      ui_zoom_prefs_dirty_ = false;
+    } else {
+      ui_zoom_prefs_dirty_ = true;
+    }
+  }
+
+  void sync_window_size_from_view(uint32_t w_pt, uint32_t h_pt) override {
+    const uint32_t cw = std::clamp(w_pt, ui::kMinWindowW, ui::kMaxWindowW);
+    const uint32_t ch = std::clamp(h_pt, ui::kMinWindowH, ui::kMaxWindowH);
+    if (window_w_.load(std::memory_order_relaxed) != cw ||
+        window_h_.load(std::memory_order_relaxed) != ch) {
+      window_w_.store(cw, std::memory_order_relaxed);
+      window_h_.store(ch, std::memory_order_relaxed);
+      ui_zoom_prefs_dirty_ = true;
+    }
+  }
+
+  void reset_window_size() override {
+    const double z = std::clamp(static_cast<double>(ui_zoom_.load(std::memory_order_relaxed)),
+                                static_cast<double>(ui::kUiZoomMin), static_cast<double>(ui::kUiZoomMax));
+    const uint32_t def_w = static_cast<uint32_t>(std::lround(static_cast<double>(ui::kWinWidth) * z));
+    const uint32_t def_h = static_cast<uint32_t>(std::lround(static_cast<double>(ui::kWinHeight) * z));
+    request_window_size(def_w, def_h, true);
+  }
+
   void set_sidebar_open(bool open) override {
     if (sidebar_open_.exchange(open, std::memory_order_relaxed) != open) {
       save_ui_prefs();
@@ -3522,7 +3558,7 @@ class RtAmpPlugin final : public ui::UiHostBridge {
 
   void set_sidebar_width(float width_px) override {
     const float clamped =
-        std::clamp(std::round(width_px), ui::kSidebarMinW, ui::kSidebarMaxW);
+        std::clamp(std::round(width_px), ui::kSidebarMinW, ui::kSidebarWideMaxW);
     if (std::abs(sidebar_width_px_.exchange(clamped, std::memory_order_relaxed) - clamped) > 0.1f) {
       save_ui_prefs();
     }
@@ -9336,12 +9372,13 @@ class RtAmpPlugin final : public ui::UiHostBridge {
 
   void compute_gui_size(uint32_t& out_w, uint32_t& out_h) const noexcept {
 #if defined(_WIN32) || defined(__APPLE__) || defined(__linux__)
-    const double s =
-        gui_dpi_scale() *
-        std::clamp(static_cast<double>(ui_zoom_.load(std::memory_order_relaxed)),
-                   static_cast<double>(ui::kUiZoomMin), static_cast<double>(ui::kUiZoomMax));
-    out_w = static_cast<uint32_t>(std::lround(static_cast<double>(ui::kWinWidth) * s));
-    out_h = static_cast<uint32_t>(std::lround(static_cast<double>(ui::kWinHeight) * s));
+    const double dpi = gui_dpi_scale();
+    const uint32_t ww = std::clamp(window_w_.load(std::memory_order_relaxed),
+                                   ui::kMinWindowW, ui::kMaxWindowW);
+    const uint32_t wh = std::clamp(window_h_.load(std::memory_order_relaxed),
+                                   ui::kMinWindowH, ui::kMaxWindowH);
+    out_w = static_cast<uint32_t>(std::lround(static_cast<double>(ww) * dpi));
+    out_h = static_cast<uint32_t>(std::lround(static_cast<double>(wh) * dpi));
 #else
     out_w = ui::kWinWidth;
     out_h = ui::kWinHeight;
@@ -13511,6 +13548,9 @@ class RtAmpPlugin final : public ui::UiHostBridge {
     if (!view || !view->create(self, init_scale)) {
       return false;
     }
+    uint32_t init_w = 0, init_h = 0;
+    self->compute_gui_size(init_w, init_h);
+    view->set_size(init_w, init_h);
     self->gui_view_ = std::move(view);
     return true;
   }
@@ -13591,9 +13631,9 @@ class RtAmpPlugin final : public ui::UiHostBridge {
 #if defined(__APPLE__) || defined(_WIN32) || defined(__linux__)
     hints->can_resize_horizontally = true;
     hints->can_resize_vertically = true;
-    hints->preserve_aspect_ratio = true;
-    hints->aspect_ratio_width = ui::kWinWidth;
-    hints->aspect_ratio_height = ui::kWinHeight;
+    hints->preserve_aspect_ratio = false;
+    hints->aspect_ratio_width = 0;
+    hints->aspect_ratio_height = 0;
 #else
     hints->can_resize_horizontally = false;
     hints->can_resize_vertically = false;
@@ -13613,15 +13653,16 @@ class RtAmpPlugin final : public ui::UiHostBridge {
     }
 #if defined(__APPLE__) || defined(_WIN32) || defined(__linux__)
     const double dpi = self->gui_dpi_scale();
-    const double base_w = static_cast<double>(ui::kWinWidth) * dpi;
-    const double base_h = static_cast<double>(ui::kWinHeight) * dpi;
-    const double zw = (*width > 0u) ? (static_cast<double>(*width) / base_w) : 0.0;
-    const double zh = (*height > 0u) ? (static_cast<double>(*height) / base_h) : 0.0;
-    const double fallback_z = static_cast<double>(self->ui_zoom_.load(std::memory_order_relaxed));
-    const double z = std::clamp((zw > 0.0) ? zw : ((zh > 0.0) ? zh : fallback_z),
-                                static_cast<double>(ui::kUiZoomMin), static_cast<double>(ui::kUiZoomMax));
-    *width = static_cast<uint32_t>(std::lround(base_w * z));
-    *height = static_cast<uint32_t>(std::lround(base_h * z));
+    const uint32_t min_w = static_cast<uint32_t>(std::lround(static_cast<double>(ui::kMinWindowW) * dpi));
+    const uint32_t max_w = static_cast<uint32_t>(std::lround(static_cast<double>(ui::kMaxWindowW) * dpi));
+    const uint32_t min_h = static_cast<uint32_t>(std::lround(static_cast<double>(ui::kMinWindowH) * dpi));
+    const uint32_t max_h = static_cast<uint32_t>(std::lround(static_cast<double>(ui::kMaxWindowH) * dpi));
+    uint32_t def_w = 0, def_h = 0;
+    self->compute_gui_size(def_w, def_h);
+    const uint32_t req_w = (*width > 0u) ? *width : def_w;
+    const uint32_t req_h = (*height > 0u) ? *height : def_h;
+    *width = std::clamp(req_w, min_w, max_w);
+    *height = std::clamp(req_h, min_h, max_h);
 #else
     self->compute_gui_size(*width, *height);
 #endif
@@ -13641,13 +13682,17 @@ class RtAmpPlugin final : public ui::UiHostBridge {
 #if defined(__APPLE__) || defined(_WIN32) || defined(__linux__)
     gui_adjust_size(plugin, &snap_w, &snap_h);
     const double dpi = self->gui_dpi_scale();
-    const double z = std::clamp(
-        static_cast<double>(snap_w) / (static_cast<double>(ui::kWinWidth) * dpi),
-        static_cast<double>(ui::kUiZoomMin), static_cast<double>(ui::kUiZoomMax));
-    self->ui_zoom_.store(static_cast<float>(z), std::memory_order_relaxed);
-    self->ui_zoom_prefs_dirty_ = true;
-    if (self->gui_view_) {
-      self->gui_view_->set_scale(dpi * z);
+    const uint32_t w_pt = std::clamp(
+        static_cast<uint32_t>(std::lround(static_cast<double>(snap_w) / dpi)),
+        ui::kMinWindowW, ui::kMaxWindowW);
+    const uint32_t h_pt = std::clamp(
+        static_cast<uint32_t>(std::lround(static_cast<double>(snap_h) / dpi)),
+        ui::kMinWindowH, ui::kMaxWindowH);
+    if (self->window_w_.load(std::memory_order_relaxed) != w_pt ||
+        self->window_h_.load(std::memory_order_relaxed) != h_pt) {
+      self->window_w_.store(w_pt, std::memory_order_relaxed);
+      self->window_h_.store(h_pt, std::memory_order_relaxed);
+      self->ui_zoom_prefs_dirty_ = true;
     }
 #else
     self->compute_gui_size(snap_w, snap_h);
@@ -14058,7 +14103,30 @@ class RtAmpPlugin final : public ui::UiHostBridge {
     if (j.is_object() && j.contains("ui_zoom") && j["ui_zoom"].is_number()) {
       const float z = static_cast<float>(j["ui_zoom"].get<double>());
       if (std::isfinite(z)) {
-        ui_zoom_.store(std::clamp(z, ui::kUiZoomMin, ui::kUiZoomMax), std::memory_order_relaxed);
+        const float clamped_z = std::clamp(z, ui::kUiZoomMin, ui::kUiZoomMax);
+        ui_zoom_.store(clamped_z, std::memory_order_relaxed);
+        // Legacy fallback: derive initial window size from saved zoom if window_w/h absent.
+        window_w_.store(
+            std::clamp(static_cast<uint32_t>(std::lround(static_cast<double>(ui::kWinWidth) * clamped_z)),
+                       ui::kMinWindowW, ui::kMaxWindowW),
+            std::memory_order_relaxed);
+        window_h_.store(
+            std::clamp(static_cast<uint32_t>(std::lround(static_cast<double>(ui::kWinHeight) * clamped_z)),
+                       ui::kMinWindowH, ui::kMaxWindowH),
+            std::memory_order_relaxed);
+      }
+    }
+    if (j.is_object() && j.contains("window_w") && j["window_w"].is_number() &&
+        j.contains("window_h") && j["window_h"].is_number()) {
+      const double ww = j["window_w"].get<double>();
+      const double wh = j["window_h"].get<double>();
+      if (std::isfinite(ww) && std::isfinite(wh) && ww >= 400.0 && wh >= 240.0) {
+        window_w_.store(std::clamp(static_cast<uint32_t>(std::lround(ww)),
+                                   ui::kMinWindowW, ui::kMaxWindowW),
+                        std::memory_order_relaxed);
+        window_h_.store(std::clamp(static_cast<uint32_t>(std::lround(wh)),
+                                   ui::kMinWindowH, ui::kMaxWindowH),
+                        std::memory_order_relaxed);
       }
     }
     if (j.is_object() && j.contains("full_rig_drop_mode") && j["full_rig_drop_mode"].is_number_integer()) {
@@ -14084,7 +14152,7 @@ class RtAmpPlugin final : public ui::UiHostBridge {
     if (j.is_object() && j.contains("sidebar_width_px") && j["sidebar_width_px"].is_number()) {
       const float sw = static_cast<float>(j["sidebar_width_px"].get<double>());
       if (std::isfinite(sw)) {
-        sidebar_width_px_.store(std::clamp(std::round(sw), ui::kSidebarMinW, ui::kSidebarMaxW),
+        sidebar_width_px_.store(std::clamp(std::round(sw), ui::kSidebarMinW, ui::kSidebarWideMaxW),
                                 std::memory_order_relaxed);
       }
     }
@@ -14174,6 +14242,8 @@ class RtAmpPlugin final : public ui::UiHostBridge {
       dismissed_ver = dismissed_update_version_;
     }
     nlohmann::json j = {{"ui_zoom", static_cast<double>(ui_zoom_.load(std::memory_order_relaxed))},
+                        {"window_w", window_w_.load(std::memory_order_relaxed)},
+                        {"window_h", window_h_.load(std::memory_order_relaxed)},
                         {"full_rig_drop_mode",
                          static_cast<int>(full_rig_drop_mode_.load(std::memory_order_relaxed))},
                         {"tuner_live_bar_enabled",
@@ -14348,6 +14418,10 @@ class RtAmpPlugin final : public ui::UiHostBridge {
   std::array<std::atomic<double>, kParamCount> param_values_{};
   std::array<std::atomic<bool>, kParamCount> rt_param_touched_{};
   std::atomic<float> ui_zoom_{ui::kUiZoomBaseline};
+  std::atomic<uint32_t> window_w_{
+      static_cast<uint32_t>(std::lround(static_cast<double>(ui::kWinWidth) * ui::kUiZoomBaseline))};
+  std::atomic<uint32_t> window_h_{
+      static_cast<uint32_t>(std::lround(static_cast<double>(ui::kWinHeight) * ui::kUiZoomBaseline))};
   std::atomic<uint8_t> full_rig_drop_mode_{0};  // 0=Ask, 1=BlankRig, 2=AmpOnly
   bool ui_zoom_prefs_dirty_ = false;
   mutable std::atomic<bool> pending_bg_redraw_{false};
