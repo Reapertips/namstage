@@ -808,7 +808,11 @@ class MockUiBridge final : public rt_amp::ui::UiHostBridge {
   }
   void set_sidebar_width(float width_px) override {
     snap_.sidebar_width_px = std::clamp(std::round(width_px), rt_amp::ui::kSidebarMinW,
-                                        rt_amp::ui::kSidebarMaxW);
+                                        rt_amp::ui::kT3kSidebarMaxW);
+  }
+  void set_t3k_sidebar_width(float width_px) override {
+    snap_.t3k_sidebar_width_px = std::clamp(std::round(width_px), rt_amp::ui::kSidebarMinW,
+                                            rt_amp::ui::kT3kSidebarMaxW);
   }
   void set_looper_open(bool open) override { snap_.looper_open = open; }
   void set_looper_height(float height_px) override {
@@ -1798,6 +1802,24 @@ class MockUiBridge final : public rt_amp::ui::UiHostBridge {
     snap_.t3k_username.clear();
   }
   void t3k_set_auto_load(bool enabled) override { snap_.t3k_auto_load = enabled; }
+  std::string last_t3k_makes_csv;
+  std::string last_t3k_sizes_csv;
+  std::string last_t3k_arch;
+  std::string last_t3k_tags_csv;
+  bool last_t3k_calibrated = false;
+  int t3k_filter_calls = 0;
+
+  void t3k_set_search_filters(const std::string& makes_csv, const std::string& sizes_csv,
+                              const std::string& architecture, bool calibrated,
+                              const std::string& tags_csv, bool trigger_fetch) override {
+    last_t3k_makes_csv = makes_csv;
+    last_t3k_sizes_csv = sizes_csv;
+    last_t3k_arch = architecture;
+    last_t3k_calibrated = calibrated;
+    last_t3k_tags_csv = tags_csv;
+    if (trigger_fetch) ++t3k_filter_calls;
+  }
+
   void t3k_set_browse_params(uint8_t source, uint8_t gear, bool fav_only,
                              const std::string& query) override {
     snap_.t3k_source = source;
@@ -1805,6 +1827,40 @@ class MockUiBridge final : public rt_amp::ui::UiHostBridge {
     snap_.t3k_fav_only = fav_only;
     snap_.t3k_query = query;
     ++t3k_browse_calls;
+  }
+  void t3k_apply_branch_state(uint8_t source, uint8_t gear, bool fav_only,
+                              const std::string& query, const std::string& /*tags_csv*/,
+                              const std::string& format_filter,
+                              const std::string& selected_tone_id) override {
+    snap_.t3k_source = source;
+    snap_.t3k_gear = gear;
+    snap_.t3k_fav_only = fav_only;
+    snap_.t3k_query = query;
+    snap_.t3k_format_filter = format_filter;
+    snap_.t3k_selected_tone_id = selected_tone_id;
+    ++t3k_browse_calls;
+  }
+  void t3k_fetch_spotlight_pack(const std::string& tone_id, const std::string& active_model_id,
+                                const std::string& title, const std::string& creator,
+                                const std::string& gear, const std::string& format,
+                                const std::string& thumbnail_url) override {
+    snap_.t3k_spotlight_pack_active_model_id = active_model_id;
+    snap_.t3k_spotlight_pack_loading = false;
+    snap_.t3k_spotlight_pack_error.clear();
+    for (const auto& it : snap_.t3k_items) {
+      if (it.id == tone_id) {
+        snap_.t3k_spotlight_pack = it;
+        return;
+      }
+    }
+    rt_amp::assets::Tone3000ToneItem pack{};
+    pack.id = tone_id;
+    pack.title = title;
+    pack.creator = creator;
+    pack.gear = gear;
+    pack.format = format;
+    pack.thumbnail_url = thumbnail_url;
+    snap_.t3k_spotlight_pack = std::move(pack);
   }
   void t3k_load_more() override { ++t3k_load_more_calls; }
   void t3k_refresh_catalog() override { ++t3k_refresh_calls; }
@@ -5538,12 +5594,16 @@ int main(int argc, char** argv) {
 
     rt_amp::ui::UiRenderer ui(&bridge);
     ui.sync_from_bridge();
+    // Verify independent default sidebar widths: Presets = 259px (original), Tone3000 = 356px
+    ui.set_sidebar_tab(rt_amp::ui::SidebarTab::kPresets);
+    CHECK(std::abs(ui.layout().sidebar_rect.w - s.sidebar_width_px) < 1.5f);
     ui.set_sidebar_tab(rt_amp::ui::SidebarTab::kTone3000);
+    CHECK(std::abs(ui.layout().sidebar_rect.w - rt_amp::ui::kT3kSidebarDefaultW) < 1.5f);
     ui.set_active_zone(rt_amp::ui::StageZone::kAmp);
     ui.compute_layout_only();
 
     const auto& lay = ui.layout();
-    // Verify 3-tab header, Round 2 Option A single top bar + switch button, 48px divider rows & Doubler lock
+    // Verify 3-tab header, Option C persistent vertical gear rail & zero hover '+' stack button
     CHECK(!lay.tab_presets_btn.empty() && !lay.tab_modules_btn.empty() && !lay.tab_tone3000_btn.empty());
     CHECK(!rects_overlap(lay.tab_presets_btn, lay.tab_modules_btn));
     CHECK(!rects_overlap(lay.tab_modules_btn, lay.tab_tone3000_btn));
@@ -5553,12 +5613,24 @@ int main(int argc, char** argv) {
     CHECK(lay.t3k_util_strip.empty() && lay.t3k_load_more_btn.empty());
     CHECK(!rects_overlap(lay.t3k_account_btn, lay.t3k_autoload_btn));
     CHECK(!rects_overlap(lay.t3k_search_box, lay.t3k_source_dd));
-    CHECK(!lay.t3k_gear_dd.empty());
-    CHECK(!rects_overlap(lay.t3k_gear_dd, lay.t3k_search_box));
+    CHECK(!lay.t3k_rail_rect.empty());
+    CHECK(lay.t3k_rail_btns.size() == 8u);
+    CHECK(!rects_overlap(lay.t3k_rail_rect, lay.t3k_search_box));
+    CHECK(!rects_overlap(lay.t3k_rail_rect, lay.t3k_list_rect));
+    CHECK(!rects_overlap(lay.t3k_rail_rect, lay.t3k_footer_rect));
+    for (size_t ri = 0; ri < lay.t3k_rail_btns.size(); ++ri) {
+      CHECK(!rects_overlap(lay.t3k_rail_btns[ri].rect, lay.t3k_search_box));
+      if (ri + 1u < lay.t3k_rail_btns.size()) {
+        CHECK(!rects_overlap(lay.t3k_rail_btns[ri].rect, lay.t3k_rail_btns[ri + 1u].rect));
+      }
+    }
     CHECK(lay.t3k_cards.size() == 6u);
     CHECK(lay.t3k_cards[0].chips.size() == 3u);
-    for (size_t i = 0; i + 1u < lay.t3k_cards.size(); ++i) {
-      CHECK(!rects_overlap(lay.t3k_cards[i].rect, lay.t3k_cards[i + 1u].rect));
+    for (size_t i = 0; i < lay.t3k_cards.size(); ++i) {
+      CHECK(lay.t3k_cards[i].stack_rect.empty());
+      if (i + 1u < lay.t3k_cards.size()) {
+        CHECK(!rects_overlap(lay.t3k_cards[i].rect, lay.t3k_cards[i + 1u].rect));
+      }
     }
     CHECK(lay.t3k_blank_rig_btn.empty() && lay.t3k_explore_btn.empty());
     CHECK(!lay.preset_new_blank_btn.empty() && lay.preset_new_blank_btn.y < 34.0f);
@@ -5570,8 +5642,154 @@ int main(int argc, char** argv) {
     const fs::path v15_dir =
         fs::path("/Volumes/OTIS/Claude Outputs/Reapertips/RT Amp/ui_snapshots_v15");
     fs::create_directories(v15_dir, ec_t);
-    // Default is now List View (v1.0.6)
+    // Default is now List View (v1.0.6) + Option C Vertical Gear Rail at 356px default width
     if (!render_png(ui, v15_dir / "v106_t3k_sidebar_list_2x.png")) return false;
+
+    // Option C Audit: Independent 356px width + Persistent Vertical Rail + Target Replacement Halo + Spotlight "This Pack"
+    {
+      const auto cab_btn = ui.layout().t3k_rail_btns[3].rect;
+      ui.on_pointer_down(cab_btn.x + cab_btn.w * 0.5f, cab_btn.y + cab_btn.h * 0.5f, 1u, 0u, 1.01);
+      ui.on_pointer_up(cab_btn.x + cab_btn.w * 0.5f, cab_btn.y + cab_btn.h * 0.5f, 1u, 0u);
+      CHECK(s.t3k_gear == 4u);
+
+      const fs::path mock_nam = temp_root / "_mock_fender_optc.nam";
+      const fs::path mock_meta = temp_root / "_mock_fender_optc.nam.t3kmeta";
+      {
+        std::ofstream mf(mock_meta, std::ios::binary);
+        mf << R"({"tone_id":"t_fender","model_id":"m_clean","title":"Fender Twin Reverb 65","creator":"tone3000","gear":"amp","format":"nam","models_count":3})";
+      }
+      s.custom_amp_nam_path = mock_nam.string();
+      s.custom_amp_nam_name = "Fender Twin Reverb 65 - Clean";
+      s.amp_nam_fmt = rt_amp::dsp::NamFormat::kA2Lite;
+      s.amp_is_a2 = true;
+      s.cab_a_nam_fmt = rt_amp::dsp::NamFormat::kA2;
+      s.custom_cab_a_ir_name = "Mesa 4x12 V30 NAM.nam";
+      ui.sync_from_bridge();
+      const auto amp_btn = ui.layout().t3k_rail_btns[1].rect;
+      ui.on_pointer_down(amp_btn.x + amp_btn.w * 0.5f, amp_btn.y + amp_btn.h * 0.5f, 1u, 0u, 1.02);
+      ui.on_pointer_up(amp_btn.x + amp_btn.w * 0.5f, amp_btn.y + amp_btn.h * 0.5f, 1u, 0u);
+      CHECK(s.t3k_gear == 1u);
+      CHECK(ui.layout().t3k_expand_tab_btn.w > 60.0f);
+      // Capture 356px default Tone3000 width with Amp blue target-replacement halo + NAM A2 Lite badge
+      if (!render_png(ui, v15_dir / "v112_option_c_rail_356_2x.png")) return false;
+
+      // Test new Tone3000 Filters popover: Instrument (All|Guitar|Bass), Architecture (All|NAM A2|A2 Lite|NAM A1),
+      // Quality (Calibrated only), and contextual Make (Amp -> Bass -> Pedal) + real API parameter wiring!
+      {
+        const auto fbtn = ui.layout().t3k_filters_btn;
+        CHECK(!fbtn.empty());
+        ui.on_pointer_down(fbtn.x + fbtn.w * 0.5f, fbtn.y + fbtn.h * 0.5f, 1u, 0u, 1.021);
+        ui.on_pointer_up(fbtn.x + fbtn.w * 0.5f, fbtn.y + fbtn.h * 0.5f, 1u, 0u);
+        const auto flay = ui.layout();
+        CHECK(!flay.t3k_filters_drawer_rect.empty());
+        CHECK(flay.t3k_inst_chips.size() == 3u);
+        CHECK(flay.t3k_arch_chips.size() == 4u);
+        CHECK(!flay.t3k_qual_cal_btn.empty());
+        CHECK(flay.t3k_make_section_label == "MAKE");
+        CHECK(flay.t3k_make_chips.size() == 15u);  // Guitar Amp makes incl. EVH, ENGL, Soldano, Bogner
+        if (!render_png(ui, v15_dir / "v112_t3k_filters_amp_2x.png")) return false;
+
+        // Click "Bass" in Instrument -> switches makes to Bass brands ("MAKE · BASS") & sends tags=bass
+        const auto bass_ic = flay.t3k_inst_chips[2].rect;
+        ui.on_pointer_down(bass_ic.x + bass_ic.w * 0.5f, bass_ic.y + bass_ic.h * 0.5f, 1u, 0u, 1.022);
+        ui.on_pointer_up(bass_ic.x + bass_ic.w * 0.5f, bass_ic.y + bass_ic.h * 0.5f, 1u, 0u);
+        CHECK(bridge.last_t3k_tags_csv == "bass");
+        const auto flay_bass = ui.layout();
+        CHECK(flay_bass.t3k_make_section_label == "MAKE · BASS");
+        CHECK(flay_bass.t3k_make_chips.size() == 10u);
+        CHECK(flay_bass.t3k_make_chips[1].folder == "Ampeg");
+
+        // Click "A2 Lite", "Calibrated", and "Ampeg" -> verify exact API parameters
+        const auto a2l_c = flay_bass.t3k_arch_chips[2].rect;
+        ui.on_pointer_down(a2l_c.x + a2l_c.w * 0.5f, a2l_c.y + a2l_c.h * 0.5f, 1u, 0u, 1.023);
+        ui.on_pointer_up(a2l_c.x + a2l_c.w * 0.5f, a2l_c.y + a2l_c.h * 0.5f, 1u, 0u);
+        const auto cal_c = ui.layout().t3k_qual_cal_btn;
+        ui.on_pointer_down(cal_c.x + cal_c.w * 0.5f, cal_c.y + cal_c.h * 0.5f, 1u, 0u, 1.0235);
+        ui.on_pointer_up(cal_c.x + cal_c.w * 0.5f, cal_c.y + cal_c.h * 0.5f, 1u, 0u);
+        const auto ampeg_c = ui.layout().t3k_make_chips[1].rect;
+        ui.on_pointer_down(ampeg_c.x + ampeg_c.w * 0.5f, ampeg_c.y + ampeg_c.h * 0.5f, 1u, 0u, 1.024);
+        ui.on_pointer_up(ampeg_c.x + ampeg_c.w * 0.5f, ampeg_c.y + ampeg_c.h * 0.5f, 1u, 0u);
+        CHECK(bridge.last_t3k_arch == "2");
+        CHECK(bridge.last_t3k_sizes_csv == "lite");
+        CHECK(bridge.last_t3k_calibrated == true);
+        CHECK(bridge.last_t3k_makes_csv == "Ampeg");
+        CHECK(bridge.last_t3k_tags_csv == "bass");
+        if (!render_png(ui, v15_dir / "v112_t3k_filters_bass_2x.png")) return false;
+
+        // Reset all + close popover
+        const auto rbtn = ui.layout().t3k_filters_reset_btn;
+        CHECK(!rbtn.empty());
+        ui.on_pointer_down(rbtn.x + rbtn.w * 0.5f, rbtn.y + rbtn.h * 0.5f, 1u, 0u, 1.0245);
+        ui.on_pointer_up(rbtn.x + rbtn.w * 0.5f, rbtn.y + rbtn.h * 0.5f, 1u, 0u);
+        CHECK(bridge.last_t3k_arch.empty());
+        CHECK(bridge.last_t3k_sizes_csv.empty());
+        CHECK(bridge.last_t3k_calibrated == false);
+        CHECK(bridge.last_t3k_makes_csv.empty());
+        CHECK(bridge.last_t3k_tags_csv.empty());
+        ui.on_pointer_down(fbtn.x + fbtn.w * 0.5f, fbtn.y + fbtn.h * 0.5f, 1u, 0u, 1.0248);
+        ui.on_pointer_up(fbtn.x + fbtn.w * 0.5f, fbtn.y + fbtn.h * 0.5f, 1u, 0u);
+        CHECK(ui.layout().t3k_filters_drawer_rect.empty());
+      }
+
+      // Add & select a NAM Pedal, switch rail to Pedal (index 4), capture blue replacement halo on NAM Pedal!
+      const int32_t np_uid = bridge.add_chain_module(rt_amp::dsp::ModuleType::kNamPedal, 1);
+      CHECK(np_uid > 0);
+      const int np_idx = s.chain.find_index_by_uid(np_uid);
+      if (np_idx >= 0) {
+        s.slot_custom_paths[static_cast<size_t>(np_idx)] = "/Users/test/Centaur.nam";
+        s.slot_custom_labels[static_cast<size_t>(np_idx)] = "Centaur Overdrive";
+        s.slot_nam_fmt[static_cast<size_t>(np_idx)] = rt_amp::dsp::NamFormat::kA2;
+        s.slot_is_a2[static_cast<size_t>(np_idx)] = true;
+      }
+      const std::string prev_sel_tid = s.t3k_selected_tone_id;
+      s.t3k_selected_tone_id.clear();
+      ui.sync_from_bridge();
+      ui.set_active_zone(rt_amp::ui::StageZone::kPreFx);
+      // Click NAM Pedal tile on Signal Rail to select it
+      for (const auto& rt : ui.layout().rail_tiles) {
+        if (rt.uid == np_uid) {
+          ui.on_pointer_down(rt.rect.x + rt.rect.w * 0.5f, rt.rect.y + rt.rect.h * 0.5f, 1u, 0u, 1.025);
+          ui.on_pointer_up(rt.rect.x + rt.rect.w * 0.5f, rt.rect.y + rt.rect.h * 0.5f, 1u, 0u);
+          break;
+        }
+      }
+      const auto pedal_btn = ui.layout().t3k_rail_btns[4].rect;
+      ui.on_pointer_down(pedal_btn.x + pedal_btn.w * 0.5f, pedal_btn.y + pedal_btn.h * 0.5f, 1u, 0u, 1.028);
+      ui.on_pointer_up(pedal_btn.x + pedal_btn.w * 0.5f, pedal_btn.y + pedal_btn.h * 0.5f, 1u, 0u);
+      CHECK(s.t3k_gear == 3u);
+      if (!render_png(ui, v15_dir / "v112_t3k_replace_pedal_halo_2x.png")) return false;
+      bridge.remove_chain_module(np_uid);
+      s.t3k_selected_tone_id = prev_sel_tid;
+      ui.sync_from_bridge();
+      ui.set_active_zone(rt_amp::ui::StageZone::kAmp);
+
+      // Switch to Cab branch, then open Amp Spotlight -> opens "This Pack" without losing Cab gear!
+      ui.on_pointer_down(cab_btn.x + cab_btn.w * 0.5f, cab_btn.y + cab_btn.h * 0.5f, 1u, 0u, 1.03);
+      ui.on_pointer_up(cab_btn.x + cab_btn.w * 0.5f, cab_btn.y + cab_btn.h * 0.5f, 1u, 0u);
+      CHECK(s.t3k_gear == 4u);
+      ui.open_spotlight(rt_amp::ui::SpotlightTarget::kAmpModel, 2);
+      std::this_thread::sleep_for(std::chrono::milliseconds(210));
+      const auto lay_pack = ui.layout();
+      CHECK(!lay_pack.spotlight_pack_hero_rect.empty());
+      CHECK(lay_pack.spotlight_pack_rows.size() == 3u);
+      CHECK(!lay_pack.spotlight_pack_show_t3k_btn.empty());
+      CHECK(s.t3k_gear == 4u);
+      if (!render_png(ui, v15_dir / "v112_option_c_this_pack_2x.png")) return false;
+
+      ui.close_spotlight();
+      CHECK(s.t3k_gear == 4u);
+      s.custom_amp_nam_path.clear();
+      s.custom_amp_nam_name.clear();
+      s.amp_nam_fmt = rt_amp::dsp::NamFormat::kA2;
+      s.cab_a_nam_fmt = rt_amp::dsp::NamFormat::kNone;
+      s.custom_cab_a_ir_name.clear();
+      std::filesystem::remove(mock_meta, ec_t);
+      ui.on_pointer_down(amp_btn.x + amp_btn.w * 0.5f, amp_btn.y + amp_btn.h * 0.5f, 1u, 0u, 1.04);
+      ui.on_pointer_up(amp_btn.x + amp_btn.w * 0.5f, amp_btn.y + amp_btn.h * 0.5f, 1u, 0u);
+      s.t3k_selected_tone_id = prev_sel_tid;
+      ui.sync_from_bridge();
+      ui.compute_layout_only();
+    }
 
     // v1.0.6 Audit: Expanded List (168px thumb + Clean Top Bar with 8 inline gear tabs)
     ui.on_pointer_down(lay.t3k_expand_tab_btn.x + 14.0f, lay.t3k_expand_tab_btn.y + 10.0f, 1u, 0u, 1.05);
@@ -6967,7 +7185,7 @@ int main(int argc, char** argv) {
     ui.set_sidebar_tab(rt_amp::ui::SidebarTab::kTone3000);
     ui.compute_layout_only();
     CHECK(std::abs(ui.layout().sidebar_rect.w - 420.0f) < 1.5f);
-    CHECK(std::abs(ui.layout().t3k_list_rect.w - 420.0f) < 1.5f);
+    CHECK(std::abs((ui.layout().t3k_rail_rect.w + ui.layout().t3k_list_rect.w) - 420.0f) < 1.5f);
 
     // 2. Sidebar [- | +] density stepper: 2 -> 1 -> 0 fits >= 20 items simultaneously on 1280x880!
     ui.set_viewport_size(1280.0f, 880.0f);
@@ -6996,7 +7214,7 @@ int main(int argc, char** argv) {
 
     // 3. Sidebar Grid mode supports 1..4 columns when wide
     ui.set_viewport_size(1520.0f, 840.0f);
-    ui.set_sidebar_width_for_test(420.0f);
+    ui.set_sidebar_width_for_test(470.0f);
     ui.set_t3k_grid_view_for_test(true);
     ui.set_t3k_sb_grid_cols_for_test(2);
     ui.compute_layout_only();
@@ -7025,6 +7243,27 @@ int main(int argc, char** argv) {
     ui.on_pointer_down(sl.x + 21.0f, sl.y + sl.h * 0.5f, 1u, 0u, 2.0);
     ui.on_pointer_up(sl.x + 21.0f, sl.y + sl.h * 0.5f, 1u, 0u);
     CHECK(ui.t3k_list_density_for_test() == 0);
+
+    // 5. Perf benchmark: 100-item Tone3000 layout + 2x render latency
+    {
+      ui.set_t3k_expanded_for_test(false);
+      ui.set_sidebar_width_for_test(356.0f);
+      ui.set_t3k_grid_view_for_test(false);
+      ui.set_t3k_list_density_for_test(2);
+      auto t0 = std::chrono::steady_clock::now();
+      for (int it = 0; it < 20; ++it) ui.compute_layout_only();
+      auto t1 = std::chrono::steady_clock::now();
+      BLImage bench_img;
+      auto t2 = std::chrono::steady_clock::now();
+      for (int it = 0; it < 5; ++it) ui.render(bench_img, 2.0f);
+      auto t3 = std::chrono::steady_clock::now();
+      const double layout_ms =
+          std::chrono::duration<double, std::milli>(t1 - t0).count() / 20.0;
+      const double render_ms =
+          std::chrono::duration<double, std::milli>(t3 - t2).count() / 5.0;
+      std::printf("[PERF] 100-item T3K build_layout=%.2f ms, 2x full render=%.2f ms\n",
+                  layout_ms, render_ms);
+    }
 
     fs::remove_all(temp_root, ec_t);
     std::printf("[PASS] Wide sidebar stretch + Tone3000 List Density (20+ visible) & Expanded/Sidebar Grid levels\n");

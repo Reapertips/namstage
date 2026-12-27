@@ -33,6 +33,13 @@ class DualCab {
   static constexpr size_t kMaxIrSamples = 16384;
   static constexpr double kReaverbM18 = 0.1249036;
 
+  DualCab() {
+    // Band-limited speaker NAM captures report ~-26..-32 dB loudness on NAM's full-range sweep.
+    // Targeting -28 dB with max +6 dB boost matches standard WAV IR levels and prevents clipping.
+    nam_a_.set_loudness_target_db(-28.0, 6.0);
+    nam_b_.set_loudness_target_db(-28.0, 6.0);
+  }
+
   ~DualCab() {
     delete pending_a_.exchange(nullptr, std::memory_order_acquire);
     delete pending_b_.exchange(nullptr, std::memory_order_acquire);
@@ -57,6 +64,7 @@ class DualCab {
     low_cut_smoother_.set_tau(0.005, sample_rate_);
     hi_cut_smoother_.set_tau(0.005, sample_rate_);
     room_smoother_.set_tau(0.008, sample_rate_);
+    level_smoother_.set_tau(0.005, sample_rate_);
     setup_room_delays();
 
     if (sr_changed) {
@@ -81,9 +89,19 @@ class DualCab {
   void set_hi_cut_hz(double hz) noexcept { hi_cut_hz_ = std::clamp(hz, 4000.0, 20000.0); }
   void set_room_pct(double pct) noexcept { room_pct_ = std::clamp(pct, 0.0, 100.0); }
   double room_pct() const noexcept { return room_pct_; }
+  void set_level_db(double db) noexcept { level_db_ = std::clamp(db, -18.0, 12.0); }
+  double level_db() const noexcept { return level_db_; }
   void set_phase_b_invert(bool inv) noexcept { phase_b_invert_ = inv; }
   void set_align_enabled(bool enabled) noexcept { align_enabled_ = enabled; }
   bool align_enabled() const noexcept { return align_enabled_; }
+  NamFormat cab_a_nam_format() const noexcept {
+    return is_nam_a_.load(std::memory_order_acquire) ? nam_a_.active_model_format()
+                                                     : NamFormat::kNone;
+  }
+  NamFormat cab_b_nam_format() const noexcept {
+    return is_nam_b_.load(std::memory_order_acquire) ? nam_b_.active_model_format()
+                                                     : NamFormat::kNone;
+  }
 
   // Off-audio-thread: rebuilds loaded user IR slots when Align state changes.
   void rebuild_for_align() {
@@ -108,6 +126,7 @@ class DualCab {
     low_cut_smoother_.snap(low_cut_hz_);
     hi_cut_smoother_.snap(hi_cut_hz_);
     room_smoother_.snap(room_pct_);
+    level_smoother_.snap(db_to_linear(level_db_));
     update_tone_coeffs(low_cut_hz_, hi_cut_hz_);
   }
 
@@ -875,6 +894,33 @@ class DualCab {
       }
     }
 
+    // Auto-normalize external/Tone3000 WAV IRs by L2 energy to match the exact factory IR
+    // reference (0.18995 = -14.43 dB after REAVERB_M18), preventing +/-12 dB jumps when
+    // auditioning user or Tone3000 IRs. Factory IRs are already pre-normalized at pack time.
+    if (!raw.is_factory_mpt) {
+      constexpr double kFactoryIrTargetL2 = 0.18995;
+      double sum_sq = 0.0;
+      for (float s : ir_l) {
+        sum_sq += static_cast<double>(s) * static_cast<double>(s);
+      }
+      if (raw.channels == 2 && !ir_r.empty()) {
+        double sum_sq_r = 0.0;
+        for (float s : ir_r) {
+          sum_sq_r += static_cast<double>(s) * static_cast<double>(s);
+        }
+        sum_sq = 0.5 * (sum_sq + sum_sq_r);
+      }
+      const double cur_l2 = std::sqrt(sum_sq);
+      if (cur_l2 > 1.0e-6) {
+        const double gain_db = std::clamp(20.0 * std::log10(kFactoryIrTargetL2 / cur_l2), -24.0, 24.0);
+        const float g = static_cast<float>(db_to_linear(gain_db));
+        for (float& s : ir_l) s *= g;
+        if (raw.channels == 2 && !ir_r.empty()) {
+          for (float& s : ir_r) s *= g;
+        }
+      }
+    }
+
     auto slot = std::make_unique<CabSlot>();
     slot->is_mono = (raw.channels == 1);
     slot->ir_len = ir_l.size();
@@ -971,6 +1017,7 @@ class DualCab {
     const double target_cab_b_en = cab_b_enabled_ ? 1.0 : 0.0;
     const double target_blend = blend_pct_ * 0.01;
     const double target_phase = phase_b_invert_ ? -1.0 : 1.0;
+    const double target_level = db_to_linear(level_db_);
 
     if (is_sleeping_) {
       for (uint32_t i = 0; i < chunk; ++i) {
@@ -981,6 +1028,7 @@ class DualCab {
         low_cut_smoother_.next(low_cut_hz_);
         hi_cut_smoother_.next(hi_cut_hz_);
         room_smoother_.next(room_pct_);
+        level_smoother_.next(target_level);
         out_l[i] = static_cast<float>(raw_in_l_[i] * (1.0 - wet_mix));
         out_r[i] = static_cast<float>(raw_in_r_[i] * (1.0 - wet_mix));
       }
@@ -1088,6 +1136,7 @@ class DualCab {
       const double lc_cur = low_cut_smoother_.next(low_cut_hz_);
       const double hc_cur = hi_cut_smoother_.next(hi_cut_hz_);
       const double room_cur = room_smoother_.next(room_pct_);
+      const double level_cur = level_smoother_.next(target_level);
       if (tone_moving && (i & 31u) == 0u) {
         update_tone_coeffs(lc_cur, hc_cur);
       }
@@ -1147,8 +1196,8 @@ class DualCab {
         cab_r += rm_wet * rm_r;
       }
 
-      cab_l = sanitize_double(cab_l);
-      cab_r = sanitize_double(cab_r);
+      cab_l = sanitize_double(cab_l * level_cur);
+      cab_r = sanitize_double(cab_r * level_cur);
       if (std::abs(cab_l) >= kSleepThreshold || std::abs(cab_r) >= kSleepThreshold) {
         chunk_quiet = false;
       }
@@ -1274,6 +1323,7 @@ class DualCab {
   double low_cut_hz_ = 20.0;
   double hi_cut_hz_ = 20000.0;
   double room_pct_ = 0.0;
+  double level_db_ = 0.0;
   bool phase_b_invert_ = false;
   bool align_enabled_ = true;
   bool built_align_state_ = true;
@@ -1285,6 +1335,7 @@ class DualCab {
   OnePoleSmoother low_cut_smoother_;
   OnePoleSmoother hi_cut_smoother_;
   OnePoleSmoother room_smoother_;
+  OnePoleSmoother level_smoother_;
 
   bool lc_on_ = false;
   bool hc_on_ = false;

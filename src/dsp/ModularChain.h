@@ -1183,6 +1183,27 @@ class ModularChain {
   }
   NamAmp& amp() noexcept { return amp_; }
   const NamAmp& amp() const noexcept { return amp_; }
+  bool is_slot_nam_a2(ModuleType type, size_t inst_idx) const noexcept {
+    const NamFormat fmt = slot_nam_format(type, inst_idx);
+    return fmt == NamFormat::kA2 || fmt == NamFormat::kA2Lite;
+  }
+  NamFormat slot_nam_format(ModuleType type, size_t inst_idx) const noexcept {
+    const size_t idx = std::min(inst_idx, kMaxFxSlots - 1);
+    switch (type) {
+      case ModuleType::kAmp:
+        return amp_.active_model_format();
+      case ModuleType::kNamPedal:
+        return (nam_pedal_[idx]) ? nam_pedal_[idx]->active_nam_format() : NamFormat::kNone;
+      case ModuleType::kDrive:
+        return (drive_[idx]) ? drive_[idx]->active_nam_format() : NamFormat::kNone;
+      case ModuleType::kFuzz:
+        return (fuzz_[idx]) ? fuzz_[idx]->active_nam_format() : NamFormat::kNone;
+      case ModuleType::kComp:
+        return (comp_[idx]) ? comp_[idx]->active_nam_format() : NamFormat::kNone;
+      default:
+        return NamFormat::kNone;
+    }
+  }
   DualCab& cab() noexcept { return cab_; }
   Phaser& phaser(size_t inst = 0) noexcept {
     const size_t idx = std::min(inst, kMaxFxSlots - 1);
@@ -1398,6 +1419,7 @@ class ModularChain {
         cab_.set_low_cut_hz(s.params[slot_param::kCabLowCutHz]);
         cab_.set_hi_cut_hz(s.params[slot_param::kCabHiCutHz]);
         cab_.set_room_pct(s.params[slot_param::kCabRoom]);
+        cab_.set_level_db(s.params[slot_param::kCabLevelDb]);
         cab_.set_align_enabled(s.toggles[0]);
         cab_.set_phase_b_invert(s.toggles[1]);
         cab_.set_cab_b_enabled(s.toggles[2]);
@@ -1738,10 +1760,14 @@ class ModularChain {
                                   float* wet_r,
                                   uint32_t chunk,
                                   bool& have_parallel_pre) noexcept {
-    if (s.type == ModuleType::kDelay && s.enabled) {
-      std::memcpy(parallel_pre_l_.data(), wet_l, chunk * sizeof(float));
-      std::memcpy(parallel_pre_r_.data(), wet_r, chunk * sizeof(float));
-      have_parallel_pre = true;
+    if (s.type == ModuleType::kDelay) {
+      const uint8_t inst = slot_inst(s);
+      const bool delay_active = s.enabled || (delay_[inst] && !delay_[inst]->is_sleeping());
+      if (delay_active) {
+        std::memcpy(parallel_pre_l_.data(), wet_l, chunk * sizeof(float));
+        std::memcpy(parallel_pre_r_.data(), wet_r, chunk * sizeof(float));
+        have_parallel_pre = true;
+      }
       process_slot(s, wet_l, wet_r, chunk);
       return;
     }

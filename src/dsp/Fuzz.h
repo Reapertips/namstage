@@ -96,6 +96,24 @@ class Fuzz {
   }
   void clear_custom_nam() { custom_nam_.clear(); }
   bool has_custom_nam() const noexcept { return custom_nam_.has_model(); }
+  bool is_active_nam_a2() const noexcept {
+    if (mode_ >= 4 && custom_nam_.has_model() && (mode_ == 7 || !factory_nam_.has_model())) {
+      return custom_nam_.is_active_model_a2();
+    }
+    if (mode_ >= 4 && mode_ <= 6 && factory_nam_.has_model()) {
+      return factory_nam_.is_active_model_a2();
+    }
+    return false;
+  }
+  NamFormat active_nam_format() const noexcept {
+    if (mode_ >= 4 && custom_nam_.has_model() && (mode_ == 7 || !factory_nam_.has_model())) {
+      return custom_nam_.active_model_format();
+    }
+    if (mode_ >= 4 && mode_ <= 6 && factory_nam_.has_model()) {
+      return factory_nam_.active_model_format();
+    }
+    return NamFormat::kNone;
+  }
 
   void commit_pending_immediately() noexcept {
     custom_nam_.commit_pending_immediately();

@@ -17,6 +17,13 @@ inline constexpr size_t kMaxChainItems = kMaxFxSlots + 2;  // 32 FX + Amp + Cab
 inline constexpr size_t kMaxSlotParams = 32;
 inline constexpr size_t kMaxSlotToggles = 3;
 
+enum class NamFormat : uint8_t {
+  kNone = 0,
+  kA1 = 1,
+  kA2 = 2,
+  kA2Lite = 3,
+};
+
 enum class ModuleType : uint8_t {
   kComp = 0,
   kSwell = 1,
@@ -108,6 +115,7 @@ inline constexpr size_t kCabBlend = 0;
 inline constexpr size_t kCabLowCutHz = 1;
 inline constexpr size_t kCabHiCutHz = 2;
 inline constexpr size_t kCabRoom = 3;
+inline constexpr size_t kCabLevelDb = 4;
 // kCab toggles: [0] = Align, [1] = Phase B, [2] = Cab B Enabled
 
 // kPhaser
@@ -395,11 +403,12 @@ inline const ModuleTypeDesc& module_desc(ModuleType type) noexcept {
             0, {}, 0, {}, 0, {}, {false, false, false}, 0};
 
     // 5: Cab (Core right: Single IR by default, Cab B toggle[2]=false)
-    d[5] = {ModuleType::kCab, "cab", "Cab", ModuleCat::kCore, CardSize::kXLarge, true, false, 4, 4,
+    d[5] = {ModuleType::kCab, "cab", "Cab", ModuleCat::kCore, CardSize::kXLarge, true, false, 5, 5,
             {ModuleKnobDesc{"blend", "Mix A/B", "%", 0.0, 100.0, 35.0, true, false, 0},
              ModuleKnobDesc{"lowCut", "Low Cut", "Hz", 20.0, 240.0, 80.0, false, true, 0},
              ModuleKnobDesc{"hiCut", "Hi Cut", "kHz", 4000.0, 20000.0, 9500.0, false, true, 1},
-             ModuleKnobDesc{"room", "Room", "%", 0.0, 100.0, 14.0, false, false, 0}},
+             ModuleKnobDesc{"room", "Room", "%", 0.0, 100.0, 14.0, false, false, 0},
+             ModuleKnobDesc{"level", "Level", "dB", -18.0, 12.0, 0.0, true, false, 1}},
             0, {}, 0, {}, 3, {"Align", "Phase B", "Cab B"}, {true, false, false}, 0};
 
     // 6: Phaser (Pre-Amp by default; 5 curated modes + 4-Stg | 6-Stg | 12-Stg | Vibe, Sync OFF default, Mix 85%)

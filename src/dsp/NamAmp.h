@@ -2,6 +2,7 @@
 
 #include "assets/FactoryAssets.h"
 #include "dsp/Biquad.h"
+#include "dsp/NamSlot.h"
 #include "dsp/NamActivationInit.h"
 #include "dsp/NamResampler.h"
 
@@ -120,8 +121,13 @@ class NamAmp {
         return false;
       }
       pair->cached_prewarm = supports_cached_prewarm(cfg_l);
+      pair->format = NamSlot::detect_nam_format(cfg_l);
+      pair->is_a2 = (pair->format == NamFormat::kA2 || pair->format == NamFormat::kA2Lite);
       pair->input_gain_comp = compute_input_level_comp(*pair->left);
-      pair->output_gain_comp = compute_level_comp(*pair->left);
+      // External/Tone3000 NAM amps target -10.5 dB loudness (matching calibrated factory amps
+      // while keeping clean transient peaks below 0 dBFS) with +36 dB boost headroom so quiet
+      // clean captures (e.g. -45 dB metadata) still match factory loudness automatically.
+      pair->output_gain_comp = compute_level_comp(*pair->left, -10.5, 36.0);
       configure_pair(*pair, sample_rate_);
       publish_model(pair.release());
       return true;
@@ -145,8 +151,13 @@ class NamAmp {
         return false;
       }
       pair->cached_prewarm = supports_cached_prewarm(cfg_l);
+      pair->format = NamSlot::detect_nam_format(cfg_l);
+      pair->is_a2 = (pair->format == NamFormat::kA2 || pair->format == NamFormat::kA2Lite);
       pair->input_gain_comp = compute_input_level_comp(*pair->left);
-      pair->output_gain_comp = compute_level_comp(*pair->left);
+      // External/Tone3000 NAM amps target -10.5 dB loudness (matching calibrated factory amps
+      // while keeping clean transient peaks below 0 dBFS) with +36 dB boost headroom so quiet
+      // clean captures (e.g. -45 dB metadata) still match factory loudness automatically.
+      pair->output_gain_comp = compute_level_comp(*pair->left, -10.5, 36.0);
       configure_pair(*pair, sample_rate_);
       publish_model(pair.release());
       return true;
@@ -186,6 +197,8 @@ class NamAmp {
         return false;
       }
       pair->cached_prewarm = true;
+      pair->format = NamSlot::detect_nam_format(data_l);
+      pair->is_a2 = (pair->format == NamFormat::kA2 || pair->format == NamFormat::kA2Lite);
       pair->input_gain_comp = db_to_linear(desc.input_trim_db);
       pair->output_gain_comp =
           compute_level_comp(*pair->left) * db_to_linear(desc.output_trim_db);
@@ -216,6 +229,11 @@ class NamAmp {
     }
     has_active_model_.store(active_model_ && active_model_->left != nullptr,
                             std::memory_order_release);
+    active_model_is_a2_.store(active_model_ && active_model_->left != nullptr && active_model_->is_a2,
+                              std::memory_order_release);
+    active_model_format_.store(
+        (active_model_ && active_model_->left != nullptr) ? active_model_->format : NamFormat::kNone,
+        std::memory_order_release);
     active_latency_.store(active_model_ ? active_model_->resampler.latency_samples() : 0u,
                           std::memory_order_relaxed);
     retired_.drain();
@@ -255,6 +273,12 @@ class NamAmp {
   }
 
   bool has_model() const noexcept { return has_active_model_.load(std::memory_order_acquire); }
+  bool is_active_model_a2() const noexcept {
+    return active_model_is_a2_.load(std::memory_order_acquire);
+  }
+  NamFormat active_model_format() const noexcept {
+    return active_model_format_.load(std::memory_order_acquire);
+  }
   bool is_mono_active() const noexcept { return mono_mode_; }
   bool is_sleeping() const noexcept { return is_sleeping_; }
   uint32_t latency_samples() const noexcept {
@@ -335,10 +359,44 @@ class NamAmp {
     double dc_offset = 0.0;
     double model_sr = 48000.0;
     bool cached_prewarm = false;
+    bool is_a2 = false;
+    NamFormat format = NamFormat::kNone;
     bool left_dirty = false;
     bool right_dirty = false;
     NamResamplerPair resampler;
   };
+
+  static bool is_nam_a2_data(const nam::dspData& data) noexcept {
+    if (data.architecture == "SlimmableContainer") {
+      return true;
+    }
+    int major = 0;
+    int minor = 0;
+    size_t pos = 0;
+    while (pos < data.version.size() && data.version[pos] >= '0' && data.version[pos] <= '9') {
+      major = major * 10 + (data.version[pos++] - '0');
+    }
+    if (pos < data.version.size() && data.version[pos] == '.') {
+      ++pos;
+      while (pos < data.version.size() && data.version[pos] >= '0' && data.version[pos] <= '9') {
+        minor = minor * 10 + (data.version[pos++] - '0');
+      }
+      if (major > 0 || minor >= 6) {
+        return true;
+      }
+    }
+    if (data.config.is_object()) {
+      const auto layers_it = data.config.find("layers");
+      if (layers_it != data.config.end() && layers_it->is_array() && !layers_it->empty() &&
+          (*layers_it)[0].is_object()) {
+        const auto& l0 = (*layers_it)[0];
+        if (l0.contains("slimmable") || l0.contains("head1x1") || l0.contains("gating_mode")) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
 
   static bool supports_cached_prewarm(const nam::dspData& data) noexcept {
     if (data.architecture != "WaveNet") {
@@ -469,17 +527,24 @@ class NamAmp {
     return 1.0;
   }
 
-  static double compute_level_comp(nam::DSP& dsp) noexcept {
+  static double compute_level_comp(nam::DSP& dsp,
+                                   double target_db = -18.0,
+                                   double max_boost_db = 24.0) noexcept {
     if (dsp.HasLoudness()) {
       const double l_db = dsp.GetLoudness();
       if (std::isfinite(l_db)) {
-        return db_to_linear(std::clamp(-18.0 - l_db, -24.0, 24.0));
+        return db_to_linear(std::clamp(target_db - l_db, -24.0, max_boost_db));
       }
     }
     return 1.0;
   }
 
   void publish_model(ModelPair* next) noexcept {
+    active_model_is_a2_.store(next && next->left != nullptr && next->is_a2,
+                              std::memory_order_release);
+    active_model_format_.store(
+        (next && next->left != nullptr) ? next->format : NamFormat::kNone,
+        std::memory_order_release);
     ModelPair* prev = pending_model_.exchange(next, std::memory_order_acq_rel);
     if (prev) {
       delete prev;
@@ -854,6 +919,8 @@ class NamAmp {
   uint32_t fade_pos_ = 0;
   uint32_t fade_len_ = 0;
   std::atomic<bool> has_active_model_{false};
+  std::atomic<bool> active_model_is_a2_{false};
+  std::atomic<NamFormat> active_model_format_{NamFormat::kNone};
   std::atomic<uint32_t> active_latency_{0};
   RetireRing<ModelPair, 64> retired_;
 };

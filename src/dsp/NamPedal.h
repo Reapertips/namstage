@@ -56,6 +56,8 @@ class NamPedal {
   bool load_custom_nam(const std::filesystem::path& path) { return slot_.load_from_file(path); }
   void clear_custom_nam() { slot_.clear(); }
   bool has_custom_nam() const noexcept { return slot_.has_model(); }
+  bool is_active_nam_a2() const noexcept { return slot_.is_active_model_a2(); }
+  NamFormat active_nam_format() const noexcept { return slot_.active_model_format(); }
 
   void commit_pending_immediately() noexcept { slot_.commit_pending_immediately(); }
   void promote_pending_rt_instant() noexcept { slot_.promote_pending_rt_instant(); }

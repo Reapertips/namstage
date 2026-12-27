@@ -252,10 +252,16 @@ struct UiSnapshot {
   std::string custom_cab_b_ir_path;
   std::string custom_reverb_ir_path;
   bool amp_is_full_rig = false;
+  bool amp_is_a2 = false;
+  dsp::NamFormat amp_nam_fmt = dsp::NamFormat::kNone;
+  dsp::NamFormat cab_a_nam_fmt = dsp::NamFormat::kNone;
+  dsp::NamFormat cab_b_nam_fmt = dsp::NamFormat::kNone;
 
   dsp::ModularChainSnapshot chain{};
   std::array<std::string, dsp::kMaxChainItems> slot_custom_paths{};
   std::array<std::string, dsp::kMaxChainItems> slot_custom_labels{};
+  std::array<bool, dsp::kMaxChainItems> slot_is_a2{};
+  std::array<dsp::NamFormat, dsp::kMaxChainItems> slot_nam_fmt{};
 
   // v1.7 Dual / Stereo Signal Chain & Dual Chain Mixer
   bool dual_enabled = false;
@@ -264,6 +270,8 @@ struct UiSnapshot {
   dsp::ModularChainSnapshot chain_b{};
   std::array<std::string, dsp::kMaxChainItems> slot_b_custom_paths{};
   std::array<std::string, dsp::kMaxChainItems> slot_b_custom_labels{};
+  std::array<bool, dsp::kMaxChainItems> slot_b_is_a2{};
+  std::array<dsp::NamFormat, dsp::kMaxChainItems> slot_b_nam_fmt{};
   std::string custom_b_amp_nam_name;
   std::string custom_b_cab_a_ir_name;
   std::string custom_b_cab_b_ir_name;
@@ -273,6 +281,10 @@ struct UiSnapshot {
   std::string custom_b_cab_b_ir_path;
   std::string custom_b_reverb_ir_path;
   bool amp_b_is_full_rig = false;
+  bool amp_b_is_a2 = false;
+  dsp::NamFormat amp_b_nam_fmt = dsp::NamFormat::kNone;
+  dsp::NamFormat cab_b_a_nam_fmt = dsp::NamFormat::kNone;
+  dsp::NamFormat cab_b_b_nam_fmt = dsp::NamFormat::kNone;
   std::string missing_amp_nam_path;
   std::string missing_cab_a_ir_path;
   std::string missing_cab_b_ir_path;
@@ -312,6 +324,11 @@ struct UiSnapshot {
 
   std::vector<assets::UserAssetEntry> user_nams;
   std::vector<assets::UserAssetEntry> user_irs;
+  std::vector<assets::UserFolderEntry> user_ir_folders;
+  std::vector<assets::UserFolderEntry> user_nam_folders;
+  std::string user_irs_root_dir;
+  std::string user_nams_root_dir;
+  int unstarred_t3k_count = 0;
   std::vector<std::string> asset_favorites;
   bool all_fx_temp_bypass = false;
   float ui_zoom = 1.0f;
@@ -371,7 +388,9 @@ struct UiSnapshot {
   std::string t3k_browse_error;
   std::vector<assets::Tone3000ToneItem> t3k_items;
   uint64_t t3k_items_revision = 0;
+  uint64_t t3k_spotlight_pack_revision = 0;
   uint64_t ext_fx_catalog_revision = 0;
+  uint64_t ext_fx_saved_pedals_revision = 0;
   uint64_t user_assets_revision = 0;
   std::string t3k_selected_tone_id;
   std::string t3k_active_model_id;
@@ -382,9 +401,16 @@ struct UiSnapshot {
   uint8_t t3k_last_loaded_zone = 1;  // 0=PreFx, 1=Amp, 3=Cab
   int32_t t3k_last_loaded_slot_uid = 0;
 
+  // Isolated Spotlight "This Pack" state (never disturbs Tone3000 branch browse list/scroll)
+  assets::Tone3000ToneItem t3k_spotlight_pack{};
+  std::string t3k_spotlight_pack_active_model_id;
+  bool t3k_spotlight_pack_loading = false;
+  std::string t3k_spotlight_pack_error;
+
   // v1.6 Collapsible sidebar & Signal Rail height persistence
   bool sidebar_open = true;
   float sidebar_width_px = 259.0f;
+  float t3k_sidebar_width_px = 356.0f;
   float rail_height_offset = 0.0f;
   int t3k_exp_grid_cols = 3;
   int t3k_sb_grid_cols = 2;
@@ -544,6 +570,9 @@ class UiHostBridge {
   virtual std::string presets_root_dir() const = 0;
 
   virtual bool load_custom_file(CustomSlot slot, const std::string& path) = 0;
+  virtual bool load_custom_file_in_place(CustomSlot slot, const std::string& path) {
+    return load_custom_file(slot, path);
+  }
   virtual void clear_custom_file(CustomSlot slot) = 0;
 
   // Modular Signal Chain (v0.7 + v0.8)
@@ -627,8 +656,25 @@ class UiHostBridge {
   virtual void t3k_set_auto_load(bool /*enabled*/) {}
   virtual void t3k_set_browse_params(uint8_t /*source*/, uint8_t /*gear*/, bool /*fav_only*/,
                                      const std::string& /*query*/) {}
+  virtual void t3k_apply_branch_state(uint8_t /*source*/, uint8_t /*gear*/, bool /*fav_only*/,
+                                      const std::string& /*query*/, const std::string& /*tags_csv*/,
+                                      const std::string& /*format_filter*/,
+                                      const std::string& /*selected_tone_id*/) {}
+  virtual void t3k_fetch_spotlight_pack(const std::string& /*tone_id*/,
+                                        const std::string& /*active_model_id*/,
+                                        const std::string& /*title*/,
+                                        const std::string& /*creator*/,
+                                        const std::string& /*gear*/,
+                                        const std::string& /*format*/,
+                                        const std::string& /*thumbnail_url*/) {}
   virtual void t3k_set_tags(const std::string& /*tags_csv*/) {}
   virtual void t3k_set_format_filter(const std::string& /*format_filter*/) {}
+  virtual void t3k_set_search_filters(const std::string& /*makes_csv*/,
+                                      const std::string& /*sizes_csv*/,
+                                      const std::string& /*architecture*/,
+                                      bool /*calibrated*/,
+                                      const std::string& /*tags_csv*/,
+                                      bool /*trigger_fetch*/ = true) {}
   virtual void t3k_load_more() {}
   virtual void t3k_refresh_catalog() {}
   virtual void t3k_select_tone(const std::string& /*tone_id*/, bool /*auto_load_if_enabled*/) {}
@@ -644,12 +690,32 @@ class UiHostBridge {
   virtual void t3k_cancel_download() {}
   virtual void t3k_clear_error() {}
   virtual void t3k_set_selected_slot_uid(int32_t /*slot_uid*/) {}
-  virtual void t3k_step_slot_variation(int32_t /*slot_uid*/, int /*delta*/) {}
+  virtual void t3k_step_slot_variation(int32_t /*slot_uid*/, int /*delta*/,
+                                       uint8_t /*target_kind_override*/ = 0xFFu) {}
   virtual void set_slot_color(int32_t /*slot_uid*/, uint8_t /*color_idx*/) {}
   virtual void set_slot_custom_label(int32_t /*slot_uid*/, const std::string& /*label*/) {}
 
   // Wave 3: Spotlight favorites & UI Zoom
   virtual bool toggle_asset_favorite(const std::string& /*key*/) { return false; }
+  // Asset folder & batch management + TONE3000 cache cleanup
+  virtual bool request_import_folder(bool /*is_ir*/) { return false; }
+  virtual int import_folder_path(const std::string& /*dir*/, bool /*is_ir*/) { return 0; }
+  virtual bool request_add_linked_folder(bool /*is_ir*/) { return false; }
+  virtual bool add_linked_folder_path(const std::string& /*dir*/, bool /*is_ir*/) { return false; }
+  virtual bool remove_linked_folder(const std::string& /*dir*/, bool /*is_ir*/) { return false; }
+  virtual bool create_user_asset_folder(const std::string& /*parent_dir*/,
+                                        const std::string& /*name*/,
+                                        bool /*is_ir*/,
+                                        std::string& /*out_error*/) { return false; }
+  virtual bool rename_user_asset_folder(const std::string& /*folder_path*/,
+                                        const std::string& /*new_name*/,
+                                        std::string& /*out_error*/) { return false; }
+  virtual int move_user_assets_to_folder(const std::vector<std::string>& /*paths*/,
+                                         const std::string& /*target_dir*/) { return 0; }
+  virtual int trash_user_assets_batch(const std::vector<std::string>& /*paths*/) { return 0; }
+  virtual bool trash_user_asset_folder(const std::string& /*folder_path*/,
+                                       std::string& /*out_error*/) { return false; }
+  virtual int clean_unstarred_t3k_to_cache() { return 0; }
   virtual void set_ui_zoom(float /*zoom*/) {}
   virtual void set_ui_zoom(float zoom, bool /*persist*/) { set_ui_zoom(zoom); }
   virtual void sync_ui_zoom_from_view(float /*zoom*/) {}
@@ -658,6 +724,7 @@ class UiHostBridge {
   virtual void reset_window_size() {}
   virtual void set_sidebar_open(bool /*open*/) {}
   virtual void set_sidebar_width(float /*width_px*/) {}
+  virtual void set_t3k_sidebar_width(float /*width_px*/) {}
   virtual void set_rail_height_offset(float /*offset_px*/) {}
   virtual void set_t3k_exp_grid_cols(int /*cols*/) {}
   virtual void set_t3k_sb_grid_cols(int /*cols*/) {}

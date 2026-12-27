@@ -2,6 +2,7 @@
 
 #include "assets/FactoryAssets.h"
 #include "dsp/Biquad.h"
+#include "dsp/ModularTypes.h"
 #include "dsp/NamActivationInit.h"
 #include "dsp/NamResampler.h"
 
@@ -86,8 +87,10 @@ class NamSlot {
         return false;
       }
       pair->cached_prewarm = supports_cached_prewarm(cfg_l);
+      pair->format = detect_nam_format(cfg_l);
+      pair->is_a2 = (pair->format == NamFormat::kA2 || pair->format == NamFormat::kA2Lite);
       pair->input_gain_comp = compute_input_level_comp(*pair->left);
-      pair->output_gain_comp = compute_level_comp(*pair->left);
+      pair->output_gain_comp = compute_level_comp(*pair->left, loudness_target_db_, max_loudness_boost_db_);
       configure_pair(*pair, sample_rate_);
       publish_model(pair.release());
       return true;
@@ -125,9 +128,11 @@ class NamSlot {
         return false;
       }
       pair->cached_prewarm = true;
+      pair->format = detect_nam_format(data_l);
+      pair->is_a2 = (pair->format == NamFormat::kA2 || pair->format == NamFormat::kA2Lite);
       pair->input_gain_comp = db_to_linear(input_trim_db);
       pair->output_gain_comp =
-          compute_level_comp(*pair->left) * db_to_linear(output_trim_db);
+          compute_level_comp(*pair->left, loudness_target_db_, max_loudness_boost_db_) * db_to_linear(output_trim_db);
       configure_pair(*pair, sample_rate_);
       publish_model(pair.release());
       return true;
@@ -158,6 +163,11 @@ class NamSlot {
     }
     has_active_model_.store(active_model_ && active_model_->left != nullptr,
                             std::memory_order_release);
+    active_model_is_a2_.store(active_model_ && active_model_->left != nullptr && active_model_->is_a2,
+                              std::memory_order_release);
+    active_model_format_.store(
+        (active_model_ && active_model_->left != nullptr) ? active_model_->format : NamFormat::kNone,
+        std::memory_order_release);
     active_latency_.store(active_model_ ? active_model_->resampler.latency_samples() : 0u,
                           std::memory_order_relaxed);
     retired_.drain();
@@ -175,6 +185,11 @@ class NamSlot {
       active_model_ = next;
       has_active_model_.store(active_model_ && active_model_->left != nullptr,
                               std::memory_order_release);
+      active_model_is_a2_.store(active_model_ && active_model_->left != nullptr && active_model_->is_a2,
+                                std::memory_order_release);
+      active_model_format_.store(
+          (active_model_ && active_model_->left != nullptr) ? active_model_->format : NamFormat::kNone,
+          std::memory_order_release);
       active_latency_.store(active_model_ ? active_model_->resampler.latency_samples() : 0u,
                             std::memory_order_relaxed);
       fade_pos_ = 0;
@@ -227,8 +242,86 @@ class NamSlot {
   bool normalize_enabled() const noexcept {
     return normalize_enabled_.load(std::memory_order_relaxed);
   }
+  // Configures loudness normalization target (default -18 dB / +24 dB max boost for amps;
+  // cab NAMs use -28 dB / +6 dB max boost so band-limited speaker captures match WAV IRs).
+  void set_loudness_target_db(double target_db, double max_boost_db = 24.0) noexcept {
+    loudness_target_db_ = target_db;
+    max_loudness_boost_db_ = max_boost_db;
+  }
 
   bool has_model() const noexcept { return has_active_model_.load(std::memory_order_acquire); }
+  bool is_active_model_a2() const noexcept {
+    return active_model_is_a2_.load(std::memory_order_acquire);
+  }
+  NamFormat active_model_format() const noexcept {
+    return active_model_format_.load(std::memory_order_acquire);
+  }
+
+  static NamFormat detect_nam_format(const nam::dspData& data) noexcept {
+    if (data.architecture == "SlimmableContainer") {
+      int max_ch = 0;
+      if (data.config.is_object()) {
+        const auto subs = data.config.find("submodels");
+        if (subs != data.config.end() && subs->is_array()) {
+          for (const auto& s : *subs) {
+            if (!s.is_object()) continue;
+            const auto mit = s.find("model");
+            if (mit == s.end() || !mit->is_object()) continue;
+            const auto cit = mit->find("config");
+            if (cit == mit->end() || !cit->is_object()) continue;
+            const auto lit = cit->find("layers");
+            if (lit != cit->end() && lit->is_array() && !lit->empty() && (*lit)[0].is_object()) {
+              const auto chit = (*lit)[0].find("channels");
+              if (chit != (*lit)[0].end() && chit->is_number_integer()) {
+                max_ch = std::max(max_ch, chit->get<int>());
+              }
+            }
+          }
+        }
+      }
+      return (max_ch > 0 && max_ch <= 4) ? NamFormat::kA2Lite : NamFormat::kA2;
+    }
+    bool is_a2 = false;
+    int major = 0;
+    int minor = 0;
+    size_t pos = 0;
+    while (pos < data.version.size() && data.version[pos] >= '0' && data.version[pos] <= '9') {
+      major = major * 10 + (data.version[pos++] - '0');
+    }
+    if (pos < data.version.size() && data.version[pos] == '.') {
+      ++pos;
+      while (pos < data.version.size() && data.version[pos] >= '0' && data.version[pos] <= '9') {
+        minor = minor * 10 + (data.version[pos++] - '0');
+      }
+      if (major > 0 || minor >= 6) {
+        is_a2 = true;
+      }
+    }
+    int layer_count = 0;
+    int first_layer_ch = 0;
+    if (data.config.is_object()) {
+      const auto layers_it = data.config.find("layers");
+      if (layers_it != data.config.end() && layers_it->is_array() && !layers_it->empty() &&
+          (*layers_it)[0].is_object()) {
+        layer_count = static_cast<int>(layers_it->size());
+        const auto& l0 = (*layers_it)[0];
+        if (l0.contains("slimmable") || l0.contains("head1x1") || l0.contains("gating_mode")) {
+          is_a2 = true;
+        }
+        const auto chit = l0.find("channels");
+        if (chit != l0.end() && chit->is_number_integer()) {
+          first_layer_ch = chit->get<int>();
+        }
+      }
+    }
+    if (is_a2) {
+      if (layer_count == 1 && first_layer_ch > 0 && first_layer_ch <= 4) {
+        return NamFormat::kA2Lite;
+      }
+      return NamFormat::kA2;
+    }
+    return NamFormat::kA1;
+  }
   uint32_t latency_samples() const noexcept {
     return active_latency_.load(std::memory_order_relaxed);
   }
@@ -260,10 +353,17 @@ class NamSlot {
     double dc_offset = 0.0;
     double model_sr = 48000.0;
     bool cached_prewarm = false;
+    bool is_a2 = false;
+    NamFormat format = NamFormat::kNone;
     bool left_dirty = false;
     bool right_dirty = false;
     NamResamplerPair resampler;
   };
+
+  static bool is_nam_a2_data(const nam::dspData& data) noexcept {
+    const NamFormat fmt = detect_nam_format(data);
+    return fmt == NamFormat::kA2 || fmt == NamFormat::kA2Lite;
+  }
 
   static bool supports_cached_prewarm(const nam::dspData& data) noexcept {
     if (data.architecture != "WaveNet") {
@@ -372,17 +472,24 @@ class NamSlot {
     return 1.0;
   }
 
-  static double compute_level_comp(nam::DSP& dsp) noexcept {
+  static double compute_level_comp(nam::DSP& dsp,
+                                   double target_db = -18.0,
+                                   double max_boost_db = 24.0) noexcept {
     if (dsp.HasLoudness()) {
       const double l_db = dsp.GetLoudness();
       if (std::isfinite(l_db)) {
-        return db_to_linear(std::clamp(-18.0 - l_db, -24.0, 24.0));
+        return db_to_linear(std::clamp(target_db - l_db, -24.0, max_boost_db));
       }
     }
     return 1.0;
   }
 
   void publish_model(ModelPair* next) noexcept {
+    active_model_is_a2_.store(next && next->left != nullptr && next->is_a2,
+                              std::memory_order_release);
+    active_model_format_.store(
+        (next && next->left != nullptr) ? next->format : NamFormat::kNone,
+        std::memory_order_release);
     delete pending_model_.exchange(next, std::memory_order_acq_rel);
   }
 
@@ -613,7 +720,11 @@ class NamSlot {
   uint32_t fade_pos_ = 0;
   uint32_t fade_len_ = 0;
   std::atomic<bool> normalize_enabled_{true};
+  double loudness_target_db_ = -18.0;
+  double max_loudness_boost_db_ = 24.0;
   std::atomic<bool> has_active_model_{false};
+  std::atomic<bool> active_model_is_a2_{false};
+  std::atomic<NamFormat> active_model_format_{NamFormat::kNone};
   std::atomic<uint32_t> active_latency_{0};
   RetireRing<ModelPair, 64> retired_;
 };

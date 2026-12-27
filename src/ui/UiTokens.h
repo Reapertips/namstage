@@ -29,9 +29,11 @@ inline constexpr float kUiZoomMax = 1.80f;
 
 inline constexpr float kSidebarW = 296.0f;
 inline constexpr float kSidebarDefaultW = 263.0f;
+inline constexpr float kT3kSidebarDefaultW = 356.0f;
 inline constexpr float kSidebarMinW = 205.0f;
 inline constexpr float kSidebarMaxW = 360.0f;
 inline constexpr float kSidebarWideMaxW = 480.0f;
+inline constexpr float kT3kSidebarMaxW = 1400.0f;
 inline constexpr float kSidebarSnapCloseW = 150.0f;
 inline constexpr float kPresetFontSize = 12.6f;
 inline constexpr float kPresetPadY = 3.5f;

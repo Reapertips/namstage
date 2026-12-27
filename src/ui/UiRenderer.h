@@ -188,6 +188,8 @@ enum class OverlayKind {
   kPresetToneSubmenu,
   kSidebarSectionContextMenu,
   kAssetContextMenu,
+  kAssetFolderContextMenu,
+  kAssetMoveFolderSubmenu,
   kRailTileMenu,
   kRailReplaceSubmenu,
   kExtFxColorSubmenu,
@@ -203,6 +205,8 @@ enum class OverlayKind {
   kRenameSectionModal,
   kDeleteSectionConfirmModal,
   kRenameAssetModal,
+  kNewAssetFolderModal,
+  kRenameAssetFolderModal,
   kFullRigDropModal,
   kAudioSettingsModal,
   kAudioDriverMenu,
@@ -480,6 +484,9 @@ struct UiLayout {
   UiRect t3k_source_dd;
   UiRect t3k_gear_dd;
   std::vector<UiBrowserChipHit> t3k_gear_tabs;
+  UiRect t3k_rail_rect;
+  std::vector<UiBrowserChipHit> t3k_rail_btns;
+  std::vector<uint8_t> t3k_rail_gears;
   UiRect t3k_filters_btn;
   UiRect t3k_view_grid_btn;
   UiRect t3k_view_list_btn;
@@ -504,11 +511,11 @@ struct UiLayout {
   std::vector<UiBrowserChipHit> t3k_tag_chips;
   UiRect t3k_filters_drawer_rect;
   UiRect t3k_filters_reset_btn;
-  std::vector<UiBrowserChipHit> t3k_make_chips;
+  std::vector<UiBrowserChipHit> t3k_inst_chips;
+  std::vector<UiBrowserChipHit> t3k_arch_chips;
   UiRect t3k_qual_cal_btn;
-  UiRect t3k_qual_ver_btn;
-  UiRect t3k_qual_unp_btn;
-  std::vector<UiBrowserChipHit> t3k_size_chips;
+  std::vector<UiBrowserChipHit> t3k_make_chips;
+  std::string t3k_make_section_label;
   UiRect t3k_creator_bar_rect;
   UiRect t3k_creator_clear_btn;
   UiRect t3k_list_rect;
@@ -557,6 +564,15 @@ struct UiLayout {
   UiRect spotlight_search_box;
   UiRect spotlight_search_clear_btn;
   UiRect spotlight_fav_btn;
+  UiRect spotlight_new_folder_btn;
+  UiRect spotlight_link_folder_btn;
+  UiRect spotlight_active_folder_pin_btn;
+  std::string spotlight_active_folder_dir;
+  UiRect spotlight_root_drop_hdr_rect;
+  UiRect spotlight_batch_bar;
+  UiRect spotlight_batch_move_btn;
+  UiRect spotlight_batch_trash_btn;
+  UiRect spotlight_batch_clear_btn;
   UiRect spotlight_t3k_acct_btn;
   UiRect spotlight_t3k_signin_btn;
   UiRect spotlight_t3k_source_dd;
@@ -569,15 +585,24 @@ struct UiLayout {
   UiRect spotlight_t3k_inline_signin_btn;
   UiRect spotlight_t3k_retry_btn_in_list;
   UiRect spotlight_t3k_powered_by_btn;
+  UiRect spotlight_pack_hero_rect;
+  UiRect spotlight_pack_list_rect;
+  UiRect spotlight_pack_footer_rect;
+  UiRect spotlight_pack_show_t3k_btn;
+  std::vector<T3kChipHit> spotlight_pack_rows;
   struct SpotlightRowHit {
-    int item_index = -1;     // factory index or -1 for user asset / clear
+    int item_index = -1;     // factory index or -1 for user asset / clear / folder
     bool is_user = false;
     bool is_analog = false;  // Fuzz analog modes 0..3
     bool is_clear = false;
     bool is_full_rig = false;
+    bool is_folder = false;
+    bool is_linked = false;
+    bool is_linked_root = false;
     std::string path;
     std::string label;
     std::string fav_key;
+    std::string folder_key;  // expand/collapse key when is_folder == true
     UiRect rect;
     UiRect star_rect;
   };
@@ -1056,6 +1081,8 @@ class UiRenderer {
   void set_sidebar_tab(SidebarTab tab) {
     sidebar_tab_ = tab;
     spotlight_target_ = SpotlightTarget::kNone;
+    sidebar_rendered_w_ = active_sidebar_target_w();
+    sidebar_width_anim_last_ms_ = 0u;
     build_layout();
   }
   void set_t3k_query_for_test(const std::string& q) {
@@ -1187,12 +1214,17 @@ class UiRenderer {
   }
   bool sidebar_open_for_test() const noexcept { return sidebar_open_; }
   void set_sidebar_width_for_test(float w) {
-    sidebar_width_ = std::clamp(std::round(w), kSidebarMinW, kSidebarWideMaxW);
-    last_open_sidebar_w_ = sidebar_width_;
+    const float clamped = std::clamp(std::round(w), kSidebarMinW, kSidebarWideMaxW);
+    sidebar_width_ = clamped;
+    t3k_sidebar_width_ = clamped;
+    sidebar_rendered_w_ = clamped;
+    last_open_sidebar_w_ = clamped;
     sidebar_width_pref_synced_ = true;
+    t3k_sidebar_width_pref_synced_ = true;
+    sidebar_width_anim_last_ms_ = 0u;
     build_layout();
   }
-  float sidebar_width_for_test() const noexcept { return sidebar_width_; }
+  float sidebar_width_for_test() const noexcept { return active_sidebar_target_w(); }
   void set_t3k_list_density_for_test(int density) {
     t3k_list_density_ = std::clamp(density, 0, 3);
     t3k_list_density_pref_synced_ = true;
@@ -1501,14 +1533,18 @@ class UiRenderer {
   void draw_sidebar_modules(BLContext& ctx);
   void draw_sidebar_tone3000(BLContext& ctx);
   void draw_expanded_tone3000(BLContext& ctx);
+  void draw_t3k_inspector(BLContext& ctx, bool show_footer);
   void draw_t3k_edge_expand_tab(BLContext& ctx);
   int t3k_active_filter_count() const noexcept;
   std::string t3k_effective_query() const;
+  std::string t3k_effective_tags_csv() const;
   float t3k_list_thumb_w(bool in_exp) const noexcept;
   void t3k_sync_browse_query();
+  void t3k_sync_search_filters(bool trigger_fetch = true);
   void scroll_t3k_to_selected();
   bool t3k_item_matches_local_filters(const assets::Tone3000ToneItem& item) const;
   bool t3k_chain_has_nam_pedal() const noexcept;
+  int32_t t3k_replace_target_uid() const noexcept;
   void draw_t3k_list_rows(BLContext& ctx, const UiRect& list_rect,
                           const std::vector<UiLayout::T3kCardHit>& cards,
                           const UiRect& inline_signin_btn, const UiRect& retry_btn,
@@ -1722,14 +1758,27 @@ class UiRenderer {
   bool audio_setup_first_launch_mode_ = false;
   bool first_launch_audio_checked_ = false;
   float sidebar_width_ = kSidebarDefaultW;
+  float t3k_sidebar_width_ = kT3kSidebarDefaultW;
+  float sidebar_rendered_w_ = kSidebarDefaultW;
+  uint64_t sidebar_width_anim_last_ms_ = 0;
   float last_open_sidebar_w_ = kSidebarDefaultW;
   bool sidebar_width_pref_synced_ = false;
+  bool t3k_sidebar_width_pref_synced_ = false;
   bool sidebar_dragging_ = false;
   bool sidebar_snap_closing_ = false;
+  bool sidebar_snap_expanding_ = false;
   float sidebar_drag_preview_w_ = kSidebarDefaultW;
   double last_click_sidebar_divider_time_ = -10.0;
   float sidebar_anim_t_ = 1.0f;
   uint64_t sidebar_anim_last_ms_ = 0;
+  bool layout_anim_step_ = false;
+  bool board_card_settling_ = false;
+  bool rail_tile_settling_ = false;
+  uint64_t drag_edge_scroll_last_ms_ = 0;
+
+  float active_sidebar_target_w() const noexcept {
+    return (sidebar_tab_ == SidebarTab::kTone3000) ? t3k_sidebar_width_ : sidebar_width_;
+  }
 
   float current_sidebar_layout_w() const noexcept {
     const float max_w = current_sidebar_max_w();
@@ -1739,13 +1788,62 @@ class UiRenderer {
     if (!sidebar_open_ && spotlight_target_ != SpotlightTarget::kNone) {
       return std::clamp(last_open_sidebar_w_, kSidebarMinW, max_w);
     }
-    return std::clamp(sidebar_width_, kSidebarMinW, max_w);
+    const float w = (sidebar_width_anim_last_ms_ != 0u) ? sidebar_rendered_w_
+                                                        : active_sidebar_target_w();
+    return std::clamp(w, kSidebarMinW, max_w);
   }
   uint64_t presets_callout_start_ms_ = 0;
   uint64_t last_seen_t3k_load_seq_ = 0;
   uint8_t saved_t3k_sidebar_gear_ = 0;
   bool spotlight_t3k_gear_overridden_ = false;
   uint8_t spotlight_t3k_amp_subfilter_ = 0;  // 0=All Amps, 1=Amp, 2=Amp+Cab
+
+  // Option B: Persistent per-gear Tone3000 branch sessions + Chain Sync + Spotlight "This Pack"
+  struct T3kBranchSession {
+    bool visited = false;
+    uint8_t source = 0u;
+    bool fav_only = false;
+    std::string query;
+    std::vector<std::string> selected_tags;
+    std::string format_filter;
+    std::string filter_make;
+    uint8_t filter_arch = 0u;  // 0=All, 1=NAM A2, 2=A2 Lite, 3=NAM A1
+    std::string creator_filter;
+    bool filter_calibrated = false;
+    std::string selected_tone_id;
+    float scroll_px = 0.0f;
+  };
+  std::array<T3kBranchSession, 8> t3k_branch_sessions_{};
+  uint8_t t3k_active_branch_gear_ = 0u;
+  float t3k_pending_restore_scroll_ = -1.0f;
+  uint64_t t3k_pending_restore_rev_ = 0u;
+  bool t3k_gear_menu_more_only_ = false;
+  bool spotlight_has_t3k_pack_ = false;
+  std::string spotlight_pack_tone_id_;
+  std::string spotlight_pack_model_id_;
+  std::string spotlight_pack_title_;
+  std::string spotlight_pack_creator_;
+  std::string spotlight_pack_gear_;
+  std::string spotlight_pack_format_;
+  std::string spotlight_pack_thumb_url_;
+  int spotlight_pack_meta_count_ = 0;
+
+  void save_active_t3k_branch_session() noexcept;
+  void switch_t3k_branch(uint8_t next_gear, bool force_sync = false);
+  bool branch_has_saved_session(uint8_t gear) const noexcept;
+  bool read_slot_t3k_meta(SpotlightTarget target, int32_t slot_uid,
+                          std::string& out_tone_id, std::string& out_model_id,
+                          std::string& out_title, std::string& out_creator,
+                          std::string& out_gear, std::string& out_format,
+                          std::string& out_thumb_url, int& out_models_count) const;
+  bool read_path_t3k_meta(const std::string& asset_path,
+                          std::string& out_tone_id, std::string& out_model_id,
+                          std::string& out_title, std::string& out_creator,
+                          std::string& out_gear, std::string& out_format,
+                          std::string& out_thumb_url, int& out_models_count) const;
+  static uint8_t gear_index_from_t3k_string(const std::string& gear,
+                                            const std::string& format) noexcept;
+  static uint8_t gear_index_from_module_type(dsp::ModuleType type) noexcept;
   float popover_preset_scroll_ = 0.0f;
   float popover_preset_max_scroll_ = 0.0f;
   uint64_t popover_preset_scroll_ms_ = 0;
@@ -1783,6 +1881,30 @@ class UiRenderer {
   uint64_t spotlight_open_ms_ = 0;
   float spotlight_scroll_ = 0.0f;
   float spotlight_max_scroll_ = 0.0f;
+  std::unordered_set<std::string> spotlight_expanded_folders_;
+  std::string spotlight_last_auto_expanded_path_;
+  std::vector<std::string> spotlight_all_user_paths_;
+  std::vector<std::string> spotlight_selected_paths_;
+  std::string spotlight_last_clicked_path_;
+  bool spot_drag_pending_ = false;
+  bool spot_drag_active_ = false;
+  float spot_drag_start_x_ = 0.0f;
+  float spot_drag_start_y_ = 0.0f;
+  float spot_drag_x_ = 0.0f;
+  float spot_drag_y_ = 0.0f;
+  UiLayout::SpotlightRowHit spot_drag_row_{};
+  std::vector<std::string> spot_drag_paths_;
+  std::string spot_drag_hover_dir_;
+  std::string spot_drag_hover_label_;
+  std::string context_folder_path_;
+  std::string context_folder_label_;
+  bool context_folder_is_linked_ = false;
+  bool context_folder_is_linked_root_ = false;
+  bool context_folder_is_ir_ = true;
+  std::vector<std::string> asset_move_paths_;
+  bool asset_move_is_ir_ = true;
+  std::string new_folder_parent_dir_;
+  bool new_folder_is_ir_ = true;
 
   // Presets sidebar browser state
   bool sidebar_search_open_ = false;
@@ -1813,9 +1935,10 @@ class UiRenderer {
   }
   int t3k_max_sb_grid_cols() const noexcept {
     const float sw = current_sidebar_layout_w();
-    if (sw >= 400.0f) return 4;
-    if (sw >= 305.0f) return 3;
-    return 2;
+    const float rail_w = (sw < 245.0f) ? 44.0f : 50.0f;
+    const float content_w = std::max(120.0f, sw - rail_w);
+    const float list_w = (sw >= 760.0f) ? (content_w - ((sw >= 860.0f) ? 288.0f : 272.0f)) : content_w;
+    return std::clamp(static_cast<int>(std::floor((list_w - 8.0f) / 102.0f)), 2, 8);
   }
   bool dragging_t3k_grid_size_ = false;
   float t3k_insp_scroll_ = 0.0f;
@@ -1838,12 +1961,11 @@ class UiRenderer {
   bool t3k_tags_expanded_ = false;
   std::vector<std::string> t3k_selected_tags_{};
   bool t3k_filters_open_ = false;
+  uint8_t t3k_filter_instrument_ = 0u;  // 0=All, 1=Guitar, 2=Bass (shared across gear rails)
+  uint8_t t3k_filter_arch_ = 0u;        // 0=All, 1=NAM A2, 2=A2 Lite, 3=NAM A1
   std::string t3k_filter_make_{};
   int t3k_auto_load_more_pages_ = 0;
-  std::string t3k_filter_size_{};
   bool t3k_filter_calibrated_ = false;
-  bool t3k_filter_verified_ = false;
-  bool t3k_filter_unplayed_ = false;
   std::string t3k_creator_filter_{};
   std::unordered_set<std::string> t3k_auditioned_ids_{};
   uint32_t t3k_rng_state_ = 0x5A17C3D1u;
@@ -2168,6 +2290,9 @@ class UiRenderer {
   float viewport_h_ = static_cast<float>(kWinHeight);
   float effective_ui_zoom_ = -1.0f;
   float current_sidebar_max_w() const noexcept {
+    if (sidebar_tab_ == SidebarTab::kTone3000 && spotlight_target_ == SpotlightTarget::kNone) {
+      return std::clamp(viewport_w_ - 240.0f, kSidebarMaxW, kT3kSidebarMaxW);
+    }
     return std::clamp(viewport_w_ - 680.0f, kSidebarMaxW, kSidebarWideMaxW);
   }
   bool dragging_resize_ = false;

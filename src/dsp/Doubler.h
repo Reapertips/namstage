@@ -10,10 +10,12 @@
 
 namespace rt_amp::dsp {
 
-// Zero-allocation natural human-feel stereo doubler (Neural DSP + TC Mimiq inspired).
-// Combines transient-triggered human timing randomization, Ornstein-Uhlenbeck organic
-// random-walk drift, Haas precedence stereo balance compensation, complementary micro-EQ
-// tilt, and 2-stage cascaded staggered all-pass dispersion for mono-safe width.
+// Zero-allocation natural human-feel stereo doubler (Neural DSP inspired).
+// Keeps Left 100% dry and untouched for rock-solid mono/stereo tone integrity.
+// Right uses a pure integer-sample delay with +1.3 dB Haas precedence balance,
+// transient-triggered random human timing per note via click-free 10 ms dual-tap
+// crossfades (zero pitch-bend / Doppler chirp, zero continuous chorus wobble),
+// and a subtle 40 ms per-onset pick-attack velocity ramp back to unity.
 // Placed post-ModularChain and pre-Output; auto-bypasses cleanly when off or <= 0.05 ms.
 class Doubler {
  public:
@@ -23,34 +25,19 @@ class Doubler {
   void prepare(double sample_rate) noexcept {
     sample_rate_ = std::max(8000.0, sample_rate);
     wet_smoother_.set_tau(0.004, sample_rate_);
-    delay_smoother_.set_tau(0.045, sample_rate_);
 
-    // Transient detector (1 ms fast / 25 ms slow) + 85 ms refractory cooldown + 7 ms attack dip
-    env_fast_atk_ = 1.0 - std::exp(-1.0 / std::max(1.0, 0.001 * sample_rate_));
-    env_fast_rel_ = 1.0 - std::exp(-1.0 / std::max(1.0, 0.012 * sample_rate_));
-    env_slow_atk_ = 1.0 - std::exp(-1.0 / std::max(1.0, 0.025 * sample_rate_));
-    env_slow_rel_ = 1.0 - std::exp(-1.0 / std::max(1.0, 0.060 * sample_rate_));
-    refractory_len_ = static_cast<int>(std::max(1.0, std::round(0.085 * sample_rate_)));
-    dip_decay_ = std::exp(-1.0 / std::max(1.0, 0.007 * sample_rate_));
+    // High-pass (~1.2 kHz) transient detector so pick attacks stand out even on heavily
+    // compressed high-gain amps, with 4 ms fast / 45 ms slow envelopes + 240 ms refractory
+    det_hp_coeff_ = std::exp(-kTwoPi * 1200.0 / sample_rate_);
+    env_fast_atk_ = 1.0 - std::exp(-1.0 / std::max(1.0, 0.004 * sample_rate_));
+    env_fast_rel_ = 1.0 - std::exp(-1.0 / std::max(1.0, 0.020 * sample_rate_));
+    env_slow_atk_ = 1.0 - std::exp(-1.0 / std::max(1.0, 0.045 * sample_rate_));
+    env_slow_rel_ = 1.0 - std::exp(-1.0 / std::max(1.0, 0.160 * sample_rate_));
+    refractory_len_ = static_cast<int>(std::max(1.0, std::round(0.240 * sample_rate_)));
 
-    // Ornstein-Uhlenbeck 2nd-order LP random walk (~0.8 Hz)
-    ou_coeff_ = 1.0 - std::exp(-kTwoPi * 0.8 / sample_rate_);
-
-    // Complementary two-guitar micro-EQ tilt (+0.7 dB L / -0.7 dB R @ 2600 Hz) + 6.5 kHz R air LP
-    tilt_l_c_ = BiquadCoeffs::make_peak(sample_rate_, 2600.0, 0.8, 0.7);
-    tilt_r_c_ = BiquadCoeffs::make_peak(sample_rate_, 2600.0, 0.8, -0.7);
-    air_lp_c_ = BiquadCoeffs::make_lp1(sample_rate_, std::min(6500.0, sample_rate_ * 0.42));
-
-    // Staggered 2-stage 1st-order all-pass coefficients (L: 320 & 1450 Hz, R: 580 & 2600 Hz)
-    auto make_ap1 = [this](double freq_hz) noexcept -> double {
-      const double f = std::min(freq_hz, sample_rate_ * 0.40);
-      const double t = std::tan(kPi * f / sample_rate_);
-      return (t - 1.0) / (t + 1.0);
-    };
-    ap_l1_a_ = make_ap1(320.0);
-    ap_l2_a_ = make_ap1(1450.0);
-    ap_r1_a_ = make_ap1(580.0);
-    ap_r2_a_ = make_ap1(2600.0);
+    // 10 ms linear dual-tap crossfade (zero pitch shift) + 40 ms linear pick-attack ramp
+    xfade_len_ = static_cast<int>(std::max(1.0, std::round(0.010 * sample_rate_)));
+    atk_ramp_len_ = static_cast<int>(std::max(1.0, std::round(0.040 * sample_rate_)));
 
     snap_targets();
     reset();
@@ -66,28 +53,33 @@ class Doubler {
 
   void snap_targets() noexcept {
     wet_smoother_.snap(is_active() ? 1.0 : 0.0);
-    human_factor_ = 0.86;
-    delay_smoother_.snap(spread_ms_ * human_factor_);
+    last_spread_ms_ = spread_ms_;
+    const size_t init_smp = ms_to_delay_samples(default_delay_ms(spread_ms_));
+    tap_cur_smp_ = init_smp;
+    tap_old_smp_ = init_smp;
+    tap_new_smp_ = init_smp;
+    xfade_pos_ = xfade_len_;
+    atk_ramp_pos_ = atk_ramp_len_;
+    atk_gain_start_ = 1.0;
   }
 
   void reset() noexcept {
     buf_r_.fill(0.0f);
     w_pos_ = 0u;
     prng_state_ = 0x6D2B79F5u;
+    det_hp_x1_ = 0.0;
+    det_hp_y1_ = 0.0;
     env_fast_ = 0.0;
     env_slow_ = 0.0;
     refractory_ = 0;
-    human_factor_ = 0.86;
-    dip_env_ = 0.0;
-    ou_s1_ = 0.0;
-    ou_s2_ = 0.0;
-    tilt_l_s_.reset();
-    tilt_r_s_.reset();
-    air_lp_s_.reset();
-    ap_l1_.reset();
-    ap_l2_.reset();
-    ap_r1_.reset();
-    ap_r2_.reset();
+    last_spread_ms_ = spread_ms_;
+    const size_t init_smp = ms_to_delay_samples(default_delay_ms(spread_ms_));
+    tap_cur_smp_ = init_smp;
+    tap_old_smp_ = init_smp;
+    tap_new_smp_ = init_smp;
+    xfade_pos_ = xfade_len_;
+    atk_ramp_pos_ = atk_ramp_len_;
+    atk_gain_start_ = 1.0;
   }
 
   void process(float* ch_l, float* ch_r, uint32_t nframes) noexcept {
@@ -100,72 +92,72 @@ class Doubler {
       return;
     }
 
-    const double ms_to_smp = sample_rate_ * 0.001;
-    const double max_d = static_cast<double>(kBufSize - 8u);
-    const double spread_norm = std::clamp(spread_ms_ / 20.0, 0.0, 1.0);
-    const double makeup_db = 1.6 * std::clamp(spread_ms_ / 6.0, 0.35, 1.0);
-    const double haas_l = db_to_linear(makeup_db - 0.55 * spread_norm);
-    const double haas_r = db_to_linear(makeup_db + 0.55 * spread_norm);
-    const double drift_amp_ms = 0.30 * std::clamp(spread_ms_ / 10.0, 0.15, 1.0);
-    const double dip_scale = db_to_linear(-1.5) - 1.0;
+    // Haas precedence compensation on Right only (+1.30 dB at >= 2 ms, tapered smoothly below)
+    const double haas_scale = std::clamp(spread_ms_ / 2.0, 0.0, 1.0);
+    const double haas_r = db_to_linear(1.30 * haas_scale);
+
+    // If the user moves the Spread knob appreciably while idle, crossfade cleanly to new range
+    if (active && xfade_pos_ >= xfade_len_ && std::abs(spread_ms_ - last_spread_ms_) > 0.25) {
+      last_spread_ms_ = spread_ms_;
+      trigger_tap_change(false);
+    }
+
+    const double inv_xfade = 1.0 / static_cast<double>(std::max(1, xfade_len_));
+    const double inv_atk_ramp = 1.0 / static_cast<double>(std::max(1, atk_ramp_len_));
 
     for (uint32_t i = 0; i < nframes; ++i) {
       const float in_l_f = sanitize_sample(ch_l[i]);
       const float in_r_f = sanitize_sample(ch_r[i]);
-      const double in_l = static_cast<double>(in_l_f);
       const double in_r = static_cast<double>(in_r_f);
 
       buf_r_[w_pos_] = in_r_f;
 
-      // Transient detector -> micro-timing humanization + subtle pick-click dip on R
-      const double abs_in = 0.5 * (std::abs(in_l) + std::abs(in_r));
-      env_fast_ += (abs_in > env_fast_ ? env_fast_atk_ : env_fast_rel_) * (abs_in - env_fast_);
-      env_slow_ += (abs_in > env_slow_ ? env_slow_atk_ : env_slow_rel_) * (abs_in - env_slow_);
+      // High-passed transient detector -> per-note human timing + pick-attack velocity on R
+      const double mono_in = 0.5 * (static_cast<double>(in_l_f) + in_r);
+      const double hp_out = det_hp_coeff_ * (det_hp_y1_ + mono_in - det_hp_x1_);
+      det_hp_x1_ = mono_in;
+      det_hp_y1_ = hp_out;
+      const double abs_hp = std::abs(hp_out);
+      env_fast_ += (abs_hp > env_fast_ ? env_fast_atk_ : env_fast_rel_) * (abs_hp - env_fast_);
+      env_slow_ += (abs_hp > env_slow_ ? env_slow_atk_ : env_slow_rel_) * (abs_hp - env_slow_);
+
       if (refractory_ > 0) {
         --refractory_;
-      } else if (env_fast_ > 2.3 * env_slow_ && env_fast_ > 0.012) {
+      } else if (active && xfade_pos_ >= xfade_len_ &&
+                 env_fast_ > 1.38 * env_slow_ && env_fast_ > 0.008) {
         refractory_ = refractory_len_;
-        human_factor_ = 0.58 + 0.42 * next_unit_random();
-        dip_env_ = 1.0;
+        last_spread_ms_ = spread_ms_;
+        trigger_tap_change(true);
       }
 
-      // Ornstein-Uhlenbeck organic random walk (~0.8 Hz)
-      const double white = next_unit_random() * 2.0 - 1.0;
-      ou_s1_ += ou_coeff_ * (white * 3.8 - ou_s1_);
-      ou_s2_ += ou_coeff_ * (ou_s1_ - ou_s2_);
-      const double drift_ms = std::clamp(ou_s2_, -1.0, 1.0) * drift_amp_ms;
+      // Pure integer-sample delay tap(s) with 10 ms linear crossfade (zero pitch shift)
+      double del_r = 0.0;
+      if (xfade_pos_ < xfade_len_) {
+        const double t = static_cast<double>(xfade_pos_ + 1) * inv_xfade;
+        const double s_old = static_cast<double>(buf_r_[(w_pos_ - tap_old_smp_) & kBufMask]);
+        const double s_new = static_cast<double>(buf_r_[(w_pos_ - tap_new_smp_) & kBufMask]);
+        del_r = s_old + t * (s_new - s_old);
+        ++xfade_pos_;
+        if (xfade_pos_ >= xfade_len_) {
+          tap_cur_smp_ = tap_new_smp_;
+        }
+      } else {
+        del_r = static_cast<double>(buf_r_[(w_pos_ - tap_cur_smp_) & kBufMask]);
+      }
+
+      // 40 ms linear pick-attack velocity ramp back to 1.0 once crossfade completes
+      double atk_gain = 1.0;
+      if (xfade_pos_ >= xfade_len_ && atk_ramp_pos_ < atk_ramp_len_) {
+        const double u = static_cast<double>(atk_ramp_pos_) * inv_atk_ramp;
+        atk_gain = atk_gain_start_ + u * (1.0 - atk_gain_start_);
+        ++atk_ramp_pos_;
+      }
 
       const double wet = wet_smoother_.next(target_wet);
-      const double base_ms = delay_smoother_.next(spread_ms_ * human_factor_);
-      const double total_ms = std::max(0.25, base_ms + drift_ms);
-      const double delay_smp = std::clamp(total_ms * ms_to_smp, 2.0, max_d);
+      const double wet_r = del_r * haas_r * atk_gain;
 
-      const double rpos = static_cast<double>(w_pos_) - delay_smp;
-      const double rfloor = std::floor(rpos);
-      const double frac = rpos - rfloor;
-      const size_t i0 = static_cast<size_t>(static_cast<int64_t>(rfloor)) & kBufMask;
-      const size_t im1 = (i0 - 1u) & kBufMask;
-      const size_t i1 = (i0 + 1u) & kBufMask;
-      const size_t i2 = (i0 + 2u) & kBufMask;
-      const double del_r = hermite4(static_cast<double>(buf_r_[im1]),
-                                    static_cast<double>(buf_r_[i0]),
-                                    static_cast<double>(buf_r_[i1]),
-                                    static_cast<double>(buf_r_[i2]), frac);
-
-      // Complementary micro-EQ + 6.5 kHz air blend + 100% in-series 2-stage all-pass + Haas makeup
-      const double l_tilted = tilt_l_s_.process(in_l, tilt_l_c_);
-      const double l_ap = ap_l2_.process(ap_l1_.process(l_tilted, ap_l1_a_), ap_l2_a_);
-      const double wet_l = l_ap * haas_l;
-
-      const double r_dip = del_r * (1.0 + dip_scale * dip_env_);
-      dip_env_ *= dip_decay_;
-      const double r_air = air_lp_s_.process(r_dip, air_lp_c_);
-      const double r_toned = r_dip * 0.85 + r_air * 0.15;
-      const double r_tilted = tilt_r_s_.process(r_toned, tilt_r_c_);
-      const double r_ap = ap_r2_.process(ap_r1_.process(r_tilted, ap_r1_a_), ap_r2_a_);
-      const double wet_r = r_ap * haas_r;
-
-      ch_l[i] = sanitize_sample(static_cast<float>(in_l + wet * (wet_l - in_l)));
+      // Left stays 100% untouched; Right blends smoothly on enable/disable
+      ch_l[i] = in_l_f;
       ch_r[i] = sanitize_sample(static_cast<float>(in_r + wet * (wet_r - in_r)));
 
       w_pos_ = (w_pos_ + 1u) & kBufMask;
@@ -173,20 +165,46 @@ class Doubler {
   }
 
  private:
-  struct AllPass1 {
-    double x1 = 0.0;
-    double y1 = 0.0;
-    void reset() noexcept {
-      x1 = 0.0;
-      y1 = 0.0;
+  double default_delay_ms(double spread) const noexcept {
+    const double scale = std::clamp(spread / 3.0, 0.0, 1.0);
+    return std::max(0.5, spread + 4.5 * scale);
+  }
+
+  double pick_random_delay_ms() noexcept {
+    // Matches Neural DSP spread distribution: base spread + [-2.0 .. +11.5] ms human timing window
+    const double scale = std::clamp(spread_ms_ / 3.0, 0.0, 1.0);
+    const double offset_ms = (-2.0 + 13.5 * next_unit_random()) * scale;
+    const double min_ms = std::min(1.0, std::max(0.25, spread_ms_ * 0.5));
+    return std::clamp(spread_ms_ + offset_ms, min_ms, 36.0);
+  }
+
+  size_t ms_to_delay_samples(double ms) const noexcept {
+    const double max_d = static_cast<double>(kBufSize - 8u);
+    const double smp = std::clamp(std::round(ms * sample_rate_ * 0.001), 1.0, max_d);
+    return static_cast<size_t>(smp);
+  }
+
+  void trigger_tap_change(bool with_pick_variation) noexcept {
+    size_t next_smp = ms_to_delay_samples(pick_random_delay_ms());
+    // Avoid picking nearly the exact same tap twice in a row on consecutive notes
+    const size_t min_delta = static_cast<size_t>(std::max(1.0, std::round(0.0012 * sample_rate_)));
+    if (next_smp + min_delta > tap_cur_smp_ && tap_cur_smp_ + min_delta > next_smp) {
+      next_smp = ms_to_delay_samples(pick_random_delay_ms());
     }
-    double process(double x, double a) noexcept {
-      const double y = a * x + x1 - a * y1;
-      x1 = x;
-      y1 = y;
-      return y;
+    tap_old_smp_ = tap_cur_smp_;
+    tap_new_smp_ = next_smp;
+    xfade_pos_ = 0;
+
+    if (with_pick_variation) {
+      const double scale = std::clamp(spread_ms_ / 3.0, 0.0, 1.0);
+      // Random +/-22% (~+/-1.9 dB) pick-attack variation, linearly decaying back to 1.0 over 40 ms
+      atk_gain_start_ = 1.0 + (next_unit_random() * 2.0 - 1.0) * 0.22 * scale;
+      atk_ramp_pos_ = 0;
+    } else {
+      atk_gain_start_ = 1.0;
+      atk_ramp_pos_ = atk_ramp_len_;
     }
-  };
+  }
 
   double next_unit_random() noexcept {
     uint32_t x = prng_state_;
@@ -200,13 +218,26 @@ class Doubler {
   double sample_rate_ = 48000.0;
   bool enabled_ = false;
   double spread_ms_ = 6.0;
+  double last_spread_ms_ = 6.0;
 
   OnePoleSmoother wet_smoother_;
-  OnePoleSmoother delay_smoother_;
   std::array<float, kBufSize> buf_r_{};
   size_t w_pos_ = 0u;
 
+  size_t tap_cur_smp_ = 504u;
+  size_t tap_old_smp_ = 504u;
+  size_t tap_new_smp_ = 504u;
+  int xfade_pos_ = 480;
+  int xfade_len_ = 480;
+
+  double atk_gain_start_ = 1.0;
+  int atk_ramp_pos_ = 1920;
+  int atk_ramp_len_ = 1920;
+
   uint32_t prng_state_ = 0x6D2B79F5u;
+  double det_hp_coeff_ = 0.85;
+  double det_hp_x1_ = 0.0;
+  double det_hp_y1_ = 0.0;
   double env_fast_ = 0.0;
   double env_slow_ = 0.0;
   double env_fast_atk_ = 0.02;
@@ -214,30 +245,7 @@ class Doubler {
   double env_slow_atk_ = 0.001;
   double env_slow_rel_ = 0.0004;
   int refractory_ = 0;
-  int refractory_len_ = 4080;
-  double human_factor_ = 0.86;
-  double dip_env_ = 0.0;
-  double dip_decay_ = 0.997;
-
-  double ou_coeff_ = 0.0001;
-  double ou_s1_ = 0.0;
-  double ou_s2_ = 0.0;
-
-  BiquadCoeffs tilt_l_c_{};
-  BiquadCoeffs tilt_r_c_{};
-  BiquadCoeffs air_lp_c_{};
-  BiquadState tilt_l_s_{};
-  BiquadState tilt_r_s_{};
-  BiquadState air_lp_s_{};
-
-  double ap_l1_a_ = 0.0;
-  double ap_l2_a_ = 0.0;
-  double ap_r1_a_ = 0.0;
-  double ap_r2_a_ = 0.0;
-  AllPass1 ap_l1_{};
-  AllPass1 ap_l2_{};
-  AllPass1 ap_r1_{};
-  AllPass1 ap_r2_{};
+  int refractory_len_ = 8640;
 };
 
 }  // namespace rt_amp::dsp

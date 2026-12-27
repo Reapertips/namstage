@@ -5713,7 +5713,61 @@ bool test_tone3000_api_v1_embedded_browser() {
       } else if (path == "/user") {
         body = R"({"id":"u77","username":"alejandrohf95","avatar_url":"https://t.com/av.png"})";
       } else if (path.rfind("/tones/search", 0) == 0) {
-        if (path.find("query=Screamer") != std::string::npos) {
+        if (path.find("makes=Ampeg") != std::string::npos &&
+            path.find("tags=bass") != std::string::npos &&
+            path.find("architecture=2") != std::string::npos &&
+            path.find("calibrated=true") != std::string::npos &&
+            path.find("sizes=lite") != std::string::npos) {
+          nlohmann::json resp = {
+              {"data", nlohmann::json::array({
+                           {{"id", "401"},
+                            {"title", "Ampeg SVT Classic Bass"},
+                            {"creator", "basslab"},
+                            {"gear", "amp"},
+                            {"make", "Ampeg"},
+                            {"architecture", 2},
+                            {"size", "lite"},
+                            {"calibrated", true},
+                            {"is_favorited", false}},
+                       })},
+              {"pagination", {{"total", 1}, {"has_more", false}}},
+          };
+          body = resp.dump();
+        } else if (path.find("sizes=lite") != std::string::npos) {
+          // Simulate backend that indexes A2 Lite under sizes=nano -> fallback should recover it!
+          body = R"({"data":[],"pagination":{"total":0,"has_more":false}})";
+        } else if (path.find("sizes=nano") != std::string::npos &&
+                   path.find("architecture=2") != std::string::npos) {
+          nlohmann::json resp = {
+              {"data", nlohmann::json::array({
+                           {{"id", "402"},
+                            {"title", "Friedman BE A2 Nano"},
+                            {"creator", "a2lab"},
+                            {"gear", "amp"},
+                            {"architecture", 2},
+                            {"size", "nano"},
+                            {"is_favorited", false}},
+                       })},
+              {"pagination", {{"total", 1}, {"has_more", false}}},
+          };
+          body = resp.dump();
+        } else if (path.find("makes=Tech%2021") != std::string::npos) {
+          // Simulate make alias miss -> client falls back to query=Tech 21 without makes=
+          body = R"({"data":[],"pagination":{"total":0,"has_more":false}})";
+        } else if (path.find("query=Tech%2021") != std::string::npos) {
+          nlohmann::json resp = {
+              {"data", nlohmann::json::array({
+                           {{"id", "403"},
+                            {"title", "Tech 21 SansAmp Bass Driver"},
+                            {"creator", "basslab"},
+                            {"gear", "pedal"},
+                            {"architecture", 2},
+                            {"is_favorited", false}},
+                       })},
+              {"pagination", {{"total", 1}, {"has_more", false}}},
+          };
+          body = resp.dump();
+        } else if (path.find("query=Screamer") != std::string::npos) {
           nlohmann::json resp = {
               {"data", nlohmann::json::array({
                            {{"id", "102"},
@@ -5873,6 +5927,41 @@ bool test_tone3000_api_v1_embedded_browser() {
     const auto lt_p = Tone3000Client::fetch_tones(ep, "tok", Tone3000BrowseSource::kLatest,
                                                   Tone3000GearFilter::kAmpCab, "", 1, 20);
     CHECK(lt_p.items.size() == 1u && lt_p.items[0].id == "301");
+
+    // Structured Tone3000SearchFilters: makes + sizes + architecture + calibrated + tags=bass
+    {
+      Tone3000SearchFilters ef{};
+      ef.makes_csv = "Ampeg";
+      ef.sizes_csv = "lite";
+      ef.architecture = "2";
+      ef.calibrated = true;
+      const auto bass_f = Tone3000Client::fetch_tones(ep, "tok", Tone3000BrowseSource::kTrending,
+                                                      Tone3000GearFilter::kAmp, "", 1, 20, nullptr,
+                                                      "bass", "", ef);
+      CHECK(bass_f.error.empty());
+      CHECK(bass_f.items.size() == 1u && bass_f.items[0].id == "401" && bass_f.items[0].calibrated);
+    }
+    // A2 Lite sizes=lite -> sizes=nano automatic fallback
+    {
+      Tone3000SearchFilters ef{};
+      ef.sizes_csv = "lite";
+      ef.architecture = "2";
+      const auto lite_fb = Tone3000Client::fetch_tones(ep, "tok", Tone3000BrowseSource::kTrending,
+                                                       Tone3000GearFilter::kAmp, "", 1, 20, nullptr,
+                                                       "", "", ef);
+      CHECK(lite_fb.error.empty());
+      CHECK(lite_fb.items.size() == 1u && lite_fb.items[0].id == "402");
+    }
+    // Make alias fallback: makes=Tech 21 empty -> retries query=Tech 21
+    {
+      Tone3000SearchFilters ef{};
+      ef.makes_csv = "Tech 21";
+      const auto mk_fb = Tone3000Client::fetch_tones(ep, "tok", Tone3000BrowseSource::kTrending,
+                                                     Tone3000GearFilter::kPedal, "", 1, 20, nullptr,
+                                                     "", "", ef);
+      CHECK(mk_fb.error.empty());
+      CHECK(mk_fb.items.size() == 1u && mk_fb.items[0].id == "403");
+    }
   }
 
   // 6. Fetch tone models (A2 + fallback to A1)
@@ -11131,7 +11220,100 @@ bool test_delay_overhaul_phase_b() {
     CHECK(off_db > on_db + 6.0);
   }
 
-  std::printf("  [PASS] Phase B Delay Overhaul (5 distinct modes, Dual Tap 0.75x, legacy mode 5 fallback, Analog darkness, global Duck toggle)\n");
+  // 7. Regression: Tape & Analog keep L/R locked across repeats (zero cumulative Haas/flam drift)
+  for (int m : {1, 2}) {
+    const size_t n = 48000;
+    std::vector<float> in(n, 0.0f), ol(n), or_(n);
+    in[100] = 0.7f;
+    rt_amp::dsp::StereoDelay d;
+    d.prepare(kSr);
+    d.set_enabled(true);
+    d.set_mode(m);
+    d.set_sync(0);
+    d.set_time_ms(180.0);
+    d.set_feedback_pct(55.0);
+    d.set_mix_pct(100.0);
+    d.set_mod_pct(0.0);
+    d.set_ping_pong(false);
+    d.snap_targets();
+    d.process(in.data(), in.data(), ol.data(), or_.data(), static_cast<uint32_t>(n));
+    // Repeat 4 arrives near 100 + 4 * 8640 = 34660: L and R must remain sample-locked (< 8 samples diff)
+    size_t pk_l = 0, pk_r = 0;
+    float ml = 0.0f, mr = 0.0f;
+    for (size_t i = 33000; i < 36500; ++i) {
+      if (std::abs(ol[i]) > ml) { ml = std::abs(ol[i]); pk_l = i; }
+      if (std::abs(or_[i]) > mr) { mr = std::abs(or_[i]); pk_r = i; }
+    }
+    CHECK(ml > 1.0e-3f && mr > 1.0e-3f);
+    CHECK(std::abs(static_cast<int>(pk_l) - static_cast<int>(pk_r)) <= 4);
+  }
+
+  // 8. Regression: Dual Tap with dotted sync (1/8D @ 120 BPM) locks R to on-grid 1/8 (250 ms), not off-grid 9/16
+  {
+    const size_t n = 30000;
+    std::vector<float> in(n, 0.0f), ol(n), or_(n);
+    in[100] = 0.8f;
+    rt_amp::dsp::StereoDelay d;
+    d.prepare(kSr);
+    d.set_enabled(true);
+    d.set_mode(3);
+    d.set_host_bpm(120.0);
+    d.set_sync(4);  // 1/8D = 375 ms (18000 smp) -> R partner = 1/8 = 250 ms (12000 smp)
+    d.set_feedback_pct(0.0);
+    d.set_mix_pct(100.0);
+    d.set_mod_pct(0.0);
+    d.set_ping_pong(false);
+    d.set_low_cut_hz(20.0);
+    d.set_hi_cut_hz(18000.0);
+    d.snap_targets();
+    d.process(in.data(), in.data(), ol.data(), or_.data(), static_cast<uint32_t>(n));
+    size_t pk_l = 0, pk_r = 0;
+    float ml = 0.0f, mr = 0.0f;
+    for (size_t i = 1000; i < n; ++i) {
+      if (std::abs(ol[i]) > ml) { ml = std::abs(ol[i]); pk_l = i; }
+      if (std::abs(or_[i]) > mr) { mr = std::abs(or_[i]); pk_r = i; }
+    }
+    CHECK(std::abs(static_cast<int>(pk_l) - 18100) < 200);
+    CHECK(std::abs(static_cast<int>(pk_r) - 12100) < 200);
+  }
+
+  // 9. Regression: Ping-Pong has clean L/R isolation (no inverted-phase bleed) and honest feedback decay
+  {
+    const size_t n = 24000;
+    std::vector<float> in(n, 0.0f), ol(n), or_(n);
+    in[100] = 0.6f;
+    rt_amp::dsp::StereoDelay d;
+    d.prepare(kSr);
+    d.set_enabled(true);
+    d.set_mode(0);
+    d.set_sync(0);
+    d.set_time_ms(100.0);  // 4800 smp
+    d.set_feedback_pct(40.0);
+    d.set_mix_pct(35.0);
+    d.set_mod_pct(0.0);
+    d.set_ping_pong(true);
+    d.set_low_cut_hz(20.0);
+    d.set_hi_cut_hz(20000.0);
+    d.snap_targets();
+    d.process(in.data(), in.data(), ol.data(), or_.data(), static_cast<uint32_t>(n));
+    // Repeat 1 around sample 4900: Left carries echo, Right must have zero opposite-ear bleed
+    float pk1_l = 0.0f, pk1_r = 0.0f;
+    for (size_t i = 4700; i < 5100; ++i) {
+      pk1_l = std::max(pk1_l, std::abs(ol[i]));
+      pk1_r = std::max(pk1_r, std::abs(or_[i]));
+    }
+    // Repeat 2 around sample 9700: Right carries echo at ~40% of Repeat 1
+    float pk2_r = 0.0f;
+    for (size_t i = 9500; i < 9900; ++i) {
+      pk2_r = std::max(pk2_r, std::abs(or_[i]));
+    }
+    CHECK(pk1_l > 0.25f);
+    CHECK(pk1_r < 1.0e-5f);
+    const double ratio = static_cast<double>(pk2_r) / static_cast<double>(pk1_l);
+    CHECK(ratio > 0.34 && ratio < 0.45);
+  }
+
+  std::printf("  [PASS] Phase B Delay Overhaul (5 distinct modes, Dual Tap grid lock, zero L/R flam, clean Ping-Pong, Analog darkness, calibrated Duck)\n");
   return true;
 }
 
@@ -11416,6 +11598,132 @@ bool test_rotary_phase_c() {
   return true;
 }
 
+bool test_cab_level_t3k_cache_and_folders() {
+  // 1. DualCab Level knob (-18 to +12 dB) & exact dB gain law
+  {
+    rt_amp::dsp::DualCab cab;
+    cab.prepare(48000.0, 256);
+    CHECK(cab.load_ir_a_embedded(0));
+    cab.commit_pending_immediately();
+
+    auto measure_rms_db = [&](double level_db) -> double {
+      cab.set_level_db(level_db);
+      cab.snap_targets();
+      cab.reset();
+      std::vector<float> in(4096, 0.0f), out_l(4096, 0.0f), out_r(4096, 0.0f);
+      for (size_t i = 0; i < in.size(); ++i) {
+        in[i] = 0.25f * std::sin(2.0 * 3.14159265358979323846 * 440.0 * static_cast<double>(i) / 48000.0);
+      }
+      cab.process(in.data(), in.data(), out_l.data(), out_r.data(), static_cast<uint32_t>(in.size()));
+      double sum_sq = 0.0;
+      for (size_t i = 1024; i < out_l.size(); ++i) sum_sq += static_cast<double>(out_l[i]) * out_l[i];
+      return 10.0 * std::log10(std::max(1.0e-15, sum_sq / 3072.0));
+    };
+
+    const double rms_0 = measure_rms_db(0.0);
+    const double rms_m6 = measure_rms_db(-6.0);
+    const double rms_p6 = measure_rms_db(6.0);
+    CHECK(std::abs((rms_m6 - rms_0) - (-6.0)) < 0.15);
+    CHECK(std::abs((rms_p6 - rms_0) - (6.0)) < 0.15);
+  }
+
+  // 2. UserAssetLibrary: T3K _cache exclusion, promotion, clean_unstarred, gear space tag,
+  //    linked folders, folder CRUD, batch move, and subfolder-preserving import.
+  {
+    std::error_code ec;
+    const auto base = std::filesystem::temp_directory_path(ec) / "namstage_test_asset_org";
+    std::filesystem::remove_all(base, ec);
+    const auto lib_root = base / "lib";
+    const auto ext_root = base / "ext_pack";
+    std::filesystem::create_directories(ext_root / "Mixes", ec);
+    std::filesystem::create_directories(ext_root / "Mics" / "SM57", ec);
+
+    auto write_dummy = [](const std::filesystem::path& p, const std::string& content) {
+      std::filesystem::create_directories(p.parent_path());
+      std::ofstream ofs(p, std::ios::binary | std::ios::trunc);
+      ofs << content;
+    };
+
+    write_dummy(ext_root / "Mixes" / "Mix01.wav", "RIFF_MIX01");
+    write_dummy(ext_root / "Mics" / "SM57" / "57_Cap.wav", "RIFF_57");
+
+    rt_amp::assets::UserAssetLibrary lib;
+    lib.set_root_dir_override(lib_root);
+
+    const auto cached_ir = lib.tone3000_cache_dir() / "AuditionCab.wav";
+    write_dummy(cached_ir, "RIFF_CACHED");
+    write_dummy(lib.tone3000_cache_dir() / "AuditionCab.wav.t3kmeta", R"({"gear":"cab","tone_id":"123"})");
+
+    const auto perm_space = lib.tone3000_dir() / "PlateReverb.wav";
+    write_dummy(perm_space, "RIFF_PLATE");
+    write_dummy(lib.tone3000_dir() / "PlateReverb.wav.t3kmeta", R"({"gear":"space","tone_id":"456"})");
+
+    const auto perm_cab = lib.tone3000_dir() / "Mesa412.wav";
+    write_dummy(perm_cab, "RIFF_MESA");
+    write_dummy(lib.tone3000_dir() / "Mesa412.wav.t3kmeta", R"({"gear":"cab","tone_id":"789"})");
+
+    lib.rescan();
+    CHECK(lib.user_irs().size() == 2u);
+    bool saw_space = false, saw_cab = false;
+    for (const auto& u : lib.user_irs()) {
+      if (u.display_name == "PlateReverb") { CHECK(u.is_space_ir); saw_space = true; }
+      if (u.display_name == "Mesa412") { CHECK(!u.is_space_ir); saw_cab = true; }
+    }
+    CHECK(saw_space && saw_cab);
+
+    const std::string promoted = lib.promote_t3k_cache_file(cached_ir.string());
+    CHECK(!lib.is_t3k_cache_path(std::filesystem::path(promoted)));
+    CHECK(lib.user_irs().size() == 3u);
+
+    lib.toggle_favorite("user:" + perm_cab.string());
+    const int cleaned = lib.clean_unstarred_t3k_to_cache({});
+    CHECK(cleaned == 2);
+    CHECK(lib.user_irs().size() == 1u);
+    CHECK(lib.user_irs()[0].display_name == "Mesa412");
+
+    CHECK(lib.add_linked_folder(ext_root, true));
+    CHECK(lib.user_irs().size() == 3u);
+    bool saw_nested_rel = false;
+    for (const auto& u : lib.user_irs()) {
+      if (u.display_name == "57_Cap") {
+        CHECK(u.is_linked);
+        CHECK(u.rel_folder == "ext_pack/Mics/SM57");
+        saw_nested_rel = true;
+      }
+    }
+    CHECK(saw_nested_rel);
+    CHECK(lib.remove_linked_folder(ext_root, true));
+    CHECK(lib.user_irs().size() == 1u);
+
+    std::string created_dir, err;
+    CHECK(lib.create_folder({}, "My Pack", true, created_dir, err));
+    const auto loose_ir = lib.irs_dir() / "Loose.wav";
+    write_dummy(loose_ir, "RIFF_LOOSE");
+    lib.rescan();
+    std::vector<std::pair<std::string, std::string>> moved_pairs;
+    CHECK(lib.move_assets_to_folder({loose_ir.string()}, std::filesystem::path(created_dir), moved_pairs) == 1);
+    CHECK(moved_pairs.size() == 1u);
+    bool saw_moved = false;
+    for (const auto& u : lib.user_irs()) {
+      if (u.display_name == "Loose" && u.rel_folder == "My Pack") saw_moved = true;
+    }
+    CHECK(saw_moved);
+
+    std::string renamed_dir;
+    CHECK(lib.rename_folder(std::filesystem::path(created_dir), "Renamed Pack", renamed_dir, err));
+    bool saw_renamed = false;
+    for (const auto& u : lib.user_irs()) {
+      if (u.display_name == "Loose" && u.rel_folder == "Renamed Pack") saw_renamed = true;
+    }
+    CHECK(saw_renamed);
+
+    std::filesystem::remove_all(base, ec);
+  }
+
+  std::printf("  [PASS] Cab Level knob, T3K audition cache, gear space filter, linked folders & folder CRUD\n");
+  return true;
+}
+
 int main() {
   std::setvbuf(stdout, nullptr, _IONBF, 0);
   std::setvbuf(stderr, nullptr, _IONBF, 0);
@@ -11487,6 +11795,7 @@ int main() {
   if (!test_fast_deterministic_reset()) return 1;
   if (!test_r4_tuner_feedback_midi_regressions()) return 1;
   if (!test_rotary_phase_c()) return 1;
+  if (!test_cab_level_t3k_cache_and_folders()) return 1;
 
   std::printf("ALL V2 C++ DSP, ASSET & GUI CONTRACT TESTS PASSED!\n");
   return 0;

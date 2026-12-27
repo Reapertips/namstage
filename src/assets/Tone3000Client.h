@@ -143,6 +143,17 @@ struct Tone3000ToneItem {
   std::string license;
 };
 
+struct Tone3000SearchFilters {
+  std::string makes_csv;     // API &makes= (e.g. "Marshall", "Ampeg", "Mesa Boogie")
+  std::string sizes_csv;     // API &sizes= (e.g. "lite" for A2 Lite)
+  std::string architecture;  // API &architecture= ("", "1" for NAM A1, "2" for NAM A2)
+  bool calibrated = false;   // API &calibrated=true
+
+  bool empty() const noexcept {
+    return makes_csv.empty() && sizes_csv.empty() && architecture.empty() && !calibrated;
+  }
+};
+
 struct Tone3000BrowsePage {
   std::vector<Tone3000ToneItem> items;
   int page = 1;
@@ -238,7 +249,8 @@ class Tone3000Client {
                                         int page_size = 20,
                                         const std::atomic<bool>* cancel_flag = nullptr,
                                         const std::string& tags_csv = {},
-                                        const std::string& format_filter = {});
+                                        const std::string& format_filter = {},
+                                        const Tone3000SearchFilters& extra_filters = {});
 
   static std::vector<Tone3000ModelVariant> fetch_tone_models(
       const Tone3000Endpoints& endpoints,

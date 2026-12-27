@@ -84,6 +84,16 @@ class TightDrive {
     factory_nam_.promote_pending_rt_instant();
   }
   bool has_custom_nam() const noexcept { return custom_nam_.has_model(); }
+  bool is_active_nam_a2() const noexcept {
+    if (custom_nam_.has_model()) return custom_nam_.is_active_model_a2();
+    if (mode_ >= 5 && factory_nam_.has_model()) return factory_nam_.is_active_model_a2();
+    return false;
+  }
+  NamFormat active_nam_format() const noexcept {
+    if (custom_nam_.has_model()) return custom_nam_.active_model_format();
+    if (mode_ >= 5 && factory_nam_.has_model()) return factory_nam_.active_model_format();
+    return NamFormat::kNone;
+  }
 
   void snap_targets() noexcept {
     mix_smoother_.snap(enabled_ ? 1.0 : 0.0);
