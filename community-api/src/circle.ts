@@ -446,11 +446,11 @@ export async function handleInviteSendCode(
     return errorResponse("validation_error", "Please enter a valid email address.", 400);
   }
 
-  const emailHash = await hashWithPepper(email, env.EMAIL_HASH_PEPPER ?? "");
+  const emailHash = await hashWithPepper(`email:${email}`, env.EMAIL_HASH_PEPPER ?? "");
   const user = await env.DB.prepare(
-    "SELECT id, email, is_banned FROM users WHERE email_hash = ? LIMIT 1",
+    "SELECT id, email, is_banned FROM users WHERE email_hash = ? OR lower(email) = ? LIMIT 1",
   )
-    .bind(emailHash)
+    .bind(emailHash, email)
     .first<{ id: string; email: string; is_banned: number }>();
 
   if (!user || user.is_banned === 1) {
@@ -552,11 +552,11 @@ export async function handleInviteVerifyCode(
     .bind(now, row.id)
     .run();
 
-  const emailHash = await hashWithPepper(email, env.EMAIL_HASH_PEPPER ?? "");
+  const emailHash = await hashWithPepper(`email:${email}`, env.EMAIL_HASH_PEPPER ?? "");
   const user = await env.DB.prepare(
-    "SELECT id, is_banned FROM users WHERE email_hash = ? LIMIT 1",
+    "SELECT id, is_banned FROM users WHERE email_hash = ? OR lower(email) = ? LIMIT 1",
   )
-    .bind(emailHash)
+    .bind(emailHash, email)
     .first<{ id: string; is_banned: number }>();
   if (!user || user.is_banned === 1) {
     return errorResponse("not_found", "Account not found.", 404);

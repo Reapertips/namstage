@@ -70,17 +70,20 @@ export function buildBoardImageUrl(
   apiOrigin: string,
   rigId?: string,
   visibility?: string,
+  updatedAt?: number,
 ): string {
   if (!key) return "";
+  const vSuffix = updatedAt && updatedAt > 0 ? `?v=${updatedAt}` : "";
   if (visibility === "private" && rigId) {
-    return `${apiOrigin}/v1/rigs/${rigId}/board`;
+    return `${apiOrigin}/v1/rigs/${rigId}/board${vSuffix}`;
   }
   // key is "boards/<rig_id>.png"
-  return `${apiOrigin}/media/${key}`;
+  return `${apiOrigin}/media/${key}${vSuffix}`;
 }
 
 export function formatRigSummary(row: RigWithAuthorRow, apiOrigin: string): RigSummary {
   const visibility = row.visibility === "private" ? "private" : "public";
+  const vTs = row.updated_at > row.created_at ? row.updated_at : 0;
   return {
     id: row.id,
     slug: row.slug,
@@ -93,7 +96,7 @@ export function formatRigSummary(row: RigWithAuthorRow, apiOrigin: string): RigS
     tone3000_refs: parseJsonArray<Tone3000Ref>(row.tone3000_refs_json),
     external_plugins: parseJsonArray<ExternalPluginRef>(row.external_plugins_json),
     has_external_plugins: row.has_external_plugins === 1,
-    board_image_url: buildBoardImageUrl(row.board_image_key, apiOrigin, row.id, visibility),
+    board_image_url: buildBoardImageUrl(row.board_image_key, apiOrigin, row.id, visibility, vTs),
     visibility,
     has_bundle: Boolean(row.bundle_key && row.bundle_key.length > 0),
     is_featured: row.is_featured === 1,
@@ -627,6 +630,99 @@ export async function handleCreateRig(request: Request, env: AppEnv): Promise<Re
   return jsonResponse({ rig: formatRigDetail(created, env.API_ORIGIN) }, 201);
 }
 
+const UpdateRigSchema = z.object({
+  title: z.string().trim().min(3, "Title must be at least 3 characters.").max(60, "Title must be 60 characters or fewer.").optional(),
+  category: z.enum(["dist", "crunch", "lead", "clean", "special"]).optional(),
+  note: z.string().trim().max(500, "Note must be 500 characters or fewer.").optional(),
+  gear_meta: z.string().trim().max(80, "Gear tag must be 80 characters or fewer.").optional(),
+  tags: z.array(z.string().trim().min(1).max(24)).max(3).optional(),
+  board_image_png_b64: z.string().max(Math.ceil((MAX_BOARD_PNG_BYTES * 4) / 3) + 64).optional(),
+});
+
+export async function handleUpdateRig(
+  request: Request,
+  env: AppEnv,
+  rigId: string,
+): Promise<Response> {
+  const authCheck = await requireAuth(request, env);
+  if (!authCheck.ok) return authCheck.response;
+  const user = authCheck.auth.row;
+
+  const existing = await env.DB.prepare("SELECT * FROM rigs WHERE id = ? AND status != 'deleted'")
+    .bind(rigId)
+    .first<RigRow>();
+  if (!existing || (existing.visibility === "private" && !canAccessPrivateCircle(user))) {
+    return errorResponse("not_found", "Rig not found.", 404);
+  }
+  if (existing.author_id !== user.id && user.is_admin !== 1) {
+    return errorResponse("forbidden", "You do not have permission to edit this rig.", 403);
+  }
+
+  const read = await readJsonBodyWithLimit(request, MAX_JSON_REQUEST_BYTES);
+  if (!read.ok) {
+    return errorResponse(read.code, read.message, read.status);
+  }
+  const parsed = UpdateRigSchema.safeParse(read.data);
+  if (!parsed.success) {
+    return errorResponse("validation_error", parsed.error.issues[0]?.message ?? "Invalid rig update.", 400);
+  }
+
+  const nextTitle = parsed.data.title ?? existing.title;
+  const nextCat = parsed.data.category ?? existing.category;
+  const nextNote = parsed.data.note !== undefined ? parsed.data.note : existing.note;
+  const nextGear = parsed.data.gear_meta !== undefined ? parsed.data.gear_meta : existing.gear_meta;
+  let nextTagsJson = existing.tags_json;
+  if (parsed.data.tags !== undefined) {
+    const seen = new Set<string>();
+    const cleanTags: string[] = [];
+    for (const t of parsed.data.tags) {
+      const clean = t.trim().replace(/\s+/g, " ");
+      const k = clean.toLowerCase();
+      if (!clean || seen.has(k)) continue;
+      seen.add(k);
+      cleanTags.push(clean);
+      if (cleanTags.length >= 3) break;
+    }
+    nextTagsJson = JSON.stringify(cleanTags);
+  }
+
+  const isPrivate = existing.visibility === "private";
+  let nextBoardKey = existing.board_image_key;
+  if (parsed.data.board_image_png_b64) {
+    const cleanedB64 = parsed.data.board_image_png_b64.replace(/^data:image\/png;base64,/i, "");
+    const decoded = decodeBase64Strict(cleanedB64);
+    if (!decoded) {
+      return errorResponse("invalid_image", "board_image_png_b64 is not valid base64.", 400);
+    }
+    const pngCheck = validatePngThumbnail(decoded);
+    if (!pngCheck.ok) {
+      return errorResponse(pngCheck.code, pngCheck.message, 400);
+    }
+    nextBoardKey = isPrivate ? `private/boards/${rigId}.png` : `boards/${rigId}.png`;
+    await env.MEDIA_BUCKET.put(nextBoardKey, decoded, {
+      httpMetadata: {
+        contentType: "image/png",
+        cacheControl: isPrivate ? "private, no-store" : "public, max-age=31536000, immutable",
+      },
+    });
+  }
+
+  const now = Math.max(Math.floor(Date.now() / 1000), existing.updated_at + 1);
+  await env.DB.prepare(
+    `UPDATE rigs
+     SET title = ?, category = ?, note = ?, gear_meta = ?, tags_json = ?, board_image_key = ?, updated_at = ?
+     WHERE id = ?`,
+  )
+    .bind(nextTitle, nextCat, nextNote, nextGear, nextTagsJson, nextBoardKey, now, rigId)
+    .run();
+
+  const updated = await queryRigByIdOrSlug(env, rigId, user.id, false, isPrivate);
+  if (!updated) {
+    return errorResponse("internal_error", "Could not load updated rig.", 500);
+  }
+  return jsonResponse({ rig: formatRigDetail(updated, env.API_ORIGIN) });
+}
+
 export async function handleDeleteRig(
   request: Request,
   env: AppEnv,
@@ -639,7 +735,7 @@ export async function handleDeleteRig(
   const existing = await env.DB.prepare("SELECT * FROM rigs WHERE id = ? AND status != 'deleted'")
     .bind(rigId)
     .first<RigRow>();
-  if (!existing) {
+  if (!existing || (existing.visibility === "private" && !canAccessPrivateCircle(user))) {
     return errorResponse("not_found", "Rig not found.", 404);
   }
   if (existing.author_id !== user.id && user.is_admin !== 1) {

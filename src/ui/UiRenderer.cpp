@@ -21398,7 +21398,8 @@ void UiRenderer::draw_menu_popup(BLContext& ctx) {
     } else if (snap_.update_checking) {
       rows.push_back({"Checking for Updates...", 30, 1, false, false, false, {}});
     } else if (snap_.update_up_to_date) {
-      rows.push_back({"Up to Date (v" + snap_.plugin_version + ")", 30, 1, false, false, false, {}});
+      rows.push_back({"Up to Date (v" + snap_.plugin_version + ") \xC2\xB7 View Changes", 30, 11,
+                      false, false, false, {}});
     } else {
       rows.push_back({"Check for Updates...", 30, 1, false, false, false, {}});
     }
@@ -22066,23 +22067,27 @@ void UiRenderer::draw_modal(BLContext& ctx) {
     ctx.fill_rect(BLRect(ix + 0.5f * is, iy + 17.0f * is, 27.0f * is, 3.0f * is),
                   rgba(0xFFFFFFFFu));
 
+    const bool is_whats_new_only = !snap_.update_available;
     const float title_x = ix + 27.0f * is + 10.0f;
     const float title_cy = my + 29.0f;
-    draw_text_line(ctx, title_x, title_cy, "Update Available", 15.5f, 700, colors::kText, -1);
-    const float title_w = measure_text("Update Available", 15.5f, 700);
+    const char* hdr_title = is_whats_new_only ? "What's New" : "Update Available";
+    draw_text_line(ctx, title_x, title_cy, hdr_title, 15.5f, 700, colors::kText, -1);
+    const float title_w = measure_text(hdr_title, 15.5f, 700);
 
     const std::string ver_pill =
-        "v" + snap_.plugin_version + " \xE2\x86\x92 v" + snap_.update_latest_version;
+        is_whats_new_only
+            ? ("v" + snap_.plugin_version + " \xC2\xB7 Up to Date")
+            : ("v" + snap_.plugin_version + " \xE2\x86\x92 v" + snap_.update_latest_version);
     const float pill_w = measure_text(ver_pill.c_str(), 11.5f, 600) + 16.0f;
     const UiRect pill_r{title_x + title_w + 10.0f, my + 18.0f, pill_w, 22.0f};
     ctx.fill_round_rect(BLRoundRect(pill_r.x, pill_r.y, pill_r.w, pill_r.h, 11.0f),
-                        rgba(0x265B8DEFu));
+                        rgba(is_whats_new_only ? colors::kGreenBg : 0x265B8DEFu));
     ctx.set_stroke_width(1.0);
     ctx.stroke_round_rect(BLRoundRect(pill_r.x + 0.5f, pill_r.y + 0.5f, pill_r.w - 1.0f,
                                       pill_r.h - 1.0f, 11.0f),
-                          rgba(0x665B8DEFu));
+                          rgba(is_whats_new_only ? colors::kGreenBorder : 0x665B8DEFu));
     draw_text_line(ctx, pill_r.x + pill_r.w * 0.5f, pill_r.y + pill_r.h * 0.5f, ver_pill.c_str(),
-                   11.5f, 600, 0xFF8AB4FFu, 0);
+                   11.5f, 600, is_whats_new_only ? colors::kGreen : 0xFF8AB4FFu, 0);
 
     // Close (x) button
     layout_.modal_close_btn = {mx + mw - 38.0f, my + 16.0f, 24.0f, 24.0f};
@@ -22134,18 +22139,27 @@ void UiRenderer::draw_modal(BLContext& ctx) {
     ctx.set_stroke_width(1.2);
     ctx.stroke_circle(BLCircle(icx, icy, 6.5f), rgba(colors::kMuted));
     draw_text_line(ctx, icx, icy + 0.5f, "i", 10.0f, 700, colors::kMuted, 0);
-    draw_text_line(ctx, info_r.x + 34.0f, info_r.y + 18.0f,
+    if (is_whats_new_only) {
+      draw_text_line(ctx, info_r.x + 34.0f, info_r.y + 18.0f,
+                     "You're running the latest version of NamStage.", 12.0f, 400, colors::kSoft,
+                     -1, info_r.w - 44.0f);
+      draw_text_line(ctx, info_r.x + 34.0f, info_r.y + 35.0f,
+                     "View the full release history anytime at namstage.com/download.", 12.0f, 400,
+                     colors::kMuted, -1, info_r.w - 44.0f);
+    } else {
+      draw_text_line(ctx, info_r.x + 34.0f, info_r.y + 18.0f,
 #ifdef _WIN32
-                   "Downloads the Windows installer (Standalone, VST3 & CLAP).",
+                     "Downloads the Windows installer (Standalone, VST3 & CLAP).",
 #elif defined(__linux__)
-                   "Downloads the Linux package (Standalone, VST3 & CLAP).",
+                     "Downloads the Linux package (Standalone, VST3 & CLAP).",
 #else
-                   "Downloads the universal installer (Standalone, VST3 & CLAP).",
+                     "Downloads the universal installer (Standalone, VST3 & CLAP).",
 #endif
-                   12.0f, 400, colors::kSoft, -1, info_r.w - 44.0f);
-    draw_text_line(ctx, info_r.x + 34.0f, info_r.y + 35.0f,
-                   "Close your DAW before installing.", 12.0f, 400, colors::kMuted, -1,
-                   info_r.w - 44.0f);
+                     12.0f, 400, colors::kSoft, -1, info_r.w - 44.0f);
+      draw_text_line(ctx, info_r.x + 34.0f, info_r.y + 35.0f,
+                     "Close your DAW before installing.", 12.0f, 400, colors::kMuted, -1,
+                     info_r.w - 44.0f);
+    }
 
     draw_footer_sep(my + mh - 56.0f);
     const float foot_y = my + mh - 43.0f;
@@ -22170,8 +22184,9 @@ void UiRenderer::draw_modal(BLContext& ctx) {
     layout_.modal_cancel_btn = {mx + mw - 234.0f, foot_y, 72.0f, 30.0f};
     layout_.modal_confirm_btn = {mx + mw - 154.0f, foot_y, 134.0f, 30.0f};
 
-    draw_btn_secondary(layout_.modal_cancel_btn, "Later");
-    draw_btn_primary(layout_.modal_confirm_btn, "Download Installer");
+    draw_btn_secondary(layout_.modal_cancel_btn, is_whats_new_only ? "Close" : "Later");
+    draw_btn_primary(layout_.modal_confirm_btn,
+                     is_whats_new_only ? "Full Changelog" : "Download Installer");
     return;
   }
 
@@ -28979,7 +28994,7 @@ void UiRenderer::execute_menu_action(const UiMenuItemHit& item) {
     }
   }
   if (active_overlay_ == OverlayKind::kUiZoomMenu && item.action_kind == 30) {
-    if (item.item_index == 0) {
+    if (item.item_index == 0 || item.item_index == 11) {
       active_overlay_ = OverlayKind::kUpdateAvailableModal;
       build_layout();
       return;

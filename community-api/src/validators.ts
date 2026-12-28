@@ -230,7 +230,7 @@ export const RigCategorySchema = z.enum(["dist", "crunch", "lead", "clean", "spe
 export const RigSubmissionSchema = z.object({
   title: z.string().trim().min(3, "Title must be 3 to 60 characters.").max(60, "Title must be 3 to 60 characters."),
   category: RigCategorySchema,
-  note: z.string().trim().max(160, "Note must be 160 characters or fewer.").default(""),
+  note: z.string().trim().max(500, "Note must be 500 characters or fewer.").default(""),
   gear_meta: z.string().trim().max(80, "Gear tag must be 80 characters or fewer.").default(""),
   tags: z
     .array(

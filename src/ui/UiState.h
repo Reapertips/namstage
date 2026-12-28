@@ -990,6 +990,16 @@ class UiHostBridge {
                                              const std::string& /*note*/,
                                              const std::string& /*gear_meta*/,
                                              bool /*is_private*/ = false) {}
+  virtual void community_update_rig(const std::string& /*rig_id*/,
+                                    const std::string& /*title*/,
+                                    const std::string& /*category*/,
+                                    const std::string& /*note*/,
+                                    const std::string& /*gear_meta*/,
+                                    const std::vector<std::string>& /*tags*/,
+                                    const std::vector<uint8_t>& /*custom_cover_png*/) {}
+  virtual bool community_pick_cover_image(std::vector<uint8_t>& /*out_png_640x360*/) {
+    return false;
+  }
   virtual void community_resume_pending_t3k(bool /*load_without_amp*/) {}
   virtual bool community_copy_rig_link(const std::string& /*slug*/) { return false; }
   virtual bool community_copy_profile_link(const std::string& /*handle*/) { return false; }

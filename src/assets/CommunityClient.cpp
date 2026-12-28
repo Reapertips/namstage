@@ -1194,7 +1194,18 @@ bool CommunityClient::download_board_png_to_cache(const std::string& board_image
   std::filesystem::create_directories(cache_dir, ec);
   if (ec) return false;
 
-  const auto final_path = cache_dir / (rig_id + ".png");
+  std::string cache_stem = rig_id;
+  const size_t vpos = board_image_url.find("?v=");
+  if (vpos != std::string::npos) {
+    std::string vsuf;
+    for (size_t i = vpos + 3; i < board_image_url.size() && vsuf.size() < 16u; ++i) {
+      const char ch = board_image_url[i];
+      if (ch >= '0' && ch <= '9') vsuf.push_back(ch);
+      else break;
+    }
+    if (!vsuf.empty()) cache_stem += "_" + vsuf;
+  }
+  const auto final_path = cache_dir / (cache_stem + ".png");
   if (std::filesystem::exists(final_path, ec) && std::filesystem::file_size(final_path, ec) > 32) {
     out_path = final_path;
     return true;
@@ -1685,6 +1696,61 @@ bool CommunityClient::publish_rig(const CommunityEndpoints& endpoints,
   const auto j = nlohmann::json::parse(resp.body.begin(), resp.body.end(), nullptr, false);
   if (!j.is_object() || !j.contains("rig")) {
     if (out_error) *out_error = "Invalid publish response";
+    return false;
+  }
+  out_rig = parse_rig_item(j["rig"]);
+  return !out_rig.id.empty();
+}
+
+bool CommunityClient::update_rig(const CommunityEndpoints& endpoints,
+                                 const std::string& access_token,
+                                 const std::string& rig_id,
+                                 const std::string& title,
+                                 const std::string& category,
+                                 const std::string& note,
+                                 const std::string& gear_meta,
+                                 const std::vector<std::string>& tags,
+                                 const std::vector<uint8_t>& board_png_bytes,
+                                 CommunityRigItem& out_rig,
+                                 std::string* out_error,
+                                 const std::atomic<bool>* cancel_flag,
+                                 const CommunityHttpFn& http_override,
+                                 int* out_status_code) {
+  if (out_status_code) *out_status_code = 0;
+  if (!is_valid_rig_id(rig_id) || access_token.empty()) {
+    if (out_error) *out_error = "Invalid rig update request.";
+    return false;
+  }
+  if (title.size() < 3u || title.size() > 60u) {
+    if (out_error) *out_error = "Title must be 3 to 60 characters.";
+    return false;
+  }
+  nlohmann::json tags_arr = nlohmann::json::array();
+  for (const auto& t : tags) {
+    if (!t.empty()) tags_arr.push_back(t);
+    if (tags_arr.size() >= 3u) break;
+  }
+  nlohmann::json payload = {
+      {"title", title},
+      {"category", category.empty() ? "dist" : category},
+      {"note", note},
+      {"gear_meta", gear_meta},
+      {"tags", std::move(tags_arr)},
+  };
+  if (!board_png_bytes.empty()) {
+    payload["board_image_png_b64"] = base64_encode(board_png_bytes);
+  }
+  const auto resp = do_http("PATCH", endpoints.api_origin + "/v1/rigs/" + url_encode(rig_id),
+                            access_token, "application/json", payload.dump(), cancel_flag,
+                            http_override);
+  if (out_status_code) *out_status_code = resp.status_code;
+  if (!resp.error.empty() || resp.status_code < 200 || resp.status_code >= 300) {
+    if (out_error) *out_error = extract_api_error(resp, "Could not update rig");
+    return false;
+  }
+  const auto j = nlohmann::json::parse(resp.body.begin(), resp.body.end(), nullptr, false);
+  if (!j.is_object() || !j.contains("rig")) {
+    if (out_error) *out_error = "Invalid update response";
     return false;
   }
   out_rig = parse_rig_item(j["rig"]);

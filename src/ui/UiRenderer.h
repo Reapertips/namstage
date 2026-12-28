@@ -1482,6 +1482,34 @@ class UiRenderer {
   UiRect comm_pub_vis_public_{};
   UiRect comm_pub_vis_private_{};
   bool comm_pub_is_private_ = false;
+  std::string comm_pub_gear_;
+  UiRect comm_pub_gear_rect_{};
+  UiRect comm_pub_upload_cover_btn_{};
+  UiRect comm_pub_reset_cover_btn_{};
+  bool comm_pub_has_custom_cover_ = false;
+  // Edit Rig modal state (modal == 7)
+  bool comm_edit_rig_initialized_ = false;
+  std::string comm_edit_rig_id_;
+  std::string comm_edit_rig_title_;
+  std::string comm_edit_rig_category_;
+  std::string comm_edit_rig_note_;
+  std::string comm_edit_rig_gear_;
+  std::vector<std::string> comm_edit_rig_tags_;
+  std::vector<uint8_t> comm_edit_rig_cover_png_;
+  BLImage comm_edit_rig_preview_img_{};
+  // Right-click context menu on Community rig cards
+  bool comm_ctx_open_ = false;
+  float comm_ctx_x_ = 0.0f;
+  float comm_ctx_y_ = 0.0f;
+  assets::CommunityRigItem comm_ctx_rig_{};
+  UiRect comm_ctx_menu_rect_{};
+  struct CommCtxAction {
+    UiRect rect{};
+    std::string label;
+    int action_id = 0;  // 1=Audition, 2=Save, 3=Details, 4=Star, 5=Profile, 6=CopyLink, 7=OpenWeb, 8=Edit, 9=Delete
+    bool danger = false;
+  };
+  std::vector<CommCtxAction> comm_ctx_actions_;
   UiRect comm_share_btn_{};
   UiRect comm_account_btn_{};
   UiRect comm_account_menu_rect_{};
@@ -1491,6 +1519,7 @@ class UiRenderer {
   UiRect comm_back_btn_{};
   UiRect comm_detail_copy_btn_{};
   UiRect comm_detail_star_btn_{};
+  UiRect comm_detail_edit_btn_{};
   UiRect comm_detail_report_btn_{};
   UiRect comm_detail_web_btn_{};
   UiRect comm_detail_author_btn_{};

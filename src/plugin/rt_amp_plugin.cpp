@@ -10050,6 +10050,186 @@ class RtAmpPlugin final : public ui::UiHostBridge {
     });
   }
 
+  bool community_pick_cover_image(std::vector<uint8_t>& out_png_640x360) override {
+    out_png_640x360.clear();
+    if (!gui_view_) return false;
+    std::string chosen;
+    if (!gui_view_->open_image_dialog(chosen) || chosen.empty()) return false;
+
+    BLImage src;
+    if (src.read_from_file(chosen.c_str()) != BL_SUCCESS || src.width() <= 0 || src.height() <= 0) {
+      // Fallback: native platform transcode (e.g. WebP/HEIC on macOS)
+      std::ifstream ifs(chosen, std::ios::binary | std::ios::ate);
+      if (ifs) {
+        const auto sz = static_cast<size_t>(ifs.tellg());
+        if (sz > 0 && sz <= 16u * 1024u * 1024u) {
+          std::vector<uint8_t> raw(sz);
+          ifs.seekg(0, std::ios::beg);
+          ifs.read(reinterpret_cast<char*>(raw.data()), static_cast<std::streamsize>(sz));
+          std::vector<uint8_t> transcoded;
+          if (assets::detail::platform_transcode_image_to_png(raw, transcoded) &&
+              !transcoded.empty()) {
+            src.read_from_data(transcoded.data(), transcoded.size());
+          }
+        }
+      }
+    }
+    if (src.width() <= 0 || src.height() <= 0) {
+      std::lock_guard<std::mutex> lk(comm_mutex_);
+      comm_publish_error_ = "Could not read selected image file.";
+      request_ui_redraw();
+      return false;
+    }
+
+    const int sw = src.width();
+    const int sh = src.height();
+    constexpr int kDstW = static_cast<int>(assets::kCommunityBoardPngWidth);
+    constexpr int kDstH = static_cast<int>(assets::kCommunityBoardPngHeight);
+    const double target_aspect = static_cast<double>(kDstW) / static_cast<double>(kDstH);
+    const double src_aspect = static_cast<double>(sw) / static_cast<double>(sh);
+    int crop_w = sw;
+    int crop_h = sh;
+    if (src_aspect > target_aspect) {
+      crop_w = std::max(1, static_cast<int>(std::lround(static_cast<double>(sh) * target_aspect)));
+    } else if (src_aspect < target_aspect) {
+      crop_h = std::max(1, static_cast<int>(std::lround(static_cast<double>(sw) / target_aspect)));
+    }
+    const int sx = std::max(0, (sw - crop_w) / 2);
+    const int sy = std::max(0, (sh - crop_h) / 2);
+
+    BLImage dst(kDstW, kDstH, BL_FORMAT_PRGB32);
+    {
+      BLContext ctx(dst);
+      ctx.set_fill_style(BLRgba32(0xFF151413u));
+      ctx.fill_all();
+      ctx.blit_image(BLRect(0, 0, kDstW, kDstH), src, BLRectI(sx, sy, crop_w, crop_h));
+      ctx.end();
+    }
+    BLImageCodec codec;
+    BLArray<uint8_t> encoded;
+    if (codec.find_by_name("PNG") != BL_SUCCESS ||
+        dst.write_to_data(encoded, codec) != BL_SUCCESS || encoded.size() == 0) {
+      std::lock_guard<std::mutex> lk(comm_mutex_);
+      comm_publish_error_ = "Could not encode cover image as PNG.";
+      request_ui_redraw();
+      return false;
+    }
+    if (encoded.size() > assets::kCommunityMaxBoardPngBytes) {
+      std::lock_guard<std::mutex> lk(comm_mutex_);
+      comm_publish_error_ = "Cover image exceeds 512 KB after PNG encoding. Try a simpler image.";
+      request_ui_redraw();
+      return false;
+    }
+    out_png_640x360.assign(encoded.data(), encoded.data() + encoded.size());
+    {
+      std::lock_guard<std::mutex> lk(comm_mutex_);
+      comm_publish_error_.clear();
+    }
+    return true;
+  }
+
+  void community_update_rig(const std::string& rig_id,
+                            const std::string& title,
+                            const std::string& category,
+                            const std::string& note,
+                            const std::string& gear_meta,
+                            const std::vector<std::string>& tags,
+                            const std::vector<uint8_t>& custom_cover_png) override {
+    if (rig_id.empty()) return;
+    uint64_t auth_gen = 0;
+    std::string trimmed_title = title;
+    while (!trimmed_title.empty() &&
+           std::isspace(static_cast<unsigned char>(trimmed_title.front()))) {
+      trimmed_title.erase(trimmed_title.begin());
+    }
+    while (!trimmed_title.empty() &&
+           std::isspace(static_cast<unsigned char>(trimmed_title.back()))) {
+      trimmed_title.pop_back();
+    }
+    {
+      std::lock_guard<std::mutex> lk(comm_mutex_);
+      if (!comm_session_.is_authenticated()) {
+        comm_modal_ = 2;
+        request_ui_redraw();
+        return;
+      }
+      if (trimmed_title.size() < 3u || trimmed_title.size() > 60u) {
+        comm_publish_error_ = "Title must be 3 to 60 characters.";
+        request_ui_redraw();
+        return;
+      }
+      if (comm_publishing_) return;
+      comm_publishing_ = true;
+      comm_publish_error_.clear();
+      auth_gen = comm_auth_gen_;
+    }
+    request_ui_redraw();
+    spawn_t3k_worker(
+        117, [this, rig_id, trimmed_title, category, note, gear_meta, tags, custom_cover_png,
+              auth_gen](const std::shared_ptr<std::atomic<bool>>& cancel) {
+          std::string token;
+          if (!ensure_fresh_community_token(token, auth_gen, cancel.get(),
+                                            /*open_signin_on_expire=*/true)) {
+            std::lock_guard<std::mutex> lk(comm_mutex_);
+            comm_publishing_ = false;
+            request_ui_redraw();
+            return;
+          }
+          assets::CommunityRigItem updated{};
+          std::string err;
+          int status_code = 0;
+          bool ok = assets::CommunityClient::update_rig(
+              assets::CommunityClient::default_endpoints(), token, rig_id, trimmed_title, category,
+              note, gear_meta, tags, custom_cover_png, updated, &err, cancel.get(), {},
+              &status_code);
+          if (!ok && status_code == 401 &&
+              refresh_community_token_on_401(token, auth_gen, cancel.get(),
+                                             /*open_signin_on_expire=*/true)) {
+            err.clear();
+            ok = assets::CommunityClient::update_rig(
+                assets::CommunityClient::default_endpoints(), token, rig_id, trimmed_title,
+                category, note, gear_meta, tags, custom_cover_png, updated, &err, cancel.get(), {},
+                &status_code);
+          }
+          if (cancel->load(std::memory_order_acquire)) return;
+          if (ok && !updated.board_image_url.empty()) {
+            std::filesystem::path cached;
+            if (assets::CommunityClient::download_board_png_to_cache(
+                    updated.board_image_url, updated.id, community_board_cache_dir(), cached,
+                    cancel.get(), {}, updated.is_private ? token : std::string())) {
+              updated.local_board_png_path = cached.string();
+            }
+          }
+          {
+            std::lock_guard<std::mutex> lk(comm_mutex_);
+            comm_publishing_ = false;
+            if (ok) {
+              comm_modal_ = 0;
+              comm_toast_ = "Updated " + updated.title;
+              if (comm_detail_rig_.id == updated.id) {
+                comm_detail_rig_ = updated;
+              }
+              for (auto& r : comm_items_) {
+                if (r.id == updated.id) {
+                  r = updated;
+                  break;
+                }
+              }
+              for (auto& r : comm_profile_.rigs.items) {
+                if (r.id == updated.id) {
+                  r = updated;
+                  break;
+                }
+              }
+              ++comm_items_rev_;
+            } else {
+              comm_publish_error_ = err.empty() ? "Could not update rig." : err;
+            }
+          }
+          request_ui_redraw();
+        });
+  }
+
   bool community_copy_rig_link(const std::string& slug) override {
     if (slug.empty()) return false;
     const bool ok =

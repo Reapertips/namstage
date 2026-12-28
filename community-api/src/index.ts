@@ -40,6 +40,7 @@ import {
   handleRecordDownload,
   handleRemoveFavorite,
   handleReportRig,
+  handleUpdateRig,
   handleUploadAvatar,
   queryRigByIdOrSlug,
   queryUserProfile,
@@ -225,11 +226,12 @@ async function routeRequest(
     return handleGetPrivateBoard(request, env, decodeSegment(privateBoardMatch[1]));
   }
 
-  // Single rig GET / DELETE
+  // Single rig GET / PATCH / DELETE
   const rigMatch = path.match(/^\/v1\/rigs\/([^/]+)$/);
   if (rigMatch?.[1]) {
     const idOrSlug = decodeSegment(rigMatch[1]);
     if (method === "GET") return handleGetRig(request, env, idOrSlug);
+    if (method === "PATCH") return handleUpdateRig(request, env, idOrSlug);
     if (method === "DELETE") return handleDeleteRig(request, env, idOrSlug);
   }
 

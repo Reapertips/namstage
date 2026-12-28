@@ -1426,6 +1426,45 @@ describe("security hardening & profile social links", () => {
     const dlBytes = new Uint8Array(await bundleRes.arrayBuffer());
     expect(Array.from(dlBytes)).toEqual(Array.from(fakeZip));
 
+    // Author can PATCH private rig metadata (title, 500-char note, gear_meta, tags, custom cover PNG)
+    const longNote = "Updated description with guitar, pickups, tuning, and playing tips. ".repeat(5).trim();
+    const patchRes = await SELF.fetch(`https://api.namstage.com/v1/rigs/${privCreated.rig.id}`, {
+      method: "PATCH",
+      headers: {
+        Authorization: `Bearer ${friend.accessToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        title: "Secret Friend Amp v2",
+        category: "lead",
+        note: longNote,
+        gear_meta: "Suhr Modern · Drop D · Bridge",
+        tags: ["Metal", "Lead"],
+        board_image_png_b64: validPngB64,
+      }),
+    });
+    expect(patchRes.status).toBe(200);
+    const patchedJson = (await patchRes.json()) as {
+      rig: { title: string; category: string; note: string; gear_meta: string; tags: string[]; board_image_url: string };
+    };
+    expect(patchedJson.rig.title).toBe("Secret Friend Amp v2");
+    expect(patchedJson.rig.category).toBe("lead");
+    expect(patchedJson.rig.note).toBe(longNote);
+    expect(patchedJson.rig.gear_meta).toBe("Suhr Modern · Drop D · Bridge");
+    expect(patchedJson.rig.tags).toEqual(["Metal", "Lead"]);
+    expect(patchedJson.rig.board_image_url).toContain("?v=");
+
+    // Outsider cannot PATCH friend's private rig (404 so existence is not leaked)
+    const outsiderPatch = await SELF.fetch(`https://api.namstage.com/v1/rigs/${privCreated.rig.id}`, {
+      method: "PATCH",
+      headers: {
+        Authorization: `Bearer ${outsider.accessToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ title: "Hijacked Title" }),
+    });
+    expect(outsiderPatch.status).toBe(404);
+
     // Delete cleans up private rig
     const delRes = await SELF.fetch(`https://api.namstage.com/v1/rigs/${privCreated.rig.id}`, {
       method: "DELETE",
