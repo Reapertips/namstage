@@ -105,10 +105,16 @@ export function toPublicUser(row: UserRow): PublicUser {
   };
 }
 
+export function canAccessPrivateCircle(row: UserRow | null | undefined): boolean {
+  if (!row || row.is_banned === 1) return false;
+  return row.in_private_circle === 1 || row.is_admin === 1;
+}
+
 export function toPrivateUser(row: UserRow): PrivateUser {
   return {
     ...toPublicUser(row),
     email: row.email,
+    in_private_circle: canAccessPrivateCircle(row),
   };
 }
 
@@ -118,7 +124,7 @@ export async function optionalAuth(request: Request, env: AppEnv): Promise<Authe
   const payload = await verifyAccessToken(bearer, getJwtSecret(env));
   if (!payload) return null;
   const row = await env.DB.prepare(
-    "SELECT id, handle, display_name, email_hash, email, avatar_url, bio, website_url, youtube_url, instagram_url, is_verified, is_admin, is_banned, created_at FROM users WHERE id = ?",
+    "SELECT id, handle, display_name, email_hash, email, avatar_url, bio, website_url, youtube_url, instagram_url, is_verified, is_admin, is_banned, in_private_circle, created_at FROM users WHERE id = ?",
   )
     .bind(payload.sub)
     .first<UserRow>();
@@ -209,7 +215,7 @@ async function verifyTurnstile(token: string, request: Request, env: AppEnv): Pr
   return data.success === true;
 }
 
-async function sendEmailCode(
+export async function sendEmailCode(
   env: AppEnv,
   toEmail: string,
   code: string,

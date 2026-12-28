@@ -430,6 +430,8 @@ struct UiSnapshot {
   bool community_auth_busy = false;
   std::string community_user_id;
   bool community_is_admin = false;
+  bool community_in_private_circle = false;
+  bool community_private_scope = false;
   std::string community_handle;
   std::string community_display_name;
   std::string community_bio;
@@ -981,10 +983,13 @@ class UiHostBridge {
   virtual void community_report_rig(const std::string& /*rig_id*/, const std::string& /*reason*/) {}
   virtual void community_delete_rig(const std::string& /*rig_id*/) {}
   virtual void community_open_publish_modal() {}
+  virtual void community_set_private_scope(bool /*is_private*/) {}
+  virtual void community_create_circle_invite() {}
   virtual void community_publish_current_rig(const std::string& /*title*/,
                                              const std::string& /*category*/,
                                              const std::string& /*note*/,
-                                             const std::string& /*gear_meta*/) {}
+                                             const std::string& /*gear_meta*/,
+                                             bool /*is_private*/ = false) {}
   virtual void community_resume_pending_t3k(bool /*load_without_amp*/) {}
   virtual bool community_copy_rig_link(const std::string& /*slug*/) { return false; }
   virtual bool community_copy_profile_link(const std::string& /*handle*/) { return false; }

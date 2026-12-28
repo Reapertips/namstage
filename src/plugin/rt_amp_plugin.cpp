@@ -975,6 +975,11 @@ class RtAmpPlugin final : public ui::UiHostBridge {
       out.community_auth_busy = comm_auth_busy_;
       out.community_user_id = comm_session_.user_id;
       out.community_is_admin = comm_session_.is_admin;
+      out.community_in_private_circle =
+          comm_session_.is_authenticated() &&
+          (comm_session_.in_private_circle || comm_session_.is_admin);
+      out.community_private_scope =
+          comm_private_scope_ && out.community_in_private_circle;
       out.community_handle = comm_session_.handle;
       out.community_display_name = comm_session_.display_name;
       out.community_bio = comm_session_.bio;
@@ -9129,8 +9134,9 @@ class RtAmpPlugin final : public ui::UiHostBridge {
       ++comm_auth_gen_;
       rt = comm_session_.refresh_token;
       comm_session_ = assets::CommunityAuthSession{};
-      was_fav_only = comm_fav_only_;
+      was_fav_only = comm_fav_only_ || comm_private_scope_;
       comm_fav_only_ = false;
+      comm_private_scope_ = false;
       comm_profile_favorites_.clear();
       for (auto& r : comm_items_) r.favorited_by_me = false;
       comm_detail_rig_.favorited_by_me = false;
@@ -9232,7 +9238,7 @@ class RtAmpPlugin final : public ui::UiHostBridge {
             std::filesystem::path cached;
             if (assets::CommunityClient::download_board_png_to_cache(
                     item.board_image_url, item.id, community_board_cache_dir(), cached,
-                    cancel.get())) {
+                    cancel.get(), {}, item.is_private ? token : std::string())) {
               item.local_board_png_path = cached.string();
             }
           }
@@ -9313,7 +9319,8 @@ class RtAmpPlugin final : public ui::UiHostBridge {
       if (ok && !rig.board_image_url.empty()) {
         std::filesystem::path cached;
         if (assets::CommunityClient::download_board_png_to_cache(
-                rig.board_image_url, rig.id, community_board_cache_dir(), cached, cancel.get())) {
+                rig.board_image_url, rig.id, community_board_cache_dir(), cached, cancel.get(), {},
+                rig.is_private ? token : std::string())) {
           rig.local_board_png_path = cached.string();
         }
       }
@@ -9812,11 +9819,70 @@ class RtAmpPlugin final : public ui::UiHostBridge {
     request_ui_redraw();
   }
 
+  void community_set_private_scope(bool is_private) override {
+    {
+      std::lock_guard<std::mutex> lk(comm_mutex_);
+      const bool allowed = comm_session_.is_authenticated() &&
+                           (comm_session_.in_private_circle || comm_session_.is_admin);
+      const bool next = is_private && allowed;
+      if (comm_private_scope_ == next) return;
+      comm_private_scope_ = next;
+    }
+    community_refresh_feed();
+  }
+
+  void community_create_circle_invite() override {
+    uint64_t auth_gen = 0;
+    {
+      std::lock_guard<std::mutex> lk(comm_mutex_);
+      if (!comm_session_.is_authenticated() || !comm_session_.is_admin) return;
+      auth_gen = comm_auth_gen_;
+      comm_toast_ = "Creating invite link...";
+    }
+    request_ui_redraw();
+    spawn_t3k_worker(115, [this, auth_gen](const std::shared_ptr<std::atomic<bool>>& cancel) {
+      std::string token;
+      if (!ensure_fresh_community_token(token, auth_gen, cancel.get(),
+                                        /*open_signin_on_expire=*/true)) {
+        return;
+      }
+      std::string invite_url;
+      std::string err;
+      int status_code = 0;
+      bool ok = assets::CommunityClient::create_circle_invite(
+          assets::CommunityClient::default_endpoints(), token, "", 1, 7, invite_url, &err,
+          cancel.get(), {}, &status_code);
+      if (!ok && status_code == 401 &&
+          refresh_community_token_on_401(token, auth_gen, cancel.get(),
+                                         /*open_signin_on_expire=*/true)) {
+        err.clear();
+        ok = assets::CommunityClient::create_circle_invite(
+            assets::CommunityClient::default_endpoints(), token, "", 1, 7, invite_url, &err,
+            cancel.get(), {}, &status_code);
+      }
+      if (cancel->load(std::memory_order_acquire)) return;
+      if (ok && !invite_url.empty()) {
+        assets::detail::platform_copy_to_clipboard(invite_url);
+      }
+      {
+        std::lock_guard<std::mutex> lk(comm_mutex_);
+        if (ok && !invite_url.empty()) {
+          comm_toast_ = "Invite link copied (1 use, 7 days)";
+        } else {
+          comm_toast_ = err.empty() ? "Could not create invite link" : err;
+        }
+      }
+      request_ui_redraw();
+    });
+  }
+
   void community_publish_current_rig(const std::string& title, const std::string& category,
                                      const std::string& note,
-                                     const std::string& gear_meta) override {
+                                     const std::string& gear_meta,
+                                     bool is_private = false) override {
     assets::CommunityPublishRequest req{};
     uint64_t auth_gen = 0;
+    bool use_private = false;
     {
       std::lock_guard<std::mutex> lk(comm_mutex_);
       if (!comm_session_.is_authenticated()) {
@@ -9844,7 +9910,8 @@ class RtAmpPlugin final : public ui::UiHostBridge {
         request_ui_redraw();
         return;
       }
-      if (!comm_publish_inspection_.can_publish()) {
+      use_private = is_private && (comm_session_.in_private_circle || comm_session_.is_admin);
+      if (!use_private && !comm_publish_inspection_.can_publish()) {
         comm_publish_error_ =
             "For safety and copyright, replace or remove " +
             comm_publish_inspection_.blocked_custom_files.front() + " to publish.";
@@ -9862,7 +9929,47 @@ class RtAmpPlugin final : public ui::UiHostBridge {
       req.namstage_min_version = "2.0.0";
       req.inspection = comm_publish_inspection_;
       req.board_png_bytes = comm_publish_preview_png_;
+      req.is_private = use_private;
       auth_gen = comm_auth_gen_;
+    }
+    if (use_private) {
+      std::error_code ec;
+      const auto cache_dir = community_board_cache_dir();
+      std::filesystem::create_directories(cache_dir, ec);
+      static std::atomic<uint64_t> priv_pub_seq{0};
+      const auto tmp_bundle =
+          cache_dir /
+          ("tmp_priv_pub_" +
+           std::to_string(priv_pub_seq.fetch_add(1u, std::memory_order_relaxed)) + ".namrig");
+      std::string bundle_err;
+      if (!export_rig_bundle(tmp_bundle.string(), bundle_err)) {
+        std::filesystem::remove(tmp_bundle, ec);
+        std::lock_guard<std::mutex> lk(comm_mutex_);
+        comm_publishing_ = false;
+        comm_publish_error_ =
+            bundle_err.empty() ? "Could not package private rig bundle." : bundle_err;
+        request_ui_redraw();
+        return;
+      }
+      std::ifstream ifs(tmp_bundle, std::ios::binary | std::ios::ate);
+      const auto fsz = ifs ? static_cast<size_t>(ifs.tellg()) : size_t{0};
+      if (!ifs || fsz < 22u || fsz > 25u * 1024u * 1024u) {
+        ifs.close();
+        std::filesystem::remove(tmp_bundle, ec);
+        std::lock_guard<std::mutex> lk(comm_mutex_);
+        comm_publishing_ = false;
+        comm_publish_error_ = (fsz > 25u * 1024u * 1024u)
+                                  ? "Private rig bundle exceeds the 25 MB limit."
+                                  : "Could not read private rig bundle.";
+        request_ui_redraw();
+        return;
+      }
+      req.rig_bundle_bytes.resize(fsz);
+      ifs.seekg(0, std::ios::beg);
+      ifs.read(reinterpret_cast<char*>(req.rig_bundle_bytes.data()),
+               static_cast<std::streamsize>(fsz));
+      ifs.close();
+      std::filesystem::remove(tmp_bundle, ec);
     }
     request_ui_redraw();
     spawn_t3k_worker(109, [this, req = std::move(req), auth_gen](
@@ -15411,6 +15518,8 @@ class RtAmpPlugin final : public ui::UiHostBridge {
       q.rig_type = comm_rig_type_;
       q.verified_only = comm_verified_only_;
       q.featured_only = comm_featured_only_;
+      q.private_scope = comm_private_scope_ && comm_session_.is_authenticated() &&
+                        (comm_session_.in_private_circle || comm_session_.is_admin);
       q.tags = comm_tags_;
       q.page = page;
       q.page_size = 24;
@@ -15420,6 +15529,40 @@ class RtAmpPlugin final : public ui::UiHostBridge {
                               const std::shared_ptr<std::atomic<bool>>& cancel) {
       std::string token;
       ensure_fresh_community_token(token, auth_gen, cancel.get(), /*open_signin_on_expire=*/false);
+      if (!append && q.page == 1 && !token.empty()) {
+        assets::CommunityAuthSession me_sess{};
+        {
+          std::lock_guard<std::mutex> lk(comm_mutex_);
+          if (comm_auth_gen_ == auth_gen) me_sess = comm_session_;
+        }
+        me_sess.access_token = token;
+        int me_status = 0;
+        if (assets::CommunityClient::fetch_me(assets::CommunityClient::default_endpoints(),
+                                              me_sess, nullptr, cancel.get(), {}, &me_status)) {
+          assets::CommunityAuthSession to_save{};
+          bool updated = false;
+          {
+            std::lock_guard<std::mutex> lk(comm_mutex_);
+            if (comm_auth_gen_ == auth_gen) {
+              comm_session_.handle = me_sess.handle;
+              comm_session_.display_name = me_sess.display_name;
+              comm_session_.avatar_url = me_sess.avatar_url;
+              comm_session_.bio = me_sess.bio;
+              comm_session_.website_url = me_sess.website_url;
+              comm_session_.youtube_url = me_sess.youtube_url;
+              comm_session_.instagram_url = me_sess.instagram_url;
+              comm_session_.is_verified = me_sess.is_verified;
+              comm_session_.is_admin = me_sess.is_admin;
+              comm_session_.in_private_circle = me_sess.in_private_circle || me_sess.is_admin;
+              to_save = comm_session_;
+              updated = true;
+            }
+          }
+          if (updated) {
+            assets::CommunityClient::save_session(community_session_path(), to_save);
+          }
+        }
+      }
       auto pg = assets::CommunityClient::fetch_rigs(
           assets::CommunityClient::default_endpoints(), token, q, cancel.get());
       if (pg.status_code == 401 &&
@@ -15435,7 +15578,7 @@ class RtAmpPlugin final : public ui::UiHostBridge {
             std::filesystem::path cached;
             if (assets::CommunityClient::download_board_png_to_cache(
                     item.board_image_url, item.id, community_board_cache_dir(), cached,
-                    cancel.get())) {
+                    cancel.get(), {}, item.is_private ? token : std::string())) {
               item.local_board_png_path = cached.string();
             }
           }
@@ -15519,6 +15662,7 @@ class RtAmpPlugin final : public ui::UiHostBridge {
         live_rig.author.handle = comm_audition_author_;
         live_audition_save = std::move(live_rig);
       } else if (comm_detail_rig_.has_preset_json &&
+                 !(comm_detail_rig_.is_private && comm_detail_rig_.has_bundle) &&
                  (comm_detail_rig_.id == id_or_slug || comm_detail_rig_.slug == id_or_slug)) {
         if (for_save &&
             std::find(comm_saved_ids_.begin(), comm_saved_ids_.end(), comm_detail_rig_.id) !=
@@ -15568,7 +15712,66 @@ class RtAmpPlugin final : public ui::UiHostBridge {
         }
       }
       if (ok && !cancel->load(std::memory_order_acquire)) {
-        resolve_and_apply_community_rig(rig, for_save, allow_without_t3k, /*on_main_thread=*/false);
+        if (rig.is_private && rig.has_bundle) {
+          {
+            std::lock_guard<std::mutex> lk(comm_mutex_);
+            if (apply_gen != comm_apply_gen_) return;
+            comm_resolving_t3k_ = true;
+            comm_resolving_label_ = "Downloading private rig...";
+          }
+          request_ui_redraw();
+          std::error_code ec;
+          const auto cache_dir = community_board_cache_dir();
+          std::filesystem::create_directories(cache_dir, ec);
+          static std::atomic<uint64_t> priv_dl_seq{0};
+          const auto dest_bundle =
+              cache_dir /
+              ("priv_" + rig.id + "_" +
+               std::to_string(priv_dl_seq.fetch_add(1u, std::memory_order_relaxed)) + ".namrig");
+          std::string dl_err;
+          int dl_status = 0;
+          bool dl_ok = assets::CommunityClient::download_rig_bundle(
+              assets::CommunityClient::default_endpoints(), token, rig.id, dest_bundle, &dl_err,
+              cancel.get(), {}, &dl_status);
+          if (!dl_ok && dl_status == 401 &&
+              refresh_community_token_on_401(token, auth_gen, cancel.get(),
+                                             /*open_signin_on_expire=*/false)) {
+            dl_err.clear();
+            dl_ok = assets::CommunityClient::download_rig_bundle(
+                assets::CommunityClient::default_endpoints(), token, rig.id, dest_bundle, &dl_err,
+                cancel.get(), {}, &dl_status);
+          }
+          if (cancel->load(std::memory_order_acquire)) {
+            std::filesystem::remove(dest_bundle, ec);
+            return;
+          }
+          {
+            std::lock_guard<std::mutex> lk(comm_mutex_);
+            if (apply_gen != comm_apply_gen_) {
+              std::filesystem::remove(dest_bundle, ec);
+              return;
+            }
+            comm_resolving_t3k_ = false;
+            comm_resolving_label_.clear();
+            if (!dl_ok) {
+              comm_error_ = dl_err.empty() ? "Could not download private rig bundle" : dl_err;
+            } else {
+              CommPendingApply pa{};
+              pa.rig = rig;
+              pa.for_save = true;
+              pa.bundle_path = dest_bundle.string();
+              pa.gen = ++comm_apply_gen_;
+              comm_pending_apply_ = std::move(pa);
+            }
+          }
+          request_ui_redraw();
+          if (dl_ok && host_ && host_->request_callback) {
+            host_->request_callback(host_);
+          }
+        } else {
+          resolve_and_apply_community_rig(rig, for_save, allow_without_t3k,
+                                          /*on_main_thread=*/false);
+        }
       }
       request_ui_redraw();
     });
@@ -15600,6 +15803,44 @@ class RtAmpPlugin final : public ui::UiHostBridge {
       if (!comm_pending_apply_.has_value()) return false;
       pending = std::move(comm_pending_apply_);
       comm_pending_apply_.reset();
+    }
+    if (!pending->bundle_path.empty()) {
+      std::vector<std::string> missing;
+      std::string pname;
+      std::string err;
+      const bool ok = import_rig_bundle(pending->bundle_path, missing, pname, err);
+      std::error_code ec;
+      std::filesystem::remove(pending->bundle_path, ec);
+      {
+        std::lock_guard<std::mutex> lk(comm_mutex_);
+        if (ok) {
+          if (std::find(comm_saved_ids_.begin(), comm_saved_ids_.end(), pending->rig.id) ==
+              comm_saved_ids_.end()) {
+            comm_saved_ids_.push_back(pending->rig.id);
+          }
+          comm_toast_ = "Imported private rig \xC2\xB7 " +
+                        (pname.empty() ? pending->rig.title : pname);
+        } else {
+          comm_error_ = err.empty() ? "Could not import private rig bundle" : err;
+        }
+      }
+      if (ok && !pending->rig.id.empty()) {
+        const std::string rid = pending->rig.id;
+        uint64_t auth_gen = 0;
+        {
+          std::lock_guard<std::mutex> lk(comm_mutex_);
+          auth_gen = comm_auth_gen_;
+        }
+        spawn_t3k_worker(116, [this, rid, auth_gen](
+                                  const std::shared_ptr<std::atomic<bool>>& cancel) {
+          std::string tok;
+          ensure_fresh_community_token(tok, auth_gen, cancel.get(), false);
+          assets::CommunityClient::record_download(
+              assets::CommunityClient::default_endpoints(), tok, rid, nullptr, cancel.get());
+        });
+      }
+      request_ui_redraw();
+      return true;
     }
     apply_resolved_community_rig_main_thread(pending->rig, pending->resolved_paths,
                                              pending->for_save);
@@ -16576,6 +16817,7 @@ class RtAmpPlugin final : public ui::UiHostBridge {
   struct CommPendingApply {
     assets::CommunityRigItem rig{};
     std::unordered_map<std::string, std::string> resolved_paths;
+    std::string bundle_path;
     bool for_save = false;
     uint64_t gen = 0;
   };
@@ -16597,6 +16839,7 @@ class RtAmpPlugin final : public ui::UiHostBridge {
   std::string comm_sort_ = "popular";
   bool comm_native_only_ = false;
   bool comm_fav_only_ = false;
+  bool comm_private_scope_ = false;
   std::string comm_compat_;
   std::string comm_rig_type_;
   bool comm_verified_only_ = false;

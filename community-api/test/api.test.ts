@@ -1272,4 +1272,170 @@ describe("security hardening & profile social links", () => {
       expect(repJson.status).toBe("active");
     }
   });
+
+  it("private circle invites, private rig bundles, and strict zero-leak isolation", async () => {
+    const admin = await authUserViaEmail("circleadmin@example.com", "circleadmin", "198.51.100.120");
+    const friend = await authUserViaEmail("circlefriend@example.com", "circlefriend", "198.51.100.121");
+    const outsider = await authUserViaEmail("outsider@example.com", "outsider", "198.51.100.122");
+
+    await env.DB.prepare("UPDATE users SET is_admin = 1 WHERE id = ?").bind(admin.userId).run();
+
+    // Outsider cannot list private scope or create invites (404 to hide existence)
+    const outsiderPrivList = await SELF.fetch("https://api.namstage.com/v1/rigs?scope=private", {
+      headers: { Authorization: `Bearer ${outsider.accessToken}` },
+    });
+    expect(outsiderPrivList.status).toBe(404);
+
+    const outsiderInviteAttempt = await SELF.fetch("https://api.namstage.com/v1/admin/circle/invites", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${outsider.accessToken}` },
+    });
+    expect(outsiderInviteAttempt.status).toBe(404);
+
+    // Admin creates a single-use invite
+    const createInvRes = await SELF.fetch("https://api.namstage.com/v1/admin/circle/invites", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${admin.accessToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ note: "For friend", max_uses: 1, expires_days: 7 }),
+    });
+    expect(createInvRes.status).toBe(201);
+    const invData = (await createInvRes.json()) as { id: string; code: string; invite_url: string };
+    expect(invData.code.length).toBeGreaterThanOrEqual(24);
+    expect(invData.invite_url).toContain(`/invite/${invData.code}`);
+
+    // Invite web page loads for valid code and 404s for invalid code
+    const badPage = await SELF.fetch("https://namstage.com/invite/invalidcode1234567890");
+    expect(badPage.status).toBe(404);
+    const goodPage = await SELF.fetch(`https://namstage.com/invite/${invData.code}`);
+    expect(goodPage.status).toBe(200);
+    expect(goodPage.headers.get("X-Robots-Tag")).toContain("noindex");
+
+    // Friend accepts invite via authenticated endpoint
+    const acceptRes = await SELF.fetch("https://api.namstage.com/v1/circle/invites/accept", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${friend.accessToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ code: invData.invite_url }),
+    });
+    expect(acceptRes.status).toBe(200);
+    const acceptJson = (await acceptRes.json()) as { user: { in_private_circle: boolean } };
+    expect(acceptJson.user.in_private_circle).toBe(true);
+
+    // Single-use invite is now burned: outsider cannot reuse it
+    const reuseRes = await SELF.fetch("https://api.namstage.com/v1/circle/invites/accept", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${outsider.accessToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ code: invData.code }),
+    });
+    expect(reuseRes.status).toBe(404);
+
+    // Public profile never exposes in_private_circle
+    const pubProfile = await SELF.fetch("https://api.namstage.com/v1/users/circlefriend");
+    expect(pubProfile.status).toBe(200);
+    const pubProfileJson = (await pubProfile.json()) as { user: Record<string, unknown> };
+    expect(pubProfileJson.user.in_private_circle).toBeUndefined();
+
+    // Friend publishes a private rig with a custom local .nam path and a .namrig ZIP bundle + PNG
+    const fakeZip = new Uint8Array([
+      0x50, 0x4b, 0x03, 0x04, 0x14, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+      0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xde, 0xad,
+    ]);
+    const form = new FormData();
+    form.set("title", "Secret Friend Custom Amp");
+    form.set("category", "dist");
+    form.set("visibility", "private");
+    form.set("note", "Our custom capture");
+    form.set(
+      "preset_json",
+      JSON.stringify({
+        version: 2,
+        nam_model_path: "/Users/friend/MyCaptures/Custom5150.nam",
+        cab_a_ir_path: "/Users/friend/MyIRs/CustomV30.wav",
+        chain: [{ type: "amp", enabled: true }],
+      }),
+    );
+    form.set("board_image", new Blob([makeValidPng(640, 360)], { type: "image/png" }), "board.png");
+    form.set("rig_bundle", new Blob([fakeZip], { type: "application/zip" }), "rig.namrig");
+
+    const pubPrivRes = await SELF.fetch("https://api.namstage.com/v1/rigs", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${friend.accessToken}` },
+      body: form,
+    });
+    expect(pubPrivRes.status).toBe(201);
+    const privCreated = (await pubPrivRes.json()) as {
+      rig: { id: string; slug: string; visibility: string; has_bundle: boolean; board_image_url: string };
+    };
+    expect(privCreated.rig.visibility).toBe("private");
+    expect(privCreated.rig.has_bundle).toBe(true);
+    expect(privCreated.rig.board_image_url).toContain(`/v1/rigs/${privCreated.rig.id}/board`);
+
+    // Zero-leak checks: public feed, public profile, public web page, outsider detail/bundle/board ALL hide it
+    const pubFeed = await SELF.fetch("https://api.namstage.com/v1/rigs?q=Secret");
+    const pubFeedJson = (await pubFeed.json()) as { items: unknown[] };
+    expect(pubFeedJson.items.length).toBe(0);
+
+    const pubUserRigs = await SELF.fetch("https://api.namstage.com/v1/users/circlefriend");
+    const pubUserRigsJson = (await pubUserRigs.json()) as { stats: { rigs_count: number }; rigs: { items: unknown[] } };
+    expect(pubUserRigsJson.stats.rigs_count).toBe(0);
+    expect(pubUserRigsJson.rigs.items.length).toBe(0);
+
+    const webRigPage = await SELF.fetch(`https://namstage.com/rigs/${privCreated.rig.slug}`);
+    expect(webRigPage.status).toBe(404);
+
+    const outsiderDetail = await SELF.fetch(`https://api.namstage.com/v1/rigs/${privCreated.rig.id}`, {
+      headers: { Authorization: `Bearer ${outsider.accessToken}` },
+    });
+    expect(outsiderDetail.status).toBe(404);
+
+    const outsiderBundle = await SELF.fetch(`https://api.namstage.com/v1/rigs/${privCreated.rig.id}/bundle`, {
+      headers: { Authorization: `Bearer ${outsider.accessToken}` },
+    });
+    expect(outsiderBundle.status).toBe(404);
+
+    const outsiderBoard = await SELF.fetch(`https://api.namstage.com/v1/rigs/${privCreated.rig.id}/board`, {
+      headers: { Authorization: `Bearer ${outsider.accessToken}` },
+    });
+    expect(outsiderBoard.status).toBe(404);
+
+    // Admin (in circle) can list private scope, fetch board PNG, and download exact .namrig bundle bytes
+    const privFeed = await SELF.fetch("https://api.namstage.com/v1/rigs?scope=private", {
+      headers: { Authorization: `Bearer ${admin.accessToken}` },
+    });
+    expect(privFeed.status).toBe(200);
+    const privFeedJson = (await privFeed.json()) as { items: { id: string; has_bundle: boolean }[] };
+    expect(privFeedJson.items.some((r) => r.id === privCreated.rig.id && r.has_bundle)).toBe(true);
+
+    const boardRes = await SELF.fetch(`https://api.namstage.com/v1/rigs/${privCreated.rig.id}/board`, {
+      headers: { Authorization: `Bearer ${admin.accessToken}` },
+    });
+    expect(boardRes.status).toBe(200);
+
+    const bundleRes = await SELF.fetch(`https://api.namstage.com/v1/rigs/${privCreated.rig.id}/bundle`, {
+      headers: { Authorization: `Bearer ${admin.accessToken}` },
+    });
+    expect(bundleRes.status).toBe(200);
+    const dlBytes = new Uint8Array(await bundleRes.arrayBuffer());
+    expect(Array.from(dlBytes)).toEqual(Array.from(fakeZip));
+
+    // Delete cleans up private rig
+    const delRes = await SELF.fetch(`https://api.namstage.com/v1/rigs/${privCreated.rig.id}`, {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${friend.accessToken}` },
+    });
+    expect(delRes.status).toBe(200);
+
+    const afterDelBundle = await SELF.fetch(`https://api.namstage.com/v1/rigs/${privCreated.rig.id}/bundle`, {
+      headers: { Authorization: `Bearer ${admin.accessToken}` },
+    });
+    expect(afterDelBundle.status).toBe(404);
+  });
 });

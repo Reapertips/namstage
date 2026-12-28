@@ -14,6 +14,8 @@ export const BOARD_PNG_HEIGHT = 360;
 export const MAX_EXTFX_STATE_B64_CHARS = 64 * 1024; // 64 KB cap per slot
 export const MAX_JSON_REQUEST_BYTES = 960 * 1024; // enough for 128 KB preset + base64 512 KB PNG (~683 KB) + metadata
 export const MAX_MULTIPART_REQUEST_BYTES = 960 * 1024;
+export const MAX_RIG_BUNDLE_BYTES = 25 * 1024 * 1024; // 25 MB max .namrig bundle for private circle rigs
+export const MAX_PRIVATE_MULTIPART_REQUEST_BYTES = 26 * 1024 * 1024;
 
 export const RIG_CATEGORIES: readonly RigCategory[] = [
   "dist",
@@ -400,6 +402,7 @@ function validatePresetObjectTree(
   derivedExtFx: ExternalPluginRef[],
   depth = 0,
   fieldKey = "",
+  allowPrivateAssets = false,
 ): { ok: true } | { ok: false; code: string; message: string; blockedFile?: string } {
   if (depth > 16) {
     return {
@@ -429,7 +432,7 @@ function validatePresetObjectTree(
         message: `Invalid control character at ${pathStr}.`,
       };
     }
-    if (looksLikeUnsafeLocalFile(node, fieldKey)) {
+    if (!allowPrivateAssets && looksLikeUnsafeLocalFile(node, fieldKey)) {
       const filename = basenameFromPath(node);
       return {
         ok: false,
@@ -449,7 +452,7 @@ function validatePresetObjectTree(
       };
     }
     for (let i = 0; i < node.length; i++) {
-      const res = validatePresetObjectTree(node[i], `${pathStr}[${i}]`, toneRefs, derivedExtFx, depth + 1);
+      const res = validatePresetObjectTree(node[i], `${pathStr}[${i}]`, toneRefs, derivedExtFx, depth + 1, "", allowPrivateAssets);
       if (!res.ok) return res;
     }
     return { ok: true };
@@ -520,7 +523,7 @@ function validatePresetObjectTree(
         };
       }
       // Continue recursing for nested keys (quick_knobs, etc.)
-      const nested = validatePresetObjectTree(ef, fieldPath, toneRefs, derivedExtFx, depth + 1);
+      const nested = validatePresetObjectTree(ef, fieldPath, toneRefs, derivedExtFx, depth + 1, "", allowPrivateAssets);
       if (!nested.ok) return nested;
       continue;
     }
@@ -536,6 +539,9 @@ function validatePresetObjectTree(
           code: "invalid_preset_schema",
           message: `Path field ${fieldPath} must be a string.`,
         };
+      }
+      if (allowPrivateAssets) {
+        continue;
       }
       const trimmed = val.trim();
       if (!trimmed) continue;
@@ -585,7 +591,7 @@ function validatePresetObjectTree(
       };
     }
 
-    const res = validatePresetObjectTree(val, fieldPath, toneRefs, derivedExtFx, depth + 1, key);
+    const res = validatePresetObjectTree(val, fieldPath, toneRefs, derivedExtFx, depth + 1, key, allowPrivateAssets);
     if (!res.ok) return res;
   }
   return { ok: true };
@@ -608,6 +614,7 @@ export interface ValidatedRigSubmission {
 
 export function validateRigSubmission(
   raw: unknown,
+  opts: { allowPrivateAssets?: boolean } = {},
 ): { ok: true; value: ValidatedRigSubmission; board_image_png_b64?: string } | {
   ok: false;
   code: string;
@@ -695,7 +702,15 @@ export function validateRigSubmission(
   }
 
   const derivedExtFx: ExternalPluginRef[] = [];
-  const treeCheck = validatePresetObjectTree(presetObj, "preset_json", data.tone3000_refs, derivedExtFx, 0);
+  const treeCheck = validatePresetObjectTree(
+    presetObj,
+    "preset_json",
+    data.tone3000_refs,
+    derivedExtFx,
+    0,
+    "",
+    Boolean(opts.allowPrivateAssets),
+  );
   if (!treeCheck.ok) {
     return treeCheck;
   }

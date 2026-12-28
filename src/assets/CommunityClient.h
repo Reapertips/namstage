@@ -41,6 +41,7 @@ struct CommunityAuthSession {
   std::string email;
   bool is_verified = false;
   bool is_admin = false;
+  bool in_private_circle = false;
 
   bool is_authenticated() const noexcept { return !access_token.empty(); }
 };
@@ -91,6 +92,8 @@ struct CommunityRigItem {
   bool has_external_plugins = false;
   std::string board_image_url;
   std::string local_board_png_path;
+  bool is_private = false;
+  bool has_bundle = false;
   bool is_featured = false;
   std::string status = "active";
   int downloads_count = 0;
@@ -115,6 +118,7 @@ struct CommunityFeedQuery {
   std::string rig_type;     // "", "single", "dual", "synth"
   bool verified_only = false;
   bool featured_only = false;
+  bool private_scope = false;
   std::vector<std::string> tags;
   std::string author;
   int page = 1;
@@ -168,6 +172,8 @@ struct CommunityPublishRequest {
   std::string namstage_min_version = "2.0.0";
   PublishInspectionResult inspection{};
   std::vector<uint8_t> board_png_bytes;
+  bool is_private = false;
+  std::vector<uint8_t> rig_bundle_bytes;
 };
 
 // Optional test/mock HTTP transport hook.
@@ -228,7 +234,26 @@ class CommunityClient {
                                           const std::filesystem::path& cache_dir,
                                           std::filesystem::path& out_path,
                                           const std::atomic<bool>* cancel_flag = nullptr,
-                                          const CommunityHttpFn& http_override = {});
+                                          const CommunityHttpFn& http_override = {},
+                                          const std::string& access_token = {});
+  static bool download_rig_bundle(const CommunityEndpoints& endpoints,
+                                  const std::string& access_token,
+                                  const std::string& rig_id,
+                                  const std::filesystem::path& dest_path,
+                                  std::string* out_error = nullptr,
+                                  const std::atomic<bool>* cancel_flag = nullptr,
+                                  const CommunityHttpFn& http_override = {},
+                                  int* out_status_code = nullptr);
+  static bool create_circle_invite(const CommunityEndpoints& endpoints,
+                                   const std::string& access_token,
+                                   const std::string& note,
+                                   int max_uses,
+                                   int expires_days,
+                                   std::string& out_invite_url,
+                                   std::string* out_error = nullptr,
+                                   const std::atomic<bool>* cancel_flag = nullptr,
+                                   const CommunityHttpFn& http_override = {},
+                                   int* out_status_code = nullptr);
   static bool download_avatar_to_cache(const std::string& avatar_url,
                                        const std::filesystem::path& cache_dir,
                                        std::filesystem::path& out_path,

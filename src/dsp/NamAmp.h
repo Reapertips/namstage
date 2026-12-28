@@ -124,10 +124,10 @@ class NamAmp {
       pair->format = NamSlot::detect_nam_format(cfg_l);
       pair->is_a2 = (pair->format == NamFormat::kA2 || pair->format == NamFormat::kA2Lite);
       pair->input_gain_comp = compute_input_level_comp(*pair->left);
-      // External/Tone3000 NAM amps target -10.5 dB loudness (matching calibrated factory amps
-      // while keeping clean transient peaks below 0 dBFS) with +36 dB boost headroom so quiet
-      // clean captures (e.g. -45 dB metadata) still match factory loudness automatically.
-      pair->output_gain_comp = compute_level_comp(*pair->left, -10.5, 36.0);
+      // External/Tone3000 NAM amps target the standard NAM -18.0 dB loudness reference
+      // with a safe +18 dB max boost cap so Full Rigs (cab bypassed) and quiet/uncalibrated
+      // custom captures never clip or blow up the output stage.
+      pair->output_gain_comp = compute_level_comp(*pair->left, -18.0, 18.0);
       configure_pair(*pair, sample_rate_);
       publish_model(pair.release());
       return true;
@@ -154,10 +154,10 @@ class NamAmp {
       pair->format = NamSlot::detect_nam_format(cfg_l);
       pair->is_a2 = (pair->format == NamFormat::kA2 || pair->format == NamFormat::kA2Lite);
       pair->input_gain_comp = compute_input_level_comp(*pair->left);
-      // External/Tone3000 NAM amps target -10.5 dB loudness (matching calibrated factory amps
-      // while keeping clean transient peaks below 0 dBFS) with +36 dB boost headroom so quiet
-      // clean captures (e.g. -45 dB metadata) still match factory loudness automatically.
-      pair->output_gain_comp = compute_level_comp(*pair->left, -10.5, 36.0);
+      // External/Tone3000 NAM amps target the standard NAM -18.0 dB loudness reference
+      // with a safe +18 dB max boost cap so Full Rigs (cab bypassed) and quiet/uncalibrated
+      // custom captures never clip or blow up the output stage.
+      pair->output_gain_comp = compute_level_comp(*pair->left, -18.0, 18.0);
       configure_pair(*pair, sample_rate_);
       publish_model(pair.release());
       return true;

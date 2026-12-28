@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { getPepper, optionalAuth, requireAuth, toPublicUser } from "./auth";
+import { canAccessPrivateCircle, getPepper, optionalAuth, requireAuth, toPublicUser } from "./auth";
 import { decodeBase64Strict, hashWithPepper } from "./crypto";
 import {
   errorResponse,
@@ -26,6 +26,8 @@ import {
   MAX_BOARD_PNG_BYTES,
   MAX_JSON_REQUEST_BYTES,
   MAX_MULTIPART_REQUEST_BYTES,
+  MAX_PRIVATE_MULTIPART_REQUEST_BYTES,
+  MAX_RIG_BUNDLE_BYTES,
   RIG_CATEGORIES,
   RIG_SORTS,
   isValidUuid,
@@ -46,7 +48,7 @@ const RIG_SUMMARY_COLUMNS = `
       r.id, r.slug, r.author_id, r.title, r.category, r.note, r.gear_meta, r.tags_json,
       '' AS preset_json,
       r.chain_summary_json, r.tone3000_refs_json, r.external_plugins_json,
-      r.has_external_plugins, r.board_image_key, r.is_featured, r.status,
+      r.has_external_plugins, r.board_image_key, r.visibility, r.bundle_key, r.is_featured, r.status,
       r.downloads_count, r.favorites_count, r.reports_count, r.namstage_min_version,
       r.created_at, r.updated_at`;
 
@@ -63,13 +65,22 @@ function parseJsonArray<T>(raw: string): T[] {
   }
 }
 
-export function buildBoardImageUrl(key: string, apiOrigin: string): string {
+export function buildBoardImageUrl(
+  key: string,
+  apiOrigin: string,
+  rigId?: string,
+  visibility?: string,
+): string {
   if (!key) return "";
+  if (visibility === "private" && rigId) {
+    return `${apiOrigin}/v1/rigs/${rigId}/board`;
+  }
   // key is "boards/<rig_id>.png"
   return `${apiOrigin}/media/${key}`;
 }
 
 export function formatRigSummary(row: RigWithAuthorRow, apiOrigin: string): RigSummary {
+  const visibility = row.visibility === "private" ? "private" : "public";
   return {
     id: row.id,
     slug: row.slug,
@@ -82,7 +93,9 @@ export function formatRigSummary(row: RigWithAuthorRow, apiOrigin: string): RigS
     tone3000_refs: parseJsonArray<Tone3000Ref>(row.tone3000_refs_json),
     external_plugins: parseJsonArray<ExternalPluginRef>(row.external_plugins_json),
     has_external_plugins: row.has_external_plugins === 1,
-    board_image_url: buildBoardImageUrl(row.board_image_key, apiOrigin),
+    board_image_url: buildBoardImageUrl(row.board_image_key, apiOrigin, row.id, visibility),
+    visibility,
+    has_bundle: Boolean(row.bundle_key && row.bundle_key.length > 0),
     is_featured: row.is_featured === 1,
     status: row.status,
     downloads_count: row.downloads_count,
@@ -123,8 +136,10 @@ export async function queryRigByIdOrSlug(
   idOrSlug: string,
   viewerId: string | null,
   includeHidden = false,
+  allowPrivate = false,
 ): Promise<RigWithAuthorRow | null> {
   const statusClause = includeHidden ? "r.status != 'deleted'" : "r.status = 'active'";
+  const visClause = allowPrivate ? "1 = 1" : "r.visibility = 'public'";
   const whereKey = isValidUuid(idOrSlug) ? "(r.id = ? OR r.slug = ?)" : "r.slug = ?";
   const viewerExpr = viewerId
     ? "CASE WHEN EXISTS (SELECT 1 FROM favorites f WHERE f.rig_id = r.id AND f.user_id = ?) THEN 1 ELSE 0 END AS viewer_favorited"
@@ -140,7 +155,7 @@ export async function queryRigByIdOrSlug(
       ${viewerExpr}
     FROM rigs r
     JOIN users u ON u.id = r.author_id
-    WHERE ${whereKey} AND ${statusClause} AND u.is_banned = 0
+    WHERE ${whereKey} AND ${statusClause} AND ${visClause} AND u.is_banned = 0
     LIMIT 1
   `;
 
@@ -181,9 +196,19 @@ export async function handleListRigs(request: Request, env: AppEnv): Promise<Res
 
   const viewer = await optionalAuth(request, env);
   const viewerId = viewer?.row.id ?? null;
+  const scopeParam = (url.searchParams.get("scope") ?? "public").trim().toLowerCase();
 
   const where: string[] = ["r.status = 'active'", "u.is_banned = 0"];
   const whereBinds: unknown[] = [];
+
+  if (scopeParam === "private") {
+    if (!canAccessPrivateCircle(viewer?.row ?? null)) {
+      return errorResponse("not_found", "Route not found.", 404);
+    }
+    where.push("r.visibility = 'private'");
+  } else {
+    where.push("r.visibility = 'public'");
+  }
 
   if (cat) {
     where.push("r.category = ?");
@@ -300,7 +325,8 @@ export async function handleGetRig(
   idOrSlug: string,
 ): Promise<Response> {
   const viewer = await optionalAuth(request, env);
-  const row = await queryRigByIdOrSlug(env, idOrSlug, viewer?.row.id ?? null, false);
+  const allowPrivate = canAccessPrivateCircle(viewer?.row ?? null);
+  const row = await queryRigByIdOrSlug(env, idOrSlug, viewer?.row.id ?? null, false, allowPrivate);
   if (!row) {
     return errorResponse("not_found", "Rig not found.", 404);
   }
@@ -326,14 +352,24 @@ async function generateUniqueSlug(env: AppEnv, title: string): Promise<string> {
 
 async function parseCreateRigRequest(
   request: Request,
+  allowPrivateBundle: boolean,
 ): Promise<
-  | { ok: true; payload: unknown; pngBytes: Uint8Array | null }
+  | {
+      ok: true;
+      payload: unknown;
+      pngBytes: Uint8Array | null;
+      bundleBytes: Uint8Array | null;
+      visibility: "public" | "private";
+    }
   | { ok: false; response: Response }
 > {
   const ct = (request.headers.get("Content-Type") || "").toLowerCase();
   if (ct.includes("multipart/form-data")) {
     const declared = Number.parseInt(request.headers.get("Content-Length") ?? "0", 10);
-    if (Number.isFinite(declared) && declared > MAX_MULTIPART_REQUEST_BYTES) {
+    const maxBytes = allowPrivateBundle
+      ? MAX_PRIVATE_MULTIPART_REQUEST_BYTES
+      : MAX_MULTIPART_REQUEST_BYTES;
+    if (Number.isFinite(declared) && declared > maxBytes) {
       return {
         ok: false,
         response: errorResponse("payload_too_large", "Upload exceeds maximum allowed size.", 413),
@@ -357,6 +393,10 @@ async function parseCreateRigRequest(
         return v;
       }
     };
+    const rawVis = typeof form.get("visibility") === "string"
+      ? String(form.get("visibility")).trim().toLowerCase()
+      : "public";
+    const visibility: "public" | "private" = rawVis === "private" ? "private" : "public";
     let pngBytes: Uint8Array | null = null;
     const imgField = form.get("board_image");
     if (imgField && typeof imgField !== "string") {
@@ -372,6 +412,21 @@ async function parseCreateRigRequest(
       }
       pngBytes = new Uint8Array(await imgField.arrayBuffer());
     }
+    let bundleBytes: Uint8Array | null = null;
+    const bundleField = form.get("rig_bundle");
+    if (bundleField && typeof bundleField !== "string") {
+      if (bundleField.size > MAX_RIG_BUNDLE_BYTES) {
+        return {
+          ok: false,
+          response: errorResponse(
+            "bundle_too_large",
+            `Rig bundle exceeds the ${Math.floor(MAX_RIG_BUNDLE_BYTES / (1024 * 1024))} MB limit.`,
+            413,
+          ),
+        };
+      }
+      bundleBytes = new Uint8Array(await bundleField.arrayBuffer());
+    }
     return {
       ok: true,
       payload: {
@@ -386,6 +441,8 @@ async function parseCreateRigRequest(
         external_plugins: parseJsonField("external_plugins", []),
       },
       pngBytes,
+      bundleBytes,
+      visibility,
     };
   }
 
@@ -393,7 +450,18 @@ async function parseCreateRigRequest(
   if (!read.ok) {
     return { ok: false, response: errorResponse(read.code, read.message, read.status) };
   }
-  return { ok: true, payload: read.data, pngBytes: null };
+  const rawObj =
+    typeof read.data === "object" && read.data !== null
+      ? (read.data as Record<string, unknown>)
+      : {};
+  const rawVis = typeof rawObj.visibility === "string" ? rawObj.visibility.trim().toLowerCase() : "public";
+  const visibility: "public" | "private" = rawVis === "private" ? "private" : "public";
+  return { ok: true, payload: read.data, pngBytes: null, bundleBytes: null, visibility };
+}
+
+function validateRigBundleZip(bytes: Uint8Array): boolean {
+  if (bytes.byteLength < 22 || bytes.byteLength > MAX_RIG_BUNDLE_BYTES) return false;
+  return bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 0x03 && bytes[3] === 0x04;
 }
 
 export async function handleCreateRig(request: Request, env: AppEnv): Promise<Response> {
@@ -424,10 +492,24 @@ export async function handleCreateRig(request: Request, env: AppEnv): Promise<Re
     );
   }
 
-  const parsedReq = await parseCreateRigRequest(request);
+  const inCircle = canAccessPrivateCircle(user);
+  const parsedReq = await parseCreateRigRequest(request, inCircle);
   if (!parsedReq.ok) return parsedReq.response;
 
-  const validation = validateRigSubmission(parsedReq.payload);
+  const isPrivate = parsedReq.visibility === "private";
+  if (isPrivate && !inCircle) {
+    return errorResponse("not_found", "Route not found.", 404);
+  }
+  if (!isPrivate && parsedReq.bundleBytes) {
+    return errorResponse("invalid_request", "Rig bundles are not allowed on public rigs.", 400);
+  }
+  if (parsedReq.bundleBytes && !validateRigBundleZip(parsedReq.bundleBytes)) {
+    return errorResponse("invalid_bundle", "Rig bundle must be a valid .namrig archive.", 400);
+  }
+
+  const validation = validateRigSubmission(parsedReq.payload, {
+    allowPrivateAssets: isPrivate,
+  });
   if (!validation.ok) {
     return errorResponse(validation.code, validation.message, 400, {
       ...(validation.blockedFile ? { blocked_file: validation.blockedFile } : {}),
@@ -453,15 +535,28 @@ export async function handleCreateRig(request: Request, env: AppEnv): Promise<Re
   }
 
   const rigId = crypto.randomUUID();
-  let slug = await generateUniqueSlug(env, validation.value.title);
+  let slug = isPrivate
+    ? `p-${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`
+    : await generateUniqueSlug(env, validation.value.title);
   let boardImageKey = "";
+  let bundleKey = "";
 
   if (pngBytes) {
-    boardImageKey = `boards/${rigId}.png`;
+    boardImageKey = isPrivate ? `private/boards/${rigId}.png` : `boards/${rigId}.png`;
     await env.MEDIA_BUCKET.put(boardImageKey, pngBytes, {
       httpMetadata: {
         contentType: "image/png",
-        cacheControl: "public, max-age=31536000, immutable",
+        cacheControl: isPrivate ? "private, no-store" : "public, max-age=31536000, immutable",
+      },
+    });
+  }
+
+  if (isPrivate && parsedReq.bundleBytes) {
+    bundleKey = `private/bundles/${rigId}.namrig`;
+    await env.MEDIA_BUCKET.put(bundleKey, parsedReq.bundleBytes, {
+      httpMetadata: {
+        contentType: "application/zip",
+        cacheControl: "private, no-store",
       },
     });
   }
@@ -474,10 +569,10 @@ export async function handleCreateRig(request: Request, env: AppEnv): Promise<Re
         `INSERT INTO rigs (
           id, slug, author_id, title, category, note, gear_meta, tags_json,
           preset_json, chain_summary_json, tone3000_refs_json, external_plugins_json,
-          has_external_plugins, board_image_key, is_featured, status,
+          has_external_plugins, board_image_key, visibility, bundle_key, is_featured, status,
           downloads_count, favorites_count, reports_count, namstage_min_version,
           created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'active', 0, 0, 0, ?, ?, ?)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'active', 0, 0, 0, ?, ?, ?)`,
       )
         .bind(
           rigId,
@@ -494,6 +589,8 @@ export async function handleCreateRig(request: Request, env: AppEnv): Promise<Re
           JSON.stringify(validation.value.external_plugins),
           validation.value.has_external_plugins ? 1 : 0,
           boardImageKey,
+          isPrivate ? "private" : "public",
+          bundleKey,
           validation.value.namstage_min_version,
           now,
           now,
@@ -505,7 +602,9 @@ export async function handleCreateRig(request: Request, env: AppEnv): Promise<Re
       lastInsertErr = err;
       const msg = err instanceof Error ? err.message : String(err);
       if (/UNIQUE constraint failed:\s*rigs\.slug/i.test(msg) && attempt < 3) {
-        slug = `${slugifyTitle(validation.value.title)}-${crypto.randomUUID().slice(0, 6)}`;
+        slug = isPrivate
+          ? `p-${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`
+          : `${slugifyTitle(validation.value.title)}-${crypto.randomUUID().slice(0, 6)}`;
         continue;
       }
       break;
@@ -515,10 +614,13 @@ export async function handleCreateRig(request: Request, env: AppEnv): Promise<Re
     if (boardImageKey) {
       await env.MEDIA_BUCKET.delete(boardImageKey);
     }
+    if (bundleKey) {
+      await env.MEDIA_BUCKET.delete(bundleKey);
+    }
     throw lastInsertErr;
   }
 
-  const created = await queryRigByIdOrSlug(env, rigId, user.id, false);
+  const created = await queryRigByIdOrSlug(env, rigId, user.id, false, isPrivate);
   if (!created) {
     return errorResponse("internal_error", "Could not load created rig.", 500);
   }
@@ -552,7 +654,80 @@ export async function handleDeleteRig(
   if (existing.board_image_key) {
     await env.MEDIA_BUCKET.delete(existing.board_image_key);
   }
+  if (existing.bundle_key) {
+    await env.MEDIA_BUCKET.delete(existing.bundle_key);
+  }
   return jsonResponse({ ok: true, id: rigId });
+}
+
+export async function handleGetPrivateBoard(
+  request: Request,
+  env: AppEnv,
+  rigId: string,
+): Promise<Response> {
+  const auth = await requireAuth(request, env);
+  if (!auth.ok) return errorResponse("not_found", "Media not found.", 404);
+  if (!canAccessPrivateCircle(auth.auth.row)) {
+    return errorResponse("not_found", "Media not found.", 404);
+  }
+  if (!isValidUuid(rigId)) {
+    return errorResponse("not_found", "Media not found.", 404);
+  }
+  const row = await env.DB.prepare(
+    "SELECT board_image_key FROM rigs WHERE id = ? AND visibility = 'private' AND status = 'active'",
+  )
+    .bind(rigId)
+    .first<{ board_image_key: string }>();
+  if (!row || !row.board_image_key) {
+    return errorResponse("not_found", "Media not found.", 404);
+  }
+  const obj = await env.MEDIA_BUCKET.get(row.board_image_key);
+  if (!obj) {
+    return errorResponse("not_found", "Media not found.", 404);
+  }
+  return new Response(obj.body, {
+    status: 200,
+    headers: {
+      "Content-Type": "image/png",
+      "Cache-Control": "private, no-store",
+      "X-Content-Type-Options": "nosniff",
+    },
+  });
+}
+
+export async function handleGetRigBundle(
+  request: Request,
+  env: AppEnv,
+  rigId: string,
+): Promise<Response> {
+  const auth = await requireAuth(request, env);
+  if (!auth.ok) return errorResponse("not_found", "Rig not found.", 404);
+  if (!canAccessPrivateCircle(auth.auth.row)) {
+    return errorResponse("not_found", "Rig not found.", 404);
+  }
+  if (!isValidUuid(rigId)) {
+    return errorResponse("not_found", "Rig not found.", 404);
+  }
+  const row = await env.DB.prepare(
+    "SELECT bundle_key FROM rigs WHERE id = ? AND visibility = 'private' AND status = 'active'",
+  )
+    .bind(rigId)
+    .first<{ bundle_key: string }>();
+  if (!row || !row.bundle_key) {
+    return errorResponse("not_found", "Rig bundle not found.", 404);
+  }
+  const obj = await env.MEDIA_BUCKET.get(row.bundle_key);
+  if (!obj) {
+    return errorResponse("not_found", "Rig bundle not found.", 404);
+  }
+  return new Response(obj.body, {
+    status: 200,
+    headers: {
+      "Content-Type": "application/zip",
+      "Cache-Control": "private, no-store",
+      "X-Content-Type-Options": "nosniff",
+    },
+  });
 }
 
 export async function handleRecordDownload(
@@ -561,15 +736,18 @@ export async function handleRecordDownload(
   rigId: string,
 ): Promise<Response> {
   const existing = await env.DB.prepare(
-    "SELECT id, downloads_count FROM rigs WHERE id = ? AND status = 'active'",
+    "SELECT id, downloads_count, visibility FROM rigs WHERE id = ? AND status = 'active'",
   )
     .bind(rigId)
-    .first<{ id: string; downloads_count: number }>();
+    .first<{ id: string; downloads_count: number; visibility: string }>();
   if (!existing) {
     return errorResponse("not_found", "Rig not found.", 404);
   }
 
   const viewer = await optionalAuth(request, env);
+  if (existing.visibility === "private" && !canAccessPrivateCircle(viewer?.row ?? null)) {
+    return errorResponse("not_found", "Rig not found.", 404);
+  }
   const clientKey = viewer
     ? `u:${viewer.row.id}`
     : `ip:${await getClientIpHash(request, getPepper(env))}`;
@@ -608,10 +786,10 @@ export async function handleAddFavorite(
   if (!authCheck.ok) return authCheck.response;
   const userId = authCheck.auth.row.id;
 
-  const existing = await env.DB.prepare("SELECT id FROM rigs WHERE id = ? AND status = 'active'")
+  const existing = await env.DB.prepare("SELECT id, visibility FROM rigs WHERE id = ? AND status = 'active'")
     .bind(rigId)
-    .first<{ id: string }>();
-  if (!existing) {
+    .first<{ id: string; visibility: string }>();
+  if (!existing || (existing.visibility === "private" && !canAccessPrivateCircle(authCheck.auth.row))) {
     return errorResponse("not_found", "Rig not found.", 404);
   }
 
@@ -682,7 +860,7 @@ export async function handleReportRig(
   }
 
   const rig = await env.DB.prepare(
-    "SELECT id, slug, title, status, is_featured, reports_count FROM rigs WHERE id = ? AND status != 'deleted'",
+    "SELECT id, slug, title, status, visibility, is_featured, reports_count FROM rigs WHERE id = ? AND status != 'deleted'",
   )
     .bind(rigId)
     .first<{
@@ -690,10 +868,11 @@ export async function handleReportRig(
       slug: string;
       title: string;
       status: string;
+      visibility: string;
       is_featured: number;
       reports_count: number;
     }>();
-  if (!rig) {
+  if (!rig || rig.visibility === "private") {
     return errorResponse("not_found", "Rig not found.", 404);
   }
 
@@ -790,12 +969,15 @@ export async function handleAdminFeatureRig(
   }
 
   const rig = await env.DB.prepare(
-    "SELECT id, is_featured FROM rigs WHERE id = ? AND status != 'deleted'",
+    "SELECT id, is_featured, visibility FROM rigs WHERE id = ? AND status != 'deleted'",
   )
     .bind(rigId)
-    .first<{ id: string; is_featured: number }>();
+    .first<{ id: string; is_featured: number; visibility: string }>();
   if (!rig) {
     return errorResponse("not_found", "Rig not found.", 404);
+  }
+  if (rig.visibility === "private") {
+    return errorResponse("invalid_request", "Private rigs cannot be featured.", 400);
   }
 
   let nextFeatured = rig.is_featured === 1 ? 0 : 1;
@@ -839,7 +1021,7 @@ export async function queryUserProfile(
   if (!user) return null;
 
   const statsRow = await env.DB.prepare(
-    "SELECT COUNT(*) AS rigs_count, COALESCE(SUM(downloads_count), 0) AS total_downloads, COALESCE(SUM(favorites_count), 0) AS total_favorites FROM rigs WHERE author_id = ? AND status = 'active'",
+    "SELECT COUNT(*) AS rigs_count, COALESCE(SUM(downloads_count), 0) AS total_downloads, COALESCE(SUM(favorites_count), 0) AS total_favorites FROM rigs WHERE author_id = ? AND status = 'active' AND visibility = 'public'",
   )
     .bind(user.id)
     .first<{ rigs_count: number; total_downloads: number; total_favorites: number }>();
@@ -859,7 +1041,7 @@ export async function queryUserProfile(
       ${viewerSelect}
     FROM rigs r
     JOIN users u ON u.id = r.author_id
-    WHERE r.author_id = ? AND r.status = 'active'
+    WHERE r.author_id = ? AND r.status = 'active' AND r.visibility = 'public'
     ORDER BY r.created_at DESC
     LIMIT ? OFFSET ?
   `;

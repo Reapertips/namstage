@@ -1477,6 +1477,11 @@ class UiRenderer {
   UiRect comm_insp_detail_btn_{};
   UiRect comm_insp_author_btn_{};
   UiRect comm_native_toggle_{};
+  UiRect comm_private_btn_{};
+  UiRect comm_invite_btn_{};
+  UiRect comm_pub_vis_public_{};
+  UiRect comm_pub_vis_private_{};
+  bool comm_pub_is_private_ = false;
   UiRect comm_share_btn_{};
   UiRect comm_account_btn_{};
   UiRect comm_account_menu_rect_{};

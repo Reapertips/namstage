@@ -418,6 +418,8 @@ CommunityRigItem parse_rig_item(const nlohmann::json& j) {
   }
   r.has_external_plugins = j.value("has_external_plugins", false);
   r.board_image_url = j.value("board_image_url", std::string());
+  r.is_private = (j.value("visibility", std::string("public")) == "private");
+  r.has_bundle = j.value("has_bundle", false);
   r.is_featured = j.value("is_featured", false);
   r.status = j.value("status", std::string("active"));
   r.downloads_count = j.value("downloads_count", 0);
@@ -492,6 +494,7 @@ void parse_user_fields(const nlohmann::json& u, CommunityAuthSession& out) {
   out.email = u.value("email", out.email);
   out.is_verified = u.value("is_verified", out.is_verified);
   out.is_admin = u.value("is_admin", out.is_admin);
+  out.in_private_circle = u.value("in_private_circle", out.in_private_circle) || out.is_admin;
 }
 
 std::string build_loopback_reply_html(const std::string& heading, const std::string& sub) {
@@ -1057,6 +1060,7 @@ bool CommunityClient::save_session(const std::filesystem::path& session_file,
       {"email", session.email},
       {"is_verified", session.is_verified},
       {"is_admin", session.is_admin},
+      {"in_private_circle", session.in_private_circle},
   };
   static std::atomic<uint64_t> tmp_seq{0};
   const uint64_t seq = tmp_seq.fetch_add(1u, std::memory_order_relaxed);
@@ -1124,6 +1128,8 @@ bool CommunityClient::load_session(const std::filesystem::path& session_file,
   out_session.email = j.value("email", std::string());
   out_session.is_verified = j.value("is_verified", false);
   out_session.is_admin = j.value("is_admin", false);
+  out_session.in_private_circle =
+      j.value("in_private_circle", false) || out_session.is_admin;
   return out_session.is_authenticated();
 }
 
@@ -1180,7 +1186,8 @@ bool CommunityClient::download_board_png_to_cache(const std::string& board_image
                                                   const std::filesystem::path& cache_dir,
                                                   std::filesystem::path& out_path,
                                                   const std::atomic<bool>* cancel_flag,
-                                                  const CommunityHttpFn& http_override) {
+                                                  const CommunityHttpFn& http_override,
+                                                  const std::string& access_token) {
   out_path.clear();
   if (board_image_url.empty() || !is_valid_rig_id(rig_id)) return false;
   std::error_code ec;
@@ -1193,7 +1200,7 @@ bool CommunityClient::download_board_png_to_cache(const std::string& board_image
     return true;
   }
 
-  const auto resp = do_http("GET", board_image_url, {}, {}, {}, cancel_flag, http_override);
+  const auto resp = do_http("GET", board_image_url, access_token, {}, {}, cancel_flag, http_override);
   if (!resp.error.empty() || resp.status_code < 200 || resp.status_code >= 300 ||
       resp.body.size() < 33 || resp.body.size() > kCommunityMaxBoardPngBytes) {
     return false;
@@ -1498,6 +1505,7 @@ CommunityFeedPage CommunityClient::fetch_rigs(const CommunityEndpoints& endpoint
   if (!query.rig_type.empty()) url << "&type=" << url_encode(query.rig_type);
   if (query.verified_only) url << "&verified=1";
   if (query.featured_only) url << "&featured=1";
+  if (query.private_scope) url << "&scope=private";
   if (!query.tags.empty()) {
     std::string joined;
     for (size_t i = 0; i < query.tags.size(); ++i) {
@@ -1575,7 +1583,7 @@ bool CommunityClient::publish_rig(const CommunityEndpoints& endpoints,
     if (out_error) *out_error = "Preset state is empty.";
     return false;
   }
-  if (!req.inspection.can_publish()) {
+  if (!req.is_private && !req.inspection.can_publish()) {
     if (out_error) {
       *out_error =
           "For safety and copyright, Community rigs only allow NamStage factory assets and "
@@ -1612,22 +1620,63 @@ bool CommunityClient::publish_rig(const CommunityEndpoints& endpoints,
     if (!t.empty()) tags_arr.push_back(t);
     if (tags_arr.size() >= 3u) break;
   }
-  nlohmann::json payload = {
-      {"title", req.title},
-      {"category", req.category},
-      {"note", req.note},
-      {"gear_meta", req.gear_meta},
-      {"tags", std::move(tags_arr)},
-      {"namstage_min_version", req.namstage_min_version},
-      {"preset_json", std::move(preset_payload)},
-      {"tone3000_refs", std::move(t3k_arr)},
-      {"external_plugins", std::move(ext_arr)},
-  };
-  if (!req.board_png_bytes.empty()) {
-    payload["board_image_png_b64"] = base64_encode(req.board_png_bytes);
+
+  Tone3000HttpResponse resp{};
+  if (req.is_private) {
+    const std::string boundary = "----NamStagePrivateRigBoundary9f3a7c2e";
+    std::string mp;
+    mp.reserve(req.board_png_bytes.size() + req.rig_bundle_bytes.size() + 32768u);
+    auto add_field = [&](const std::string& name, const std::string& value) {
+      mp += "--" + boundary + "\r\n";
+      mp += "Content-Disposition: form-data; name=\"" + name + "\"\r\n\r\n";
+      mp += value + "\r\n";
+    };
+    auto add_file = [&](const std::string& name, const std::string& filename,
+                        const std::string& mime, const std::vector<uint8_t>& bytes) {
+      mp += "--" + boundary + "\r\n";
+      mp += "Content-Disposition: form-data; name=\"" + name + "\"; filename=\"" + filename +
+            "\"\r\n";
+      mp += "Content-Type: " + mime + "\r\n\r\n";
+      mp.append(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+      mp += "\r\n";
+    };
+    add_field("title", req.title);
+    add_field("category", req.category);
+    add_field("note", req.note);
+    add_field("gear_meta", req.gear_meta);
+    add_field("visibility", "private");
+    add_field("tags", tags_arr.dump());
+    add_field("namstage_min_version", req.namstage_min_version);
+    add_field("preset_json", preset_payload.dump());
+    add_field("tone3000_refs", t3k_arr.dump());
+    add_field("external_plugins", ext_arr.dump());
+    if (!req.board_png_bytes.empty()) {
+      add_file("board_image", "board.png", "image/png", req.board_png_bytes);
+    }
+    if (!req.rig_bundle_bytes.empty()) {
+      add_file("rig_bundle", "rig.namrig", "application/zip", req.rig_bundle_bytes);
+    }
+    mp += "--" + boundary + "--\r\n";
+    resp = do_http("POST", endpoints.api_origin + "/v1/rigs", access_token,
+                   "multipart/form-data; boundary=" + boundary, mp, cancel_flag, http_override);
+  } else {
+    nlohmann::json payload = {
+        {"title", req.title},
+        {"category", req.category},
+        {"note", req.note},
+        {"gear_meta", req.gear_meta},
+        {"tags", std::move(tags_arr)},
+        {"namstage_min_version", req.namstage_min_version},
+        {"preset_json", std::move(preset_payload)},
+        {"tone3000_refs", std::move(t3k_arr)},
+        {"external_plugins", std::move(ext_arr)},
+    };
+    if (!req.board_png_bytes.empty()) {
+      payload["board_image_png_b64"] = base64_encode(req.board_png_bytes);
+    }
+    resp = do_http("POST", endpoints.api_origin + "/v1/rigs", access_token,
+                   "application/json", payload.dump(), cancel_flag, http_override);
   }
-  const auto resp = do_http("POST", endpoints.api_origin + "/v1/rigs", access_token,
-                            "application/json", payload.dump(), cancel_flag, http_override);
   if (out_status_code) *out_status_code = resp.status_code;
   if (!resp.error.empty() || resp.status_code < 200 || resp.status_code >= 300) {
     if (out_error) *out_error = extract_api_error(resp, "Could not publish rig");
@@ -1640,6 +1689,84 @@ bool CommunityClient::publish_rig(const CommunityEndpoints& endpoints,
   }
   out_rig = parse_rig_item(j["rig"]);
   return !out_rig.id.empty();
+}
+
+bool CommunityClient::download_rig_bundle(const CommunityEndpoints& endpoints,
+                                          const std::string& access_token,
+                                          const std::string& rig_id,
+                                          const std::filesystem::path& dest_path,
+                                          std::string* out_error,
+                                          const std::atomic<bool>* cancel_flag,
+                                          const CommunityHttpFn& http_override,
+                                          int* out_status_code) {
+  if (out_status_code) *out_status_code = 0;
+  if (!is_valid_rig_id(rig_id) || access_token.empty()) {
+    if (out_error) *out_error = "Invalid private rig request.";
+    return false;
+  }
+  const auto resp = do_http("GET",
+                            endpoints.api_origin + "/v1/rigs/" + url_encode(rig_id) + "/bundle",
+                            access_token, {}, {}, cancel_flag, http_override);
+  if (out_status_code) *out_status_code = resp.status_code;
+  if (!resp.error.empty() || resp.status_code < 200 || resp.status_code >= 300) {
+    if (out_error) *out_error = extract_api_error(resp, "Could not download private rig bundle");
+    return false;
+  }
+  if (resp.body.size() < 22u || resp.body[0] != 'P' || resp.body[1] != 'K') {
+    if (out_error) *out_error = "Downloaded rig bundle is invalid.";
+    return false;
+  }
+  std::error_code ec;
+  if (dest_path.has_parent_path()) {
+    std::filesystem::create_directories(dest_path.parent_path(), ec);
+  }
+  std::ofstream ofs(dest_path, std::ios::binary | std::ios::trunc);
+  if (!ofs) {
+    if (out_error) *out_error = "Could not write rig bundle file.";
+    return false;
+  }
+  ofs.write(reinterpret_cast<const char*>(resp.body.data()),
+            static_cast<std::streamsize>(resp.body.size()));
+  ofs.close();
+  if (!ofs) {
+    std::filesystem::remove(dest_path, ec);
+    if (out_error) *out_error = "Failed writing rig bundle file.";
+    return false;
+  }
+  return true;
+}
+
+bool CommunityClient::create_circle_invite(const CommunityEndpoints& endpoints,
+                                           const std::string& access_token,
+                                           const std::string& note,
+                                           int max_uses,
+                                           int expires_days,
+                                           std::string& out_invite_url,
+                                           std::string* out_error,
+                                           const std::atomic<bool>* cancel_flag,
+                                           const CommunityHttpFn& http_override,
+                                           int* out_status_code) {
+  out_invite_url.clear();
+  if (out_status_code) *out_status_code = 0;
+  const nlohmann::json body = {
+      {"note", note},
+      {"max_uses", std::clamp(max_uses, 1, 20)},
+      {"expires_days", std::clamp(expires_days, 1, 30)},
+  };
+  const auto resp = do_http("POST", endpoints.api_origin + "/v1/admin/circle/invites", access_token,
+                            "application/json", body.dump(), cancel_flag, http_override);
+  if (out_status_code) *out_status_code = resp.status_code;
+  if (!resp.error.empty() || resp.status_code < 200 || resp.status_code >= 300) {
+    if (out_error) *out_error = extract_api_error(resp, "Could not create invite link");
+    return false;
+  }
+  const auto j = nlohmann::json::parse(resp.body.begin(), resp.body.end(), nullptr, false);
+  if (!j.is_object()) {
+    if (out_error) *out_error = "Invalid invite response";
+    return false;
+  }
+  out_invite_url = j.value("invite_url", std::string());
+  return !out_invite_url.empty();
 }
 
 bool CommunityClient::delete_rig(const CommunityEndpoints& endpoints,

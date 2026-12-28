@@ -455,6 +455,126 @@ void test_community_audit_hardening() {
   std::filesystem::remove_all(tmp, ec);
 }
 
+void test_private_circle_client_flow() {
+  const auto tmp = make_temp_dir("priv_circle");
+
+  // 1. Session persistence for in_private_circle
+  CommunityAuthSession s{};
+  s.access_token = "tok_priv_123";
+  s.refresh_token = "ref_priv_123";
+  s.user_id = "u_priv";
+  s.handle = "friend";
+  s.in_private_circle = true;
+  const auto sfile = tmp / "session.json";
+  CHECK(CommunityClient::save_session(sfile, s), "save_session should succeed");
+  CommunityAuthSession loaded{};
+  CHECK(CommunityClient::load_session(sfile, loaded), "load_session should succeed");
+  CHECK(loaded.in_private_circle, "in_private_circle should roundtrip through session file");
+
+  // 2. Private publish multipart upload (skips local custom file gate, sends visibility=private + rig_bundle)
+  std::string captured_ct;
+  std::string captured_body;
+  std::string captured_url;
+  std::string captured_bearer;
+  const std::vector<uint8_t> fake_zip = {0x50, 0x4b, 0x03, 0x04, 0x14, 0x00, 0x00, 0x00,
+                                         0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+                                         0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xaa, 0xbb};
+  auto mock_http = [&](const std::string& method, const std::string& url,
+                       const std::string& bearer, const std::string& ct, const std::string& body) {
+    captured_url = url;
+    captured_bearer = bearer;
+    captured_ct = ct;
+    captured_body = body;
+    Tone3000HttpResponse r{};
+    r.status_code = 200;
+    if (method == "POST" && url.find("/v1/rigs") != std::string::npos) {
+      r.status_code = 201;
+      const std::string resp_str = nlohmann::json{
+          {"rig",
+           {{"id", "11111111-2222-3333-4444-555555555555"},
+            {"slug", "p-secret123"},
+            {"title", "Custom Rig"},
+            {"category", "dist"},
+            {"visibility", "private"},
+            {"has_bundle", true},
+            {"board_image_url", "https://api.namstage.com/v1/rigs/11111111-2222-3333-4444-555555555555/board"}}}}
+                                       .dump();
+      r.body.assign(resp_str.begin(), resp_str.end());
+    } else if (method == "GET" && url.find("/bundle") != std::string::npos) {
+      r.body = fake_zip;
+    } else if (method == "POST" && url.find("/v1/admin/circle/invites") != std::string::npos) {
+      r.status_code = 201;
+      const std::string resp_str =
+          nlohmann::json{{"invite_url", "https://namstage.com/invite/TESTCODE1234567890"}}.dump();
+      r.body.assign(resp_str.begin(), resp_str.end());
+    } else if (method == "GET" && url.find("/v1/rigs?") != std::string::npos) {
+      const std::string resp_str =
+          nlohmann::json{{"items", nlohmann::json::array()}, {"page", 1}, {"page_size", 24},
+                         {"total", 0}, {"has_more", false}}
+              .dump();
+      r.body.assign(resp_str.begin(), resp_str.end());
+    }
+    return r;
+  };
+
+  CommunityPublishRequest req{};
+  req.title = "Custom Rig";
+  req.category = "dist";
+  req.is_private = true;
+  req.inspection.sanitized_preset_json = nlohmann::json{
+      {"version", 2},
+      {"nam_model_path", "/Users/friend/MyCustom5150.nam"},
+      {"chain", nlohmann::json::array()},
+  };
+  req.inspection.blocked_custom_files = {"MyCustom5150.nam"};
+  req.rig_bundle_bytes = fake_zip;
+
+  CommunityRigItem out_rig{};
+  std::string err;
+  CHECK(CommunityClient::publish_rig(CommunityClient::default_endpoints(), "tok_priv_123", req,
+                                     out_rig, &err, nullptr, mock_http),
+        "Private publish_rig should succeed even with local custom files");
+  CHECK(captured_ct.find("multipart/form-data") != std::string::npos,
+        "Private publish must use multipart/form-data");
+  CHECK(captured_body.find("name=\"visibility\"\r\n\r\nprivate") != std::string::npos,
+        "Private publish multipart must send visibility=private");
+  CHECK(captured_body.find("name=\"rig_bundle\"") != std::string::npos,
+        "Private publish multipart must include rig_bundle");
+  CHECK(out_rig.is_private && out_rig.has_bundle,
+        "Parsed private rig must have is_private=true and has_bundle=true");
+
+  // 3. Private feed query appends scope=private
+  CommunityFeedQuery fq{};
+  fq.private_scope = true;
+  (void)CommunityClient::fetch_rigs(CommunityClient::default_endpoints(), "tok_priv_123", fq,
+                                    nullptr, mock_http);
+  CHECK(captured_url.find("scope=private") != std::string::npos,
+        "fetch_rigs with private_scope must pass scope=private");
+
+  // 4. Download private rig bundle with bearer token
+  const auto dl_path = tmp / "downloaded.namrig";
+  CHECK(CommunityClient::download_rig_bundle(CommunityClient::default_endpoints(), "tok_priv_123",
+                                             "11111111-2222-3333-4444-555555555555", dl_path, &err,
+                                             nullptr, mock_http),
+        "download_rig_bundle should succeed for valid ZIP");
+  CHECK(captured_bearer == "tok_priv_123", "download_rig_bundle must send bearer token");
+  CHECK(std::filesystem::exists(dl_path) &&
+            std::filesystem::file_size(dl_path) == fake_zip.size(),
+        "Downloaded .namrig file size should match");
+
+  // 5. Admin create circle invite
+  std::string invite_url;
+  CHECK(CommunityClient::create_circle_invite(CommunityClient::default_endpoints(), "tok_admin",
+                                              "friend", 1, 7, invite_url, &err, nullptr,
+                                              mock_http),
+        "create_circle_invite should succeed");
+  CHECK(invite_url == "https://namstage.com/invite/TESTCODE1234567890",
+        "create_circle_invite should return invite_url");
+
+  std::error_code ec;
+  std::filesystem::remove_all(tmp, ec);
+}
+
 }  // namespace
 
 int main() {
@@ -465,6 +585,7 @@ int main() {
   test_http_api_client_guards_and_parsing();
   test_plugin_audition_snapshot_restore_and_missing_vst3();
   test_community_audit_hardening();
+  test_private_circle_client_flow();
 
   if (g_failures > 0) {
     std::cerr << "rt_amp_community_tests FAILED (" << g_failures << " failures)\n";

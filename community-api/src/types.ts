@@ -1,6 +1,7 @@
 export type RigCategory = "dist" | "crunch" | "lead" | "clean" | "special";
 export type RigSort = "featured" | "popular" | "latest" | "saved";
 export type RigStatus = "active" | "hidden" | "deleted";
+export type RigVisibility = "public" | "private";
 
 export interface RuntimeSecrets {
   JWT_SECRET: string;
@@ -34,6 +35,7 @@ export interface UserRow {
   is_verified: number;
   is_admin: number;
   is_banned: number;
+  in_private_circle?: number;
   created_at: number;
 }
 
@@ -53,6 +55,7 @@ export interface PublicUser {
 
 export interface PrivateUser extends PublicUser {
   email: string;
+  in_private_circle: boolean;
 }
 
 export interface Tone3000Ref {
@@ -94,6 +97,8 @@ export interface RigRow {
   external_plugins_json: string;
   has_external_plugins: number;
   board_image_key: string;
+  visibility?: RigVisibility;
+  bundle_key?: string;
   is_featured: number;
   status: RigStatus;
   downloads_count: number;
@@ -125,6 +130,8 @@ export interface RigSummary {
   external_plugins: ExternalPluginRef[];
   has_external_plugins: boolean;
   board_image_url: string;
+  visibility: RigVisibility;
+  has_bundle: boolean;
   is_featured: boolean;
   status: RigStatus;
   downloads_count: number;

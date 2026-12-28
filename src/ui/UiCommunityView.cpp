@@ -1703,6 +1703,8 @@ void UiRenderer::draw_community_workspace(BLContext& ctx) {
                      colors::kSoft, 0, aw - 10.0f);
     }
 
+    comm_private_btn_ = {};
+    comm_invite_btn_ = {};
     comm_share_btn_ = {comm_account_btn_.x - 7.0f - 86.0f, r1_y, 86.0f, 26.0f};
     draw_outline_btn(ctx, comm_share_btn_, 5.5f,
                      comm_share_btn_.contains(hover_x_, hover_y_) ? colors::kSel
@@ -1710,6 +1712,29 @@ void UiRenderer::draw_community_workspace(BLContext& ctx) {
                      colors::kBorderMid);
     draw_text_line(ctx, comm_share_btn_.x + 43.0f, r1_cy, "+ Share Rig", 12.0f, 600,
                    colors::kText, 0);
+
+    if (snap_.community_in_private_circle) {
+      const float priv_w = 62.0f;
+      comm_private_btn_ = {comm_share_btn_.x - 6.0f - priv_w, r1_y, priv_w, 26.0f};
+      const bool p_act = snap_.community_private_scope;
+      const bool hov_p = comm_private_btn_.contains(hover_x_, hover_y_);
+      draw_outline_btn(ctx, comm_private_btn_, 5.5f,
+                       p_act ? colors::kAccBg : (hov_p ? colors::kSel : colors::kControlBg),
+                       p_act ? colors::kAccBorder
+                             : (hov_p ? colors::kBorderMid : colors::kBorderSubtle));
+      draw_text_line(ctx, comm_private_btn_.x + priv_w * 0.5f, r1_cy, "Private", 12.0f,
+                     p_act ? 600 : 500, p_act ? colors::kText : colors::kSoft, 0);
+
+      if (snap_.community_is_admin && p_act) {
+        const float inv_w = 60.0f;
+        comm_invite_btn_ = {comm_private_btn_.x - 6.0f - inv_w, r1_y, inv_w, 26.0f};
+        const bool hov_inv = comm_invite_btn_.contains(hover_x_, hover_y_);
+        draw_outline_btn(ctx, comm_invite_btn_, 5.5f, hov_inv ? colors::kSel : colors::kControlBg,
+                         hov_inv ? colors::kBorderMid : colors::kBorderSubtle);
+        draw_text_line(ctx, comm_invite_btn_.x + inv_w * 0.5f, r1_cy, "+ Invite", 12.0f, 500,
+                       colors::kSoft, 0);
+      }
+    }
 
     // ---- Row 2: Borderless Soft Tags + Expand Chevron ----
     comm_tags_toggle_btn_ = {full_w - pad_x - tag_toggle_w, top_y + row1_h + 7.0f, tag_toggle_w,
@@ -2235,6 +2260,8 @@ void UiRenderer::draw_community_modals(BLContext& ctx) {
   comm_modal_secondary_btn_ = {};
   comm_pub_title_rect_ = {};
   comm_pub_note_rect_ = {};
+  comm_pub_vis_public_ = {};
+  comm_pub_vis_private_ = {};
   comm_pub_tag_chips_.clear();
   comm_report_input_rect_ = {};
 
@@ -2244,6 +2271,9 @@ void UiRenderer::draw_community_modals(BLContext& ctx) {
       comm_pub_category_ = assets::CommunityClient::folder_to_category(snap_.active_preset_folder);
       comm_pub_note_.clear();
       comm_pub_tags_.clear();
+      comm_pub_is_private_ = snap_.community_in_private_circle &&
+                             (!snap_.community_publish_blocked_files.empty() ||
+                              snap_.community_private_scope);
       comm_pub_initialized_ = true;
       text_cursor_ = comm_pub_title_.size();
       text_sel_anchor_ = text_cursor_;
@@ -2376,10 +2406,17 @@ void UiRenderer::draw_community_modals(BLContext& ctx) {
                      comm_focus_field_ == 3, text_cursor_, text_sel_anchor_, meas_cb, text_cb);
 
     const float warn_top = note_top + 42.0f;
-    const bool blocked = !snap_.community_publish_blocked_files.empty();
+    const bool use_priv = snap_.community_in_private_circle && comm_pub_is_private_;
+    const bool blocked = !use_priv && !snap_.community_publish_blocked_files.empty();
     const bool title_too_short = comm_pub_title_.size() < 3u;
     const bool disable_pub = blocked || title_too_short || snap_.community_publishing;
-    if (blocked) {
+    if (use_priv) {
+      const UiRect wr{rx, warn_top, rw, 40.0f};
+      draw_outline_btn(ctx, wr, 7.0f, colors::kAccBg, colors::kAccBorder);
+      draw_text_line(ctx, wr.x + 12.0f, wr.y + 20.0f,
+                     "Private Vault · includes local .nam & IR files (circle only)", 12.0f, 500,
+                     colors::kText, -1, rw - 24.0f);
+    } else if (blocked) {
       const UiRect wr{rx, warn_top, rw, 54.0f};
       draw_outline_btn(ctx, wr, 7.0f, colors::kAmberBg, colors::kAmberBorder);
       std::string line1 = "Custom file blocked: " + snap_.community_publish_blocked_files[0];
@@ -2398,13 +2435,31 @@ void UiRenderer::draw_community_modals(BLContext& ctx) {
 
     ctx.fill_rect(BLRect(comm_modal_rect_.x, comm_modal_rect_.y + mh - 52.0f, mw, 1.0f),
                   rgba(colors::kLine));
-    const std::string pub_as =
-        snap_.community_logged_in ? ("Publishing as @" + snap_.community_handle) : "Sign in required";
-    draw_text_line(ctx, comm_modal_rect_.x + 20.0f, comm_modal_rect_.y + mh - 26.0f,
-                   pub_as.c_str(), 12.0f, 400, colors::kMuted, -1);
+    if (snap_.community_in_private_circle) {
+      const float vy = comm_modal_rect_.y + mh - 40.0f;
+      const UiRect vseg{comm_modal_rect_.x + 20.0f, vy, 132.0f, 28.0f};
+      draw_outline_btn(ctx, vseg, 6.0f, colors::kRecessed, colors::kBorderSubtle);
+      comm_pub_vis_public_ = {vseg.x + 2.0f, vy + 2.0f, 63.0f, 24.0f};
+      comm_pub_vis_private_ = {vseg.x + 67.0f, vy + 2.0f, 63.0f, 24.0f};
+      if (!use_priv) {
+        draw_outline_btn(ctx, comm_pub_vis_public_, 4.5f, colors::kSheet, colors::kBorderMid);
+      } else {
+        draw_outline_btn(ctx, comm_pub_vis_private_, 4.5f, colors::kAccBg, colors::kAccBorder);
+      }
+      draw_text_line(ctx, comm_pub_vis_public_.x + 31.5f, vy + 14.0f, "Public", 12.0f,
+                     !use_priv ? 600 : 500, !use_priv ? colors::kText : colors::kMuted, 0);
+      draw_text_line(ctx, comm_pub_vis_private_.x + 31.5f, vy + 14.0f, "Private", 12.0f,
+                     use_priv ? 600 : 500, use_priv ? colors::kText : colors::kMuted, 0);
+    } else {
+      const std::string pub_as =
+          snap_.community_logged_in ? ("Publishing as @" + snap_.community_handle) : "Sign in required";
+      draw_text_line(ctx, comm_modal_rect_.x + 20.0f, comm_modal_rect_.y + mh - 26.0f,
+                     pub_as.c_str(), 12.0f, 400, colors::kMuted, -1);
+    }
 
-    comm_modal_primary_btn_ = {comm_modal_rect_.x + mw - 116.0f, comm_modal_rect_.y + mh - 40.0f,
-                               96.0f, 28.0f};
+    const float prim_w = use_priv ? 114.0f : 96.0f;
+    comm_modal_primary_btn_ = {comm_modal_rect_.x + mw - 20.0f - prim_w, comm_modal_rect_.y + mh - 40.0f,
+                               prim_w, 28.0f};
     comm_modal_secondary_btn_ = {comm_modal_primary_btn_.x - 76.0f, comm_modal_rect_.y + mh - 40.0f,
                                  68.0f, 28.0f};
     draw_outline_btn(ctx, comm_modal_secondary_btn_, 6.0f, colors::kControlBg, colors::kLine);
@@ -2413,9 +2468,10 @@ void UiRenderer::draw_community_modals(BLContext& ctx) {
     draw_outline_btn(ctx, comm_modal_primary_btn_, 6.0f,
                      disable_pub ? colors::kControlBg : colors::kAccBg,
                      disable_pub ? colors::kLine : colors::kAccBorder);
-    draw_text_line(ctx, comm_modal_primary_btn_.x + 48.0f, comm_modal_primary_btn_.y + 14.0f,
-                   snap_.community_publishing ? "Publishing..." : "Publish Rig", 12.0f, 600,
-                   disable_pub ? colors::kDim : colors::kText, 0);
+    draw_text_line(ctx, comm_modal_primary_btn_.x + prim_w * 0.5f, comm_modal_primary_btn_.y + 14.0f,
+                   snap_.community_publishing ? "Publishing..."
+                                              : (use_priv ? "Publish Private" : "Publish Rig"),
+                   12.0f, 600, disable_pub ? colors::kDim : colors::kText, 0);
   } else if (snap_.community_modal == 2u) {
     const float mw = 392.0f;
     const float mh = 208.0f;
@@ -2753,6 +2809,7 @@ bool UiRenderer::update_community_cursor_hint(float x, float y) {
     bool hand = comm_sort_btn_.contains(x, y) || comm_filters_btn_.contains(x, y) ||
                 comm_view_grid_btn_.contains(x, y) || comm_view_list_btn_.contains(x, y) ||
                 comm_tags_toggle_btn_.contains(x, y) || comm_share_btn_.contains(x, y) ||
+                comm_private_btn_.contains(x, y) || comm_invite_btn_.contains(x, y) ||
                 comm_account_btn_.contains(x, y) || comm_clear_all_btn_.contains(x, y) ||
                 comm_retry_btn_.contains(x, y) || comm_load_more_btn_.contains(x, y) ||
                 comm_insp_aud_btn_.contains(x, y) || comm_insp_save_btn_.contains(x, y) ||
@@ -2883,6 +2940,14 @@ bool UiRenderer::handle_community_pointer_down(float x, float y, uint32_t button
           return true;
         }
       }
+      if (snap_.community_in_private_circle && comm_pub_vis_public_.contains(x, y)) {
+        comm_pub_is_private_ = false;
+        return true;
+      }
+      if (snap_.community_in_private_circle && comm_pub_vis_private_.contains(x, y)) {
+        comm_pub_is_private_ = true;
+        return true;
+      }
       if (comm_modal_secondary_btn_.contains(x, y)) {
         comm_focus_field_ = 0;
         comm_pub_initialized_ = false;
@@ -2890,12 +2955,13 @@ bool UiRenderer::handle_community_pointer_down(float x, float y, uint32_t button
         sync_from_bridge();
         return true;
       }
+      const bool use_priv = snap_.community_in_private_circle && comm_pub_is_private_;
       if (comm_modal_primary_btn_.contains(x, y) &&
-          snap_.community_publish_blocked_files.empty() && comm_pub_title_.size() >= 3u &&
-          !snap_.community_publishing) {
+          (use_priv || snap_.community_publish_blocked_files.empty()) &&
+          comm_pub_title_.size() >= 3u && !snap_.community_publishing) {
         bridge_->community_set_publish_tags(comm_pub_tags_);
         bridge_->community_publish_current_rig(comm_pub_title_, comm_pub_category_, comm_pub_note_,
-                                               "");
+                                               "", use_priv);
         sync_from_bridge();
         return true;
       }
@@ -3300,6 +3366,16 @@ bool UiRenderer::handle_community_pointer_down(float x, float y, uint32_t button
     if (!comm_clear_all_btn_.empty() && comm_clear_all_btn_.contains(x, y)) {
       comm_search_query_.clear();
       apply_ext_filters("", "", snap_.community_sort, false, "", "", false, false, {});
+      return true;
+    }
+    if (!comm_private_btn_.empty() && comm_private_btn_.contains(x, y)) {
+      bridge_->community_set_private_scope(!snap_.community_private_scope);
+      sync_from_bridge();
+      return true;
+    }
+    if (!comm_invite_btn_.empty() && comm_invite_btn_.contains(x, y)) {
+      bridge_->community_create_circle_invite();
+      sync_from_bridge();
       return true;
     }
     if (comm_share_btn_.contains(x, y)) {

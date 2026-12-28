@@ -18,6 +18,7 @@
   "routes": [
     { "pattern": "api.namstage.com", "custom_domain": true },
     { "pattern": "namstage.com/rigs/*", "zone_name": "namstage.com" },
+    { "pattern": "namstage.com/invite/*", "zone_name": "namstage.com" },
     { "pattern": "namstage.com/@*", "zone_name": "namstage.com" },
     { "pattern": "namstage.com/terms", "zone_name": "namstage.com" },
     { "pattern": "namstage.com/terms/", "zone_name": "namstage.com" }

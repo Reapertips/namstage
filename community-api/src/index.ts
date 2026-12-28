@@ -12,6 +12,16 @@ import {
   handleTokenExchange,
   toPublicUser,
 } from "./auth";
+import {
+  handleAcceptInviteAuthenticated,
+  handleAdminCreateInvite,
+  handleAdminListCircle,
+  handleAdminRevokeInvite,
+  handleAdminSetCircleMember,
+  handleGetInvitePage,
+  handleInviteSendCode,
+  handleInviteVerifyCode,
+} from "./circle";
 import { CORS_HEADERS, errorResponse, htmlResponse, jsonResponse } from "./http";
 import { renderNotFoundPage, renderProfilePage, renderRigPage, renderTermsPage } from "./pages";
 import {
@@ -22,7 +32,9 @@ import {
   handleDeleteRig,
   handleGetAvatarMedia,
   handleGetBoardMedia,
+  handleGetPrivateBoard,
   handleGetRig,
+  handleGetRigBundle,
   handleGetUserProfile,
   handleListRigs,
   handleRecordDownload,
@@ -72,6 +84,20 @@ async function routeRequest(
   if (method === "GET" && path.startsWith("/media/avatars/")) {
     const filename = decodeSegment(path.slice("/media/avatars/".length));
     return handleGetAvatarMedia(env, filename);
+  }
+
+  // Private invite pages (noindex, 404 unless invite is active)
+  const inviteVerifyMatch = path.match(/^\/invite\/([^/]+)\/verify$/);
+  if (inviteVerifyMatch?.[1] && method === "POST") {
+    return handleInviteVerifyCode(request, env, decodeSegment(inviteVerifyMatch[1]));
+  }
+  const inviteSendMatch = path.match(/^\/invite\/([^/]+)\/send-code$/);
+  if (inviteSendMatch?.[1] && method === "POST") {
+    return handleInviteSendCode(request, env, decodeSegment(inviteSendMatch[1]));
+  }
+  const invitePageMatch = path.match(/^\/invite\/([^/]+)\/?$/);
+  if (invitePageMatch?.[1] && method === "GET") {
+    return handleGetInvitePage(env, decodeSegment(invitePageMatch[1]));
   }
 
   // Public web pages (namstage.com/terms, /rigs/:slug, /@:handle)
@@ -147,6 +173,24 @@ async function routeRequest(
   if (path === "/v1/rigs" && method === "GET") return handleListRigs(request, env);
   if (path === "/v1/rigs" && method === "POST") return handleCreateRig(request, env);
 
+  // Private circle invite acceptance + admin management
+  if (path === "/v1/circle/invites/accept" && method === "POST") {
+    return handleAcceptInviteAuthenticated(request, env);
+  }
+  if (path === "/v1/admin/circle" && method === "GET") {
+    return handleAdminListCircle(request, env);
+  }
+  if (path === "/v1/admin/circle/invites" && method === "POST") {
+    return handleAdminCreateInvite(request, env);
+  }
+  const revokeInviteMatch = path.match(/^\/v1\/admin\/circle\/invites\/([^/]+)$/);
+  if (revokeInviteMatch?.[1] && method === "DELETE") {
+    return handleAdminRevokeInvite(request, env, decodeSegment(revokeInviteMatch[1]));
+  }
+  if (path === "/v1/admin/circle/members" && method === "POST") {
+    return handleAdminSetCircleMember(request, env);
+  }
+
   // Admin feature toggle
   const featureMatch = path.match(/^\/v1\/admin\/rigs\/([^/]+)\/feature$/);
   if (featureMatch?.[1] && method === "POST") {
@@ -169,6 +213,16 @@ async function routeRequest(
   const reportMatch = path.match(/^\/v1\/rigs\/([^/]+)\/report$/);
   if (reportMatch?.[1] && method === "POST") {
     return handleReportRig(request, env, ctx, decodeSegment(reportMatch[1]));
+  }
+
+  const bundleMatch = path.match(/^\/v1\/rigs\/([^/]+)\/bundle$/);
+  if (bundleMatch?.[1] && method === "GET") {
+    return handleGetRigBundle(request, env, decodeSegment(bundleMatch[1]));
+  }
+
+  const privateBoardMatch = path.match(/^\/v1\/rigs\/([^/]+)\/board$/);
+  if (privateBoardMatch?.[1] && method === "GET") {
+    return handleGetPrivateBoard(request, env, decodeSegment(privateBoardMatch[1]));
   }
 
   // Single rig GET / DELETE

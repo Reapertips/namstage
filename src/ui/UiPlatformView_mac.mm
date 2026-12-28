@@ -207,7 +207,7 @@ void mac_inspect_drop_urls(NSArray<NSURL*>* urls, rt_amp::ui::UiDragPayload& out
       raw_paths.push_back([[url path] UTF8String]);
     } else {
       NSString* ext = [[[url path] pathExtension] lowercaseString];
-      if (mac_is_nam_ext(ext) || mac_is_wav_ext(ext)) {
+      if (mac_is_nam_ext(ext) || mac_is_wav_ext(ext) || [ext isEqualToString:@"namrig"]) {
         raw_paths.push_back([[url path] UTF8String]);
       }
     }
