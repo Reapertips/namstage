@@ -22,6 +22,13 @@ import {
   handleInviteSendCode,
   handleInviteVerifyCode,
 } from "./circle";
+import {
+  handleCreateRigComment,
+  handleDeleteRigComment,
+  handleListNotifications,
+  handleListRigComments,
+  handleMarkNotificationsRead,
+} from "./comments";
 import { CORS_HEADERS, errorResponse, htmlResponse, jsonResponse } from "./http";
 import { renderNotFoundPage, renderProfilePage, renderRigPage, renderTermsPage } from "./pages";
 import {
@@ -196,6 +203,32 @@ async function routeRequest(
   const featureMatch = path.match(/^\/v1\/admin\/rigs\/([^/]+)\/feature$/);
   if (featureMatch?.[1] && method === "POST") {
     return handleAdminFeatureRig(request, env, decodeSegment(featureMatch[1]));
+  }
+
+  // Notifications
+  if (path === "/v1/notifications" && method === "GET") {
+    return handleListNotifications(request, env);
+  }
+  if (path === "/v1/notifications/read" && method === "POST") {
+    return handleMarkNotificationsRead(request, env);
+  }
+
+  // Rig comments (public + private circle)
+  const commentItemMatch = path.match(/^\/v1\/rigs\/([^/]+)\/comments\/([^/]+)$/);
+  if (commentItemMatch?.[1] && commentItemMatch?.[2] && method === "DELETE") {
+    return handleDeleteRigComment(
+      request,
+      env,
+      decodeSegment(commentItemMatch[1]),
+      decodeSegment(commentItemMatch[2]),
+    );
+  }
+
+  const commentsMatch = path.match(/^\/v1\/rigs\/([^/]+)\/comments$/);
+  if (commentsMatch?.[1]) {
+    const id = decodeSegment(commentsMatch[1]);
+    if (method === "GET") return handleListRigComments(request, env, id);
+    if (method === "POST") return handleCreateRigComment(request, env, id);
   }
 
   // Rig actions

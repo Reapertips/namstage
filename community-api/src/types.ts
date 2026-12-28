@@ -103,6 +103,7 @@ export interface RigRow {
   status: RigStatus;
   downloads_count: number;
   favorites_count: number;
+  comments_count?: number;
   reports_count: number;
   namstage_min_version: string;
   created_at: number;
@@ -136,6 +137,7 @@ export interface RigSummary {
   status: RigStatus;
   downloads_count: number;
   favorites_count: number;
+  comments_count: number;
   reports_count: number;
   namstage_min_version: string;
   favorited_by_me: boolean;
@@ -166,4 +168,39 @@ export interface AccessTokenPayload {
 export interface AuthenticatedUser {
   row: UserRow;
   token: AccessTokenPayload;
+}
+
+export interface CommentAuthor {
+  id: string;
+  handle: string;
+  display_name: string;
+  avatar_url: string;
+  is_verified: boolean;
+}
+
+export interface RigCommentItem {
+  id: string;
+  rig_id: string;
+  parent_id: string | null;
+  body: string;
+  author: CommentAuthor;
+  created_at: number;
+  replies: RigCommentItem[];
+}
+
+export type NotificationType = "comment" | "reply";
+
+export interface NotificationItem {
+  id: string;
+  type: NotificationType;
+  rig_id: string;
+  rig_slug: string;
+  rig_title: string;
+  rig_category: RigCategory;
+  rig_visibility: RigVisibility;
+  comment_id: string;
+  comment_snippet: string;
+  actor: CommentAuthor;
+  is_read: boolean;
+  created_at: number;
 }

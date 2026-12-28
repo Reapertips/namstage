@@ -273,12 +273,98 @@ int main(int argc, char** argv) {
   ui.sync_from_bridge();
   save_view(ui, out_dir / "comm_05_publish_modal.png");
 
-  // 6. Rig Detail view
+  // 6. Rig Detail view (legacy view=1)
   bridge.state.community_modal = 0;
   bridge.state.community_view = 1;
   bridge.state.community_detail_rig = rigs[2];
   ui.sync_from_bridge();
   save_view(ui, out_dir / "comm_06_detail.png");
+
+  // 7. Option B: Tabbed Right Detail Sidebar (Comments tab + Bell unread rose dot)
+  const int64_t now_sec = static_cast<int64_t>(
+      std::chrono::duration_cast<std::chrono::seconds>(
+          std::chrono::system_clock::now().time_since_epoch())
+          .count());
+  rigs[0].comments_count = 3;
+  rigs[1].comments_count = 2;
+  rigs[2].comments_count = 3;
+  rigs[2].is_private = true;
+  rigs[2].has_bundle = true;
+  bridge.state.community_items = rigs;
+  bridge.state.community_items_revision = 2;
+  bridge.state.community_view = 0;
+  bridge.state.community_sidebar_open = true;
+  bridge.state.community_sidebar_tab = 1;
+  bridge.state.community_detail_rig = rigs[2];
+  bridge.state.community_user_id = "u-alejandro";
+  bridge.state.community_unread_notifications = 3;
+  bridge.state.community_auditioning = false;
+
+  rt_amp::assets::CommunityCommentItem c1{};
+  c1.id = "c1";
+  c1.rig_id = "r3";
+  c1.body = "That TS9 into the Nolly amp cuts right through drums. Super tight low end on Drop C.";
+  c1.author = {"u-fernando", "fernandoguerra", "Fernando Guerra", "", false};
+  c1.created_at = now_sec - 840;
+  rt_amp::assets::CommunityCommentItem rep1{};
+  rep1.id = "r1";
+  rep1.rig_id = "r3";
+  rep1.parent_id = "c1";
+  rep1.body = "Thanks man! Try kicking on the Delay for leads, I left it dialed at 1/8.";
+  rep1.author = {"u-alejandro", "alejandro", "Alejandro", "", true};
+  rep1.created_at = now_sec - 540;
+  c1.replies.push_back(rep1);
+
+  rt_amp::assets::CommunityCommentItem c2{};
+  c2.id = "c2";
+  c2.rig_id = "r3";
+  c2.body = "Just saved this one. Pulling 200Hz down 1.5dB on the 6-Band EQ sits crazy clean.";
+  c2.author = {"u-andres", "andrescampos", "Andres Campos", "", false};
+  c2.created_at = now_sec - 240;
+
+  bridge.state.community_comments = {c1, c2};
+  bridge.state.community_highlight_comment_id = "c1";
+
+  rt_amp::assets::CommunityNotificationItem n1{};
+  n1.id = "n1";
+  n1.type = "comment";
+  n1.rig_id = "r1";
+  n1.rig_title = "5153 Natural Amp Wall";
+  n1.comment_id = "c1";
+  n1.comment_snippet = "Best rhythm tone on here so far. Instant chug with zero fizz.";
+  n1.actor = {"u-fernando", "fernandoguerra", "Fernando", "", false};
+  n1.is_read = false;
+  n1.created_at = now_sec - 1320;
+  rt_amp::assets::CommunityNotificationItem n2{};
+  n2.id = "n2";
+  n2.type = "reply";
+  n2.rig_id = "r3";
+  n2.rig_title = "Herb 180 Djent Cut";
+  n2.rig_is_private = true;
+  n2.comment_id = "r1";
+  n2.comment_snippet = "Thanks man! Try kicking on the Delay for leads.";
+  n2.actor = {"u-andres", "andrescampos", "Andres", "", false};
+  n2.is_read = false;
+  n2.created_at = now_sec - 540;
+  bridge.state.community_notifications = {n1, n2};
+
+  ui.set_community_ui_state_for_test(false, false, false, 0, "r3");
+  ui.set_community_notif_pop_for_test(false);
+  ui.sync_from_bridge();
+  save_view(ui, out_dir / "comm_08_option_b_comments.png");
+
+  // 8. Option B: Active Audition Live state (solid cobalt Stop Audition + Live card border)
+  bridge.state.community_auditioning = true;
+  bridge.state.community_audition_rig_id = "r3";
+  bridge.state.community_audition_title = "Herb 180 Djent Cut";
+  bridge.state.community_audition_author = "alejandro";
+  ui.sync_from_bridge();
+  save_view(ui, out_dir / "comm_09_option_b_info.png");
+
+  // 9. Option B: Top-Bar Bell Notifications Popover Open
+  ui.set_community_notif_pop_for_test(true);
+  ui.sync_from_bridge();
+  save_view(ui, out_dir / "comm_10_notifications_popover.png");
 
   return 0;
 }

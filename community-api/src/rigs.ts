@@ -49,7 +49,7 @@ const RIG_SUMMARY_COLUMNS = `
       '' AS preset_json,
       r.chain_summary_json, r.tone3000_refs_json, r.external_plugins_json,
       r.has_external_plugins, r.board_image_key, r.visibility, r.bundle_key, r.is_featured, r.status,
-      r.downloads_count, r.favorites_count, r.reports_count, r.namstage_min_version,
+      r.downloads_count, r.favorites_count, r.comments_count, r.reports_count, r.namstage_min_version,
       r.created_at, r.updated_at`;
 
 function escapeLikePattern(raw: string): string {
@@ -103,6 +103,7 @@ export function formatRigSummary(row: RigWithAuthorRow, apiOrigin: string): RigS
     status: row.status,
     downloads_count: row.downloads_count,
     favorites_count: row.favorites_count,
+    comments_count: Number(row.comments_count ?? 0),
     reports_count: row.reports_count,
     namstage_min_version: row.namstage_min_version,
     favorited_by_me: row.viewer_favorited === 1,

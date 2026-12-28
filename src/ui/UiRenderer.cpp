@@ -39334,10 +39334,11 @@ bool UiRenderer::text_delete_word_backward() {
 
 bool UiRenderer::on_key_down(uint32_t key, uint32_t mods) {
   if (active_overlay_ == OverlayKind::kNone &&
-      (snap_.community_modal != 0u || snap_.community_open)) {
+      (snap_.community_modal != 0u || snap_.community_open || comm_notif_pop_open_)) {
     if (handle_community_key_down(key, mods)) return true;
     // Block all hidden Pedalboard/Sidebar/Looper shortcuts behind Community modal or workspace.
     if (snap_.community_modal != 0u) return true;
+    if (!snap_.community_open) return false;
     const bool cmd_k = (mods & kModCmd) != 0u || (mods & kModCtrl) != 0u;
     const bool allow_tuner = !cmd_k && !is_community_text_focused() && (key == 't' || key == 'T');
     if (!allow_tuner) return false;

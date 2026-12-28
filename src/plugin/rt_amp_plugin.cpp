@@ -316,6 +316,9 @@ class RtAmpPlugin final : public ui::UiHostBridge {
     };
     assets::Tone3000Client::load_session(tone3000_session_path(), t3k_session_);
     assets::CommunityClient::load_session(community_session_path(), comm_session_);
+    if (comm_session_.is_authenticated()) {
+      community_refresh_notifications();
+    }
     start_release_check_if_due();
   }
 
@@ -1016,6 +1019,16 @@ class RtAmpPlugin final : public ui::UiHostBridge {
       }
       out.community_detail_rig = comm_detail_rig_;
       out.community_detail_loading = comm_detail_loading_;
+      out.community_sidebar_open = comm_sidebar_open_;
+      out.community_sidebar_tab = comm_sidebar_tab_;
+      out.community_highlight_comment_id = comm_highlight_comment_id_;
+      out.community_comments = comm_comments_;
+      out.community_comments_loading = comm_comments_loading_;
+      out.community_comment_posting = comm_comment_posting_;
+      out.community_comments_error = comm_comments_error_;
+      out.community_notifications = comm_notifications_;
+      out.community_unread_notifications = comm_unread_notifications_;
+      out.community_notifications_loading = comm_notifications_loading_;
       out.community_profile = comm_profile_;
       out.community_profile_loading = comm_profile_loading_;
       out.community_profile_tab = comm_profile_tab_;
@@ -8917,6 +8930,9 @@ class RtAmpPlugin final : public ui::UiHostBridge {
     if (!my_avatar.empty()) {
       prefetch_community_avatar(my_avatar);
     }
+    if (open) {
+      community_refresh_notifications();
+    }
     if (should_fetch) {
       community_refresh_feed();
     }
@@ -9111,6 +9127,7 @@ class RtAmpPlugin final : public ui::UiHostBridge {
       if (ok && !t3k_shutdown_.load(std::memory_order_acquire)) {
         prefetch_community_avatar(avatar_url_copy);
         community_refresh_feed();
+        community_refresh_notifications();
       }
       request_ui_redraw();
     });
@@ -9138,6 +9155,13 @@ class RtAmpPlugin final : public ui::UiHostBridge {
       comm_fav_only_ = false;
       comm_private_scope_ = false;
       comm_profile_favorites_.clear();
+      comm_notifications_.clear();
+      comm_unread_notifications_ = 0;
+      comm_notifications_loading_ = false;
+      comm_sidebar_open_ = false;
+      comm_comments_.clear();
+      comm_comments_error_.clear();
+      comm_highlight_comment_id_.clear();
       for (auto& r : comm_items_) r.favorited_by_me = false;
       comm_detail_rig_.favorited_by_me = false;
       for (auto& r : comm_profile_.rigs.items) r.favorited_by_me = false;
@@ -9148,7 +9172,8 @@ class RtAmpPlugin final : public ui::UiHostBridge {
       std::lock_guard<std::mutex> wlk(t3k_workers_mutex_);
       for (auto& w : t3k_workers_) {
         if ((w.kind == 100 || w.kind == 107 || w.kind == 109 || w.kind == 110 ||
-             w.kind == 111 || w.kind == 112) &&
+             w.kind == 111 || w.kind == 112 || w.kind == 115 || w.kind == 117 ||
+             w.kind == 118 || w.kind == 119) &&
             w.cancel) {
           w.cancel->store(true, std::memory_order_release);
         }
@@ -9269,14 +9294,71 @@ class RtAmpPlugin final : public ui::UiHostBridge {
   }
 
   void community_open_detail(const std::string& id_or_slug) override {
+    community_open_detail_tab(id_or_slug, 0, {}, -1);
+  }
+
+  void community_close_detail() override {
+    {
+      std::lock_guard<std::mutex> lk(comm_mutex_);
+      comm_sidebar_open_ = false;
+      comm_highlight_comment_id_.clear();
+      if (comm_view_ == 1u) comm_view_ = 0u;
+    }
+    request_ui_redraw();
+  }
+
+  void community_set_sidebar_tab(uint8_t tab) override {
+    std::string rig_id_to_fetch;
+    {
+      std::lock_guard<std::mutex> lk(comm_mutex_);
+      comm_sidebar_tab_ = (tab == 1u) ? 1u : 0u;
+      if (comm_sidebar_tab_ == 1u && !comm_detail_rig_.id.empty() && !comm_comments_loading_) {
+        rig_id_to_fetch = comm_detail_rig_.id;
+      }
+    }
+    if (!rig_id_to_fetch.empty()) {
+      fetch_community_rig_comments(rig_id_to_fetch);
+    }
+    request_ui_redraw();
+  }
+
+  void community_open_detail_tab(const std::string& id_or_slug, uint8_t tab,
+                                 const std::string& highlight_comment_id,
+                                 int scope_hint) override {
     if (id_or_slug.empty()) return;
     uint64_t detail_gen = 0;
     uint64_t auth_gen = 0;
+    bool need_feed_refresh = false;
     {
       std::lock_guard<std::mutex> lk(comm_mutex_);
       comm_open_ = true;
-      comm_view_ = 1;
+      if (scope_hint == 0 || scope_hint == 1) {
+        const bool want_priv = (scope_hint == 1) &&
+                               comm_session_.is_authenticated() &&
+                               (comm_session_.in_private_circle || comm_session_.is_admin);
+        if (comm_private_scope_ != want_priv) {
+          comm_private_scope_ = want_priv;
+          need_feed_refresh = true;
+        }
+        comm_view_ = 0u;
+      } else if (comm_view_ == 1u) {
+        comm_view_ = 0u;
+      }
+      if (comm_items_.empty() && !comm_loading_) {
+        need_feed_refresh = true;
+      }
+      const bool same_rig =
+          (!comm_detail_rig_.id.empty() &&
+           (comm_detail_rig_.id == id_or_slug || comm_detail_rig_.slug == id_or_slug));
+      comm_sidebar_open_ = true;
+      comm_sidebar_tab_ = (tab == 1u) ? 1u : 0u;
+      comm_highlight_comment_id_ = highlight_comment_id;
       comm_detail_loading_ = true;
+      comm_comments_error_.clear();
+      if (!same_rig) {
+        comm_comments_.clear();
+      }
+      comm_comments_loading_ = true;
       comm_error_.clear();
       detail_gen = ++comm_detail_gen_;
       auth_gen = comm_auth_gen_;
@@ -9304,7 +9386,11 @@ class RtAmpPlugin final : public ui::UiHostBridge {
         }
       }
     }
+    if (need_feed_refresh) {
+      community_refresh_feed();
+    }
     request_ui_redraw();
+    fetch_community_rig_comments(id_or_slug);
     spawn_t3k_worker(103, [this, id_or_slug, detail_gen, auth_gen](
                               const std::shared_ptr<std::atomic<bool>>& cancel) {
       std::string token;
@@ -9344,6 +9430,336 @@ class RtAmpPlugin final : public ui::UiHostBridge {
         }
       }
       request_ui_redraw();
+    });
+  }
+
+  void fetch_community_rig_comments(const std::string& id_or_slug) {
+    if (id_or_slug.empty()) return;
+    uint64_t cgen = 0;
+    uint64_t auth_gen = 0;
+    {
+      std::lock_guard<std::mutex> lk(comm_mutex_);
+      comm_comments_loading_ = true;
+      comm_comments_error_.clear();
+      cgen = ++comm_comments_gen_;
+      auth_gen = comm_auth_gen_;
+    }
+    request_ui_redraw();
+    spawn_t3k_worker(115, [this, id_or_slug, cgen, auth_gen](
+                              const std::shared_ptr<std::atomic<bool>>& cancel) {
+      std::string token;
+      ensure_fresh_community_token(token, auth_gen, cancel.get(), /*open_signin_on_expire=*/false);
+      std::vector<assets::CommunityCommentItem> items;
+      int total = 0;
+      std::string err;
+      int status_code = 0;
+      const bool ok = assets::CommunityClient::fetch_rig_comments(
+          assets::CommunityClient::default_endpoints(), token, id_or_slug, items, &total, &err,
+          cancel.get(), {}, &status_code);
+      if (cancel->load(std::memory_order_acquire)) return;
+      if (ok) {
+        for (const auto& c : items) {
+          if (!c.author.avatar_url.empty()) prefetch_community_avatar(c.author.avatar_url);
+          for (const auto& rep : c.replies) {
+            if (!rep.author.avatar_url.empty()) prefetch_community_avatar(rep.author.avatar_url);
+          }
+        }
+      }
+      if (cancel->load(std::memory_order_acquire)) return;
+      {
+        std::lock_guard<std::mutex> lk(comm_mutex_);
+        if (cgen != comm_comments_gen_) return;
+        comm_comments_loading_ = false;
+        if (ok) {
+          comm_comments_ = std::move(items);
+          if (comm_detail_rig_.id == id_or_slug || comm_detail_rig_.slug == id_or_slug) {
+            comm_detail_rig_.comments_count = total;
+          }
+          for (auto& r : comm_items_) {
+            if (r.id == id_or_slug || r.slug == id_or_slug) {
+              r.comments_count = total;
+              ++comm_items_rev_;
+            }
+          }
+        } else if (!err.empty()) {
+          comm_comments_error_ = err;
+        }
+      }
+      request_ui_redraw();
+    });
+  }
+
+  void community_post_comment(const std::string& rig_id, const std::string& body,
+                              const std::string& parent_id) override {
+    if (rig_id.empty()) return;
+    std::string trimmed = body;
+    while (!trimmed.empty() && (trimmed.front() == ' ' || trimmed.front() == '\t' ||
+                                trimmed.front() == '\n' || trimmed.front() == '\r')) {
+      trimmed.erase(trimmed.begin());
+    }
+    while (!trimmed.empty() && (trimmed.back() == ' ' || trimmed.back() == '\t' ||
+                                trimmed.back() == '\n' || trimmed.back() == '\r')) {
+      trimmed.pop_back();
+    }
+    if (trimmed.empty()) return;
+
+    uint64_t auth_gen = 0;
+    {
+      std::lock_guard<std::mutex> lk(comm_mutex_);
+      if (!comm_session_.is_authenticated()) {
+        comm_modal_ = 2;
+        request_ui_redraw();
+        return;
+      }
+      if (comm_comment_posting_) return;
+      comm_comment_posting_ = true;
+      comm_comments_error_.clear();
+      auth_gen = comm_auth_gen_;
+    }
+    request_ui_redraw();
+
+    spawn_t3k_worker(119, [this, rig_id, trimmed, parent_id, auth_gen](
+                              const std::shared_ptr<std::atomic<bool>>& cancel) {
+      std::string token;
+      if (!ensure_fresh_community_token(token, auth_gen, cancel.get(),
+                                        /*open_signin_on_expire=*/true)) {
+        std::lock_guard<std::mutex> lk(comm_mutex_);
+        comm_comment_posting_ = false;
+        request_ui_redraw();
+        return;
+      }
+      assets::CommunityCommentItem created{};
+      int new_count = 0;
+      std::string err;
+      int status_code = 0;
+      bool ok = assets::CommunityClient::post_rig_comment(
+          assets::CommunityClient::default_endpoints(), token, rig_id, trimmed, parent_id, created,
+          &new_count, &err, cancel.get(), {}, &status_code);
+      if (!ok && status_code == 401 &&
+          refresh_community_token_on_401(token, auth_gen, cancel.get(), true)) {
+        err.clear();
+        ok = assets::CommunityClient::post_rig_comment(
+            assets::CommunityClient::default_endpoints(), token, rig_id, trimmed, parent_id, created,
+            &new_count, &err, cancel.get(), {}, &status_code);
+      }
+      if (cancel->load(std::memory_order_acquire)) return;
+      if (ok && !created.author.avatar_url.empty()) {
+        prefetch_community_avatar(created.author.avatar_url);
+      }
+      {
+        std::lock_guard<std::mutex> lk(comm_mutex_);
+        comm_comment_posting_ = false;
+        if (comm_auth_gen_ != auth_gen) return;
+        if (ok) {
+          if (!created.parent_id.empty()) {
+            bool attached = false;
+            for (auto& root : comm_comments_) {
+              if (root.id == created.parent_id) {
+                root.replies.push_back(created);
+                attached = true;
+                break;
+              }
+            }
+            if (!attached) comm_comments_.push_back(created);
+          } else {
+            comm_comments_.push_back(created);
+          }
+          if (comm_detail_rig_.id == rig_id) {
+            comm_detail_rig_.comments_count = new_count;
+          }
+          for (auto& r : comm_items_) {
+            if (r.id == rig_id) r.comments_count = new_count;
+          }
+          for (auto& r : comm_profile_.rigs.items) {
+            if (r.id == rig_id) r.comments_count = new_count;
+          }
+          for (auto& r : comm_profile_favorites_) {
+            if (r.id == rig_id) r.comments_count = new_count;
+          }
+          ++comm_items_rev_;
+        } else {
+          comm_comments_error_ = err.empty() ? "Could not post comment." : err;
+        }
+      }
+      request_ui_redraw();
+    });
+  }
+
+  void community_delete_comment(const std::string& rig_id,
+                                const std::string& comment_id) override {
+    if (rig_id.empty() || comment_id.empty()) return;
+    uint64_t auth_gen = 0;
+    {
+      std::lock_guard<std::mutex> lk(comm_mutex_);
+      if (!comm_session_.is_authenticated()) return;
+      auth_gen = comm_auth_gen_;
+    }
+    spawn_t3k_worker(119, [this, rig_id, comment_id, auth_gen](
+                              const std::shared_ptr<std::atomic<bool>>& cancel) {
+      std::string token;
+      if (!ensure_fresh_community_token(token, auth_gen, cancel.get(),
+                                        /*open_signin_on_expire=*/true)) {
+        return;
+      }
+      int new_count = 0;
+      std::string err;
+      int status_code = 0;
+      bool ok = assets::CommunityClient::delete_rig_comment(
+          assets::CommunityClient::default_endpoints(), token, rig_id, comment_id, &new_count,
+          &err, cancel.get(), {}, &status_code);
+      if (!ok && status_code == 401 &&
+          refresh_community_token_on_401(token, auth_gen, cancel.get(), true)) {
+        err.clear();
+        ok = assets::CommunityClient::delete_rig_comment(
+            assets::CommunityClient::default_endpoints(), token, rig_id, comment_id, &new_count,
+            &err, cancel.get(), {}, &status_code);
+      }
+      if (cancel->load(std::memory_order_acquire)) return;
+      {
+        std::lock_guard<std::mutex> lk(comm_mutex_);
+        if (comm_auth_gen_ != auth_gen) return;
+        if (ok) {
+          comm_comments_.erase(
+              std::remove_if(comm_comments_.begin(), comm_comments_.end(),
+                             [&](const auto& c) { return c.id == comment_id; }),
+              comm_comments_.end());
+          for (auto& root : comm_comments_) {
+            root.replies.erase(
+                std::remove_if(root.replies.begin(), root.replies.end(),
+                               [&](const auto& rep) { return rep.id == comment_id; }),
+                root.replies.end());
+          }
+          if (comm_detail_rig_.id == rig_id) comm_detail_rig_.comments_count = new_count;
+          for (auto& r : comm_items_) {
+            if (r.id == rig_id) r.comments_count = new_count;
+          }
+          for (auto& r : comm_profile_.rigs.items) {
+            if (r.id == rig_id) r.comments_count = new_count;
+          }
+          ++comm_items_rev_;
+        } else if (!err.empty()) {
+          comm_comments_error_ = err;
+        }
+      }
+      request_ui_redraw();
+    });
+  }
+
+  void community_refresh_notifications() override {
+    uint64_t ngen = 0;
+    uint64_t auth_gen = 0;
+    {
+      std::lock_guard<std::mutex> lk(comm_mutex_);
+      if (!comm_session_.is_authenticated()) {
+        comm_notifications_.clear();
+        comm_unread_notifications_ = 0;
+        comm_notifications_loading_ = false;
+        return;
+      }
+      comm_notifications_loading_ = true;
+      ngen = ++comm_notif_gen_;
+      auth_gen = comm_auth_gen_;
+    }
+    spawn_t3k_worker(117, [this, ngen, auth_gen](
+                              const std::shared_ptr<std::atomic<bool>>& cancel) {
+      std::string token;
+      if (!ensure_fresh_community_token(token, auth_gen, cancel.get(),
+                                        /*open_signin_on_expire=*/false)) {
+        std::lock_guard<std::mutex> lk(comm_mutex_);
+        if (ngen == comm_notif_gen_) comm_notifications_loading_ = false;
+        return;
+      }
+      std::vector<assets::CommunityNotificationItem> items;
+      int unread = 0;
+      std::string err;
+      int status_code = 0;
+      bool ok = assets::CommunityClient::fetch_notifications(
+          assets::CommunityClient::default_endpoints(), token, items, &unread, &err, cancel.get(),
+          {}, &status_code);
+      if (!ok && status_code == 401 &&
+          refresh_community_token_on_401(token, auth_gen, cancel.get(), false)) {
+        ok = assets::CommunityClient::fetch_notifications(
+            assets::CommunityClient::default_endpoints(), token, items, &unread, &err, cancel.get(),
+            {}, &status_code);
+      }
+      if (cancel->load(std::memory_order_acquire)) return;
+      if (ok) {
+        for (const auto& n : items) {
+          if (!n.actor.avatar_url.empty()) prefetch_community_avatar(n.actor.avatar_url);
+        }
+      }
+      if (cancel->load(std::memory_order_acquire)) return;
+      {
+        std::lock_guard<std::mutex> lk(comm_mutex_);
+        if (ngen != comm_notif_gen_ || auth_gen != comm_auth_gen_) return;
+        comm_notifications_loading_ = false;
+        if (ok) {
+          comm_notifications_ = std::move(items);
+          comm_unread_notifications_ = unread;
+        }
+      }
+      request_ui_redraw();
+    });
+  }
+
+  void community_mark_notification_read(const std::string& notification_id) override {
+    if (notification_id.empty()) return;
+    uint64_t auth_gen = 0;
+    {
+      std::lock_guard<std::mutex> lk(comm_mutex_);
+      if (!comm_session_.is_authenticated()) return;
+      auth_gen = comm_auth_gen_;
+      for (auto& n : comm_notifications_) {
+        if (n.id == notification_id && !n.is_read) {
+          n.is_read = true;
+          comm_unread_notifications_ = std::max(0, comm_unread_notifications_ - 1);
+          break;
+        }
+      }
+    }
+    request_ui_redraw();
+    spawn_t3k_worker(118, [this, notification_id, auth_gen](
+                              const std::shared_ptr<std::atomic<bool>>& cancel) {
+      std::string token;
+      if (!ensure_fresh_community_token(token, auth_gen, cancel.get(), false)) return;
+      int unread = 0;
+      int status_code = 0;
+      const bool ok = assets::CommunityClient::mark_notifications_read(
+          assets::CommunityClient::default_endpoints(), token, notification_id, false, &unread,
+          nullptr, cancel.get(), {}, &status_code);
+      if (cancel->load(std::memory_order_acquire)) return;
+      if (ok) {
+        std::lock_guard<std::mutex> lk(comm_mutex_);
+        if (auth_gen == comm_auth_gen_) comm_unread_notifications_ = unread;
+        request_ui_redraw();
+      }
+    });
+  }
+
+  void community_mark_all_notifications_read() override {
+    uint64_t auth_gen = 0;
+    {
+      std::lock_guard<std::mutex> lk(comm_mutex_);
+      if (!comm_session_.is_authenticated()) return;
+      auth_gen = comm_auth_gen_;
+      for (auto& n : comm_notifications_) n.is_read = true;
+      comm_unread_notifications_ = 0;
+    }
+    request_ui_redraw();
+    spawn_t3k_worker(118, [this, auth_gen](const std::shared_ptr<std::atomic<bool>>& cancel) {
+      std::string token;
+      if (!ensure_fresh_community_token(token, auth_gen, cancel.get(), false)) return;
+      int unread = 0;
+      int status_code = 0;
+      const bool ok = assets::CommunityClient::mark_notifications_read(
+          assets::CommunityClient::default_endpoints(), token, {}, true, &unread, nullptr,
+          cancel.get(), {}, &status_code);
+      if (cancel->load(std::memory_order_acquire)) return;
+      if (ok) {
+        std::lock_guard<std::mutex> lk(comm_mutex_);
+        if (auth_gen == comm_auth_gen_) comm_unread_notifications_ = unread;
+        request_ui_redraw();
+      }
     });
   }
 
@@ -9761,6 +10177,8 @@ class RtAmpPlugin final : public ui::UiHostBridge {
           erase_by_id(comm_profile_favorites_);
           if (comm_detail_rig_.id == rig_id) {
             comm_detail_rig_ = assets::CommunityRigItem{};
+            comm_sidebar_open_ = false;
+            comm_comments_.clear();
             comm_view_ = 0;
           }
           if (comm_auditioning_ && comm_audition_rig_id_ == rig_id) {
@@ -10045,6 +10463,7 @@ class RtAmpPlugin final : public ui::UiHostBridge {
       if (ok && !t3k_shutdown_.load(std::memory_order_acquire)) {
         prefetch_community_avatar(avatar_url_copy);
         community_refresh_feed();
+        community_refresh_notifications();
       }
       request_ui_redraw();
     });
@@ -15938,7 +16357,7 @@ class RtAmpPlugin final : public ui::UiHostBridge {
             } else {
               CommPendingApply pa{};
               pa.rig = rig;
-              pa.for_save = true;
+              pa.for_save = for_save;
               pa.bundle_path = dest_bundle.string();
               pa.gen = ++comm_apply_gen_;
               comm_pending_apply_ = std::move(pa);
@@ -15985,11 +16404,67 @@ class RtAmpPlugin final : public ui::UiHostBridge {
       comm_pending_apply_.reset();
     }
     if (!pending->bundle_path.empty()) {
+      std::error_code ec;
+      if (!pending->for_save) {
+        // Live Audition of Private Vault bundle: extract custom assets + apply without saving a preset
+        assets::RigBundleImportResult res;
+        {
+          std::lock_guard<std::recursive_mutex> alk(asset_mutex_);
+          res = assets::import_rig_bundle_from_file(std::filesystem::path(pending->bundle_path),
+                                                    user_asset_library_);
+        }
+        std::filesystem::remove(pending->bundle_path, ec);
+        if (!res.ok) {
+          std::lock_guard<std::mutex> lk(comm_mutex_);
+          comm_error_ = res.error.empty() ? "Could not audition private rig bundle" : res.error;
+          comm_toast_ = comm_error_;
+          request_ui_redraw();
+          return true;
+        }
+        bool need_capture = false;
+        {
+          std::lock_guard<std::mutex> lk(comm_mutex_);
+          need_capture = !comm_auditioning_;
+        }
+        if (need_capture) {
+          nlohmann::json snap = serialize_state_to_json();
+          std::lock_guard<std::recursive_mutex> alk(asset_mutex_);
+          std::lock_guard<std::mutex> clk(comm_mutex_);
+          if (!comm_auditioning_) {
+            pre_audition_state_json_ = std::move(snap);
+            pre_audition_preset_id_ = active_preset_id_;
+            pre_audition_preset_name_ = active_preset_name_;
+            pre_audition_preset_folder_ = active_preset_folder_;
+            pre_audition_preset_tag_ = active_preset_tag_;
+            pre_audition_dirty_ = preset_dirty_.load(std::memory_order_relaxed);
+          }
+        }
+        if (!apply_state_json(res.preset_json, /*respect_locks=*/true, /*from_preset_load=*/true,
+                              "community:" + pending->rig.id)) {
+          std::lock_guard<std::mutex> clk(comm_mutex_);
+          if (need_capture) pre_audition_state_json_.reset();
+          comm_error_ = "Could not load private rig.";
+          comm_toast_ = comm_error_;
+          request_ui_redraw();
+          return true;
+        }
+        {
+          std::lock_guard<std::mutex> clk(comm_mutex_);
+          comm_auditioning_ = true;
+          comm_audition_rig_id_ = pending->rig.id;
+          comm_audition_slug_ = pending->rig.slug;
+          comm_audition_title_ = pending->rig.title;
+          comm_audition_author_ = pending->rig.author.handle;
+          comm_audition_category_ = pending->rig.category;
+        }
+        request_ui_redraw();
+        return true;
+      }
+
       std::vector<std::string> missing;
       std::string pname;
       std::string err;
       const bool ok = import_rig_bundle(pending->bundle_path, missing, pname, err);
-      std::error_code ec;
       std::filesystem::remove(pending->bundle_path, ec);
       {
         std::lock_guard<std::mutex> lk(comm_mutex_);
@@ -17005,6 +17480,8 @@ class RtAmpPlugin final : public ui::UiHostBridge {
   uint64_t comm_auth_gen_ = 0;
   uint64_t comm_feed_gen_ = 0;
   uint64_t comm_detail_gen_ = 0;
+  uint64_t comm_comments_gen_ = 0;
+  uint64_t comm_notif_gen_ = 0;
   uint64_t comm_profile_gen_ = 0;
   uint64_t comm_apply_gen_ = 0;
   std::optional<CommPendingApply> comm_pending_apply_;
@@ -17038,6 +17515,16 @@ class RtAmpPlugin final : public ui::UiHostBridge {
   uint64_t comm_items_rev_ = 0;
   assets::CommunityRigItem comm_detail_rig_{};
   bool comm_detail_loading_ = false;
+  bool comm_sidebar_open_ = false;
+  uint8_t comm_sidebar_tab_ = 0;
+  std::string comm_highlight_comment_id_;
+  std::vector<assets::CommunityCommentItem> comm_comments_;
+  bool comm_comments_loading_ = false;
+  bool comm_comment_posting_ = false;
+  std::string comm_comments_error_;
+  std::vector<assets::CommunityNotificationItem> comm_notifications_;
+  int comm_unread_notifications_ = 0;
+  bool comm_notifications_loading_ = false;
   assets::CommunityUserProfile comm_profile_{};
   bool comm_profile_loading_ = false;
   bool comm_profile_saving_ = false;

@@ -369,6 +369,7 @@ struct UiLayout {
   UiRect hdr_sidebar_toggle_btn;
   UiRect hdr_brand_btn;
   UiRect hdr_community_btn;
+  UiRect hdr_notif_btn;
   UiRect hdr_undo_btn;
   UiRect hdr_redo_btn;
   UiRect sidebar_rect;
@@ -1037,6 +1038,7 @@ class UiRenderer {
     comm_prof_tab_ = prof_tab;
     comm_selected_id_ = selected_id;
   }
+  void set_community_notif_pop_for_test(bool open) noexcept { comm_notif_pop_open_ = open; }
   void compute_layout_only() {
     rail_tile_anim_last_ms_ = 0u;
     rail_tile_anim_x_.clear();
@@ -1405,6 +1407,8 @@ class UiRenderer {
   // v2.0 Community Rigs view & modal methods (implemented in UiCommunityView.cpp)
   void draw_community_header_controls(BLContext& ctx);
   void draw_community_workspace(BLContext& ctx);
+  void draw_community_detail_sidebar(BLContext& ctx, const UiRect& sb_rect);
+  void draw_community_notifications_popover(BLContext& ctx);
   void draw_community_modals(BLContext& ctx);
   bool handle_community_pointer_down(float x, float y, uint32_t button, uint32_t mods);
   bool handle_community_scroll(float x, float y, float dy);
@@ -1418,9 +1422,14 @@ class UiRenderer {
     if (comm_focus_field_ == 1) {
       return snap_.community_open && snap_.community_view == 0u && snap_.community_modal == 0u;
     }
-    if (comm_focus_field_ == 2 || comm_focus_field_ == 3) return snap_.community_modal == 1u;
+    if (comm_focus_field_ == 2 || comm_focus_field_ == 3 || comm_focus_field_ == 10) {
+      return snap_.community_modal == 1u || snap_.community_modal == 7u;
+    }
     if (comm_focus_field_ == 4) return snap_.community_modal == 4u;
     if (comm_focus_field_ >= 5 && comm_focus_field_ <= 9) return snap_.community_modal == 5u;
+    if (comm_focus_field_ == 11) {
+      return snap_.community_open && snap_.community_sidebar_open && snap_.community_modal == 0u;
+    }
     return false;
   }
 
@@ -1525,6 +1534,48 @@ class UiRenderer {
   UiRect comm_detail_author_btn_{};
   UiRect comm_detail_audition_btn_{};
   UiRect comm_detail_save_btn_{};
+
+  // Option B: Tabbed Right Detail Sidebar, Comments & Notifications Popover
+  struct CommNotifHit {
+    UiRect rect{};
+    std::string id;
+    std::string rig_id;
+    std::string comment_id;
+    bool is_private = false;
+  };
+  struct CommCommentHit {
+    UiRect reply_btn{};
+    UiRect delete_btn{};
+    std::string comment_id;
+    std::string author_handle;
+  };
+  bool comm_notif_pop_open_ = false;
+  float comm_notif_scroll_y_ = 0.0f;
+  float comm_notif_max_scroll_y_ = 0.0f;
+  UiRect comm_notif_pop_rect_{};
+  UiRect comm_notif_mark_all_btn_{};
+  std::vector<CommNotifHit> comm_notif_hits_;
+
+  float comm_sidebar_w_ = 384.0f;
+  float comm_sidebar_scroll_y_ = 0.0f;
+  float comm_sidebar_max_scroll_y_ = 0.0f;
+  std::string comm_sidebar_last_rig_id_;
+  std::string comm_sidebar_last_hl_cid_;
+  bool comm_sidebar_scroll_to_comments_ = false;
+  uint8_t comm_sidebar_last_tab_ = 0u;
+  UiRect comm_sidebar_rect_{};
+  UiRect comm_sidebar_close_btn_{};
+  UiRect comm_sidebar_tab_info_{};
+  UiRect comm_sidebar_tab_comments_{};
+  UiRect comm_sidebar_assets_toggle_{};
+  bool comm_sidebar_assets_expanded_ = false;
+  UiRect comm_comment_input_rect_{};
+  UiRect comm_comment_post_btn_{};
+  UiRect comm_comment_cancel_reply_btn_{};
+  std::string comm_comment_draft_;
+  std::string comm_reply_parent_id_;
+  std::string comm_reply_target_handle_;
+  std::vector<CommCommentHit> comm_comment_hits_;
   UiRect comm_prof_copy_btn_{};
   UiRect comm_prof_edit_btn_{};
   UiRect comm_prof_signout_btn_{};

@@ -256,6 +256,88 @@ void draw_comm_close_icon(BLContext& ctx, float cx, float cy, float sz, uint32_t
   ctx.stroke_line(BLLine(cx + h, cy - h, cx - h, cy + h), rgba(col));
 }
 
+void draw_comm_bell_icon(BLContext& ctx, float cx, float cy, float sz, uint32_t col) {
+  const float s = sz / 16.0f;
+  const float x = cx - sz * 0.5f;
+  const float y = cy - sz * 0.5f;
+  ctx.set_stroke_width(std::max(1.2f, 1.4f * s));
+  ctx.set_stroke_caps(BL_STROKE_CAP_ROUND);
+  ctx.set_stroke_join(BL_STROKE_JOIN_ROUND);
+  BLPath p;
+  p.move_to(x + 4.3f * s, y + 6.2f * s);
+  p.cubic_to(x + 4.3f * s, y + 3.4f * s, x + 5.9f * s, y + 2.2f * s, x + 8.0f * s, y + 2.2f * s);
+  p.cubic_to(x + 10.1f * s, y + 2.2f * s, x + 11.7f * s, y + 3.4f * s, x + 11.7f * s, y + 6.2f * s);
+  p.line_to(x + 11.7f * s, y + 8.6f * s);
+  p.line_to(x + 13.0f * s, y + 10.7f * s);
+  p.line_to(x + 13.0f * s, y + 11.4f * s);
+  p.line_to(x + 3.0f * s, y + 11.4f * s);
+  p.line_to(x + 3.0f * s, y + 10.7f * s);
+  p.line_to(x + 4.3f * s, y + 8.6f * s);
+  p.close();
+  ctx.stroke_path(p, rgba(col));
+  BLPath clapper;
+  clapper.move_to(x + 6.4f * s, y + 12.6f * s);
+  clapper.quad_to(x + 8.0f * s, y + 14.3f * s, x + 9.6f * s, y + 12.6f * s);
+  ctx.stroke_path(clapper, rgba(col));
+}
+
+void draw_comm_chat_icon(BLContext& ctx, float cx, float cy, float sz, uint32_t col) {
+  const float s = sz / 16.0f;
+  const float x = cx - sz * 0.5f;
+  const float y = cy - sz * 0.5f;
+  ctx.set_stroke_width(std::max(1.1f, 1.35f * s));
+  ctx.set_stroke_caps(BL_STROKE_CAP_ROUND);
+  ctx.set_stroke_join(BL_STROKE_JOIN_ROUND);
+  BLPath p;
+  p.move_to(x + 2.6f * s, y + 4.0f * s);
+  p.quad_to(x + 2.6f * s, y + 2.6f * s, x + 4.0f * s, y + 2.6f * s);
+  p.line_to(x + 12.0f * s, y + 2.6f * s);
+  p.quad_to(x + 13.4f * s, y + 2.6f * s, x + 13.4f * s, y + 4.0f * s);
+  p.line_to(x + 13.4f * s, y + 9.6f * s);
+  p.quad_to(x + 13.4f * s, y + 11.0f * s, x + 12.0f * s, y + 11.0f * s);
+  p.line_to(x + 6.8f * s, y + 11.0f * s);
+  p.line_to(x + 3.6f * s, y + 13.5f * s);
+  p.line_to(x + 3.6f * s, y + 11.0f * s);
+  p.quad_to(x + 2.6f * s, y + 11.0f * s, x + 2.6f * s, y + 9.6f * s);
+  p.close();
+  ctx.stroke_path(p, rgba(col));
+}
+
+void draw_comm_reply_icon(BLContext& ctx, float cx, float cy, float sz, uint32_t col) {
+  const float s = sz / 16.0f;
+  const float x = cx - sz * 0.5f;
+  const float y = cy - sz * 0.5f;
+  ctx.set_stroke_width(std::max(1.1f, 1.4f * s));
+  ctx.set_stroke_caps(BL_STROKE_CAP_ROUND);
+  ctx.set_stroke_join(BL_STROKE_JOIN_ROUND);
+  BLPath p;
+  p.move_to(x + 6.2f * s, y + 4.5f * s);
+  p.line_to(x + 2.8f * s, y + 7.8f * s);
+  p.line_to(x + 6.2f * s, y + 11.1f * s);
+  ctx.stroke_path(p, rgba(col));
+  BLPath tail;
+  tail.move_to(x + 3.2f * s, y + 7.8f * s);
+  tail.line_to(x + 9.8f * s, y + 7.8f * s);
+  tail.quad_to(x + 13.0f * s, y + 7.8f * s, x + 13.0f * s, y + 11.0f * s);
+  tail.line_to(x + 13.0f * s, y + 12.4f * s);
+  ctx.stroke_path(tail, rgba(col));
+}
+
+std::string format_relative_time(int64_t unix_sec) {
+  if (unix_sec <= 0) return "";
+  const int64_t now_sec = static_cast<int64_t>(
+      std::chrono::duration_cast<std::chrono::seconds>(
+          std::chrono::system_clock::now().time_since_epoch())
+          .count());
+  const int64_t diff = std::max<int64_t>(0, now_sec - unix_sec);
+  if (diff < 60) return "Just now";
+  if (diff < 3600) return std::to_string(diff / 60) + "m ago";
+  if (diff < 86400) return std::to_string(diff / 3600) + "h ago";
+  if (diff < 172800) return "Yesterday";
+  if (diff < 86400 * 30) return std::to_string(diff / 86400) + "d ago";
+  return std::to_string(diff / (86400 * 30)) + "mo ago";
+}
+
 void draw_globe_icon(BLContext& ctx, float cx, float cy, float r, uint32_t col) {
   ctx.set_stroke_width(1.15);
   ctx.stroke_circle(BLCircle(cx, cy, r), rgba(col));
@@ -515,7 +597,7 @@ void draw_community_rig_card(
     std::unordered_map<std::string, BLImage>& cache,
     const std::unordered_map<std::string, std::string>& avatar_paths,
     std::unordered_map<std::string, BLImage>& avatar_cache, float hx, float hy, bool is_live,
-    bool is_saved, std::vector<CommCardHits>& out_hits,
+    bool is_saved, bool is_selected, std::vector<CommCardHits>& out_hits,
     std::function<float(const char*, float, int)> measure_fn,
     std::function<float(const char*, float, int)> micro_meas_fn,
     std::function<void(BLContext&, float, float, const char*, float, int, uint32_t, int, float)>
@@ -525,7 +607,7 @@ void draw_community_rig_card(
   const bool hov_card = r.contains(hx, hy);
   const float card_rad = 8.0f;
   ctx.fill_round_rect(BLRoundRect(r.x, r.y, r.w, r.h, card_rad),
-                      rgba(hov_card ? colors::kCardBot : colors::kSheet));
+                      rgba((hov_card || is_selected) ? colors::kCardBot : colors::kSheet));
 
   // Real untinted board thumbnail with zero corner bleed
   const float thumb_h = 122.0f;
@@ -615,13 +697,21 @@ void draw_community_rig_card(
     }
   }
 
-  // Meta row: avatar + @handle left, downloads + stars right
+  // Meta row: avatar + @handle left, downloads + stars + comments right
   const float meta_cy = r.y + r.h - 14.0f - 8.5f;  // exact 14px bottom padding
   draw_avatar_circle(ctx, ix + 8.5f, meta_cy, 8.5f, rig.author.handle, rig.author.avatar_url,
                      avatar_paths, avatar_cache, micro_text_fn);
   const std::string fav_txt = format_compact_count(rig.favorites_count);
   const std::string dl_txt = format_compact_count(rig.downloads_count);
   float rx = r.x + r.w - 11.0f;
+  if (rig.comments_count > 0) {
+    const std::string cmt_txt = format_compact_count(rig.comments_count);
+    const float cmt_w = micro_meas_fn(cmt_txt.c_str(), 10.5f, 500);
+    micro_text_fn(ctx, rx, meta_cy, cmt_txt.c_str(), 10.5f, 500, colors::kSoft, 1, 40.0f);
+    rx -= cmt_w + 8.0f;
+    draw_comm_chat_icon(ctx, rx, meta_cy, 10.0f, colors::kSoft);
+    rx -= 12.0f;
+  }
   const float fav_w = micro_meas_fn(fav_txt.c_str(), 10.5f, 500);
   micro_text_fn(ctx, rx, meta_cy, fav_txt.c_str(), 10.5f, 500,
                 rig.favorited_by_me ? colors::kAmber : colors::kMuted, 1, 44.0f);
@@ -641,11 +731,13 @@ void draw_community_rig_card(
   text_fn(ctx, ix + 22.0f, meta_cy, handle_txt.c_str(), 12.0f, 400,
           author_r.contains(hx, hy) ? colors::kSoft : colors::kMuted, -1, max_hw);
 
-  // Outer 1px rim (pinned cobalt while Live auditioning)
-  ctx.set_stroke_width(is_live ? 1.5 : 1.0);
+  // Outer rim: bright cobalt ONLY when Live auditioning; calm subtle highlight when selected in sidebar
+  ctx.set_stroke_width(is_live ? 1.75 : (is_selected ? 1.25 : 1.0));
   ctx.stroke_round_rect(BLRoundRect(r.x + 0.5f, r.y + 0.5f, r.w - 1.0f, r.h - 1.0f, card_rad),
-                        rgba(is_live ? colors::kAccBorder
-                                     : (hov_card ? colors::kBorderMid : colors::kBorderSubtle)));
+                        rgba(is_live ? colors::kAcc2
+                                     : (is_selected ? 0x52FFFFFFu
+                                                    : (hov_card ? colors::kBorderMid
+                                                                : colors::kBorderSubtle))));
 
   out_hits.push_back({rig.id, rig.slug, rig.author.handle, r, author_r,
                       show_star ? star_r : UiRect{},
@@ -919,6 +1011,29 @@ void UiRenderer::draw_community_header_controls(BLContext& ctx) {
                    hov ? colors::kText : colors::kSoft, -1);
   }
 
+  // Option B: Dedicated 1-click Notifications Bell next to Community (when signed in)
+  if (snap_.community_logged_in) {
+    layout_.hdr_notif_btn = {cb.x - 6.0f - 26.0f, 5.0f, 26.0f, 24.0f};
+    const UiRect& nb = layout_.hdr_notif_btn;
+    const bool hov_n = nb.contains(hover_x_, hover_y_);
+    draw_outline_btn(ctx, nb, 6.0f,
+                     comm_notif_pop_open_ ? colors::kSel
+                                          : (hov_n ? colors::kSel : colors::kControlBg),
+                     comm_notif_pop_open_ ? colors::kAccBorder
+                                          : (hov_n ? colors::kBorderMid : colors::kBorderSubtle));
+    draw_comm_bell_icon(ctx, nb.x + nb.w * 0.5f, nb.y + nb.h * 0.5f, 13.5f,
+                        (comm_notif_pop_open_ || hov_n) ? colors::kText : colors::kSoft);
+    if (snap_.community_unread_notifications > 0) {
+      const float dx = nb.x + nb.w - 5.0f;
+      const float dy = nb.y + 5.0f;
+      ctx.fill_circle(BLCircle(dx, dy, 4.6f), rgba(colors::kBar));
+      ctx.fill_circle(BLCircle(dx, dy, 3.2f), rgba(colors::kDotDist));
+    }
+  } else {
+    layout_.hdr_notif_btn = {};
+    comm_notif_pop_open_ = false;
+  }
+
   if (snap_.community_auditioning) {
     const float bar_w = 408.0f;
     const float bar_x = std::round((layout_.width - bar_w) * 0.5f);
@@ -996,6 +1111,15 @@ void UiRenderer::draw_community_workspace(BLContext& ctx) {
   comm_filters_reset_btn_ = {};
   comm_search_clear_btn_ = {};
   comm_fav_filter_btn_ = {};
+  comm_sidebar_rect_ = {};
+  comm_sidebar_close_btn_ = {};
+  comm_sidebar_tab_info_ = {};
+  comm_sidebar_tab_comments_ = {};
+  comm_sidebar_assets_toggle_ = {};
+  comm_comment_input_rect_ = {};
+  comm_comment_post_btn_ = {};
+  comm_comment_cancel_reply_btn_ = {};
+  comm_comment_hits_.clear();
 
   // Flush debounced Community search (~220 ms)
   if (comm_search_dirty_ms_ != 0u && bridge_ && comm_now_ms() - comm_search_dirty_ms_ >= 220u) {
@@ -1481,12 +1605,17 @@ void UiRenderer::draw_community_workspace(BLContext& ctx) {
     const float grid_clip_y = ty + 38.0f;
     const float grid_clip_h = std::max(40.0f, (top_y + full_h) - grid_clip_y);
     comm_prof_grid_y_ = grid_clip_y;
+    const float prof_sb_w = snap_.community_sidebar_open
+                                ? std::clamp(comm_sidebar_w_, 330.0f,
+                                             std::min(440.0f, full_w * 0.44f))
+                                : 0.0f;
+    const float prof_grid_w = full_w - prof_sb_w;
     ctx.save();
-    ctx.clip_to_rect(BLRect(0.0f, grid_clip_y, full_w, grid_clip_h));
+    ctx.clip_to_rect(BLRect(0.0f, grid_clip_y, prof_grid_w, grid_clip_h));
     if (grid_items.empty()) {
       comm_prof_max_scroll_y_ = 0.0f;
       comm_prof_scroll_y_ = 0.0f;
-      draw_text_line(ctx, full_w * 0.5f, grid_clip_y + 100.0f,
+      draw_text_line(ctx, prof_grid_w * 0.5f, grid_clip_y + 100.0f,
                      snap_.community_profile_loading
                          ? "Loading profile..."
                          : (comm_prof_tab_ == 1 ? "No favorites yet." : "No published rigs yet."),
@@ -1494,8 +1623,8 @@ void UiRenderer::draw_community_workspace(BLContext& ctx) {
     } else {
       const float card_gap = 14.0f;
       const size_t cols = static_cast<size_t>(
-          std::clamp(static_cast<int>(std::floor((full_w - 32.0f + card_gap) / 252.0f)), 3, 7));
-      const float card_w = (full_w - 32.0f - card_gap * static_cast<float>(cols - 1u)) /
+          std::clamp(static_cast<int>(std::floor((prof_grid_w - 32.0f + card_gap) / 252.0f)), 2, 7));
+      const float card_w = (prof_grid_w - 32.0f - card_gap * static_cast<float>(cols - 1u)) /
                            static_cast<float>(cols);
       const float card_h = 214.0f;
       const size_t rows = (grid_items.size() + cols - 1u) / cols;
@@ -1514,13 +1643,17 @@ void UiRenderer::draw_community_workspace(BLContext& ctx) {
             ctx, cr, item, comm_board_cache_, snap_.community_avatar_paths, comm_avatar_cache_,
             hover_x_, hover_y_,
             snap_.community_auditioning && snap_.community_audition_rig_id == item.id,
-            contains_id(snap_.community_saved_ids, item.id), comm_card_hits_, meas_cb,
-            micro_meas_cb, text_cb, micro_text_cb);
+            contains_id(snap_.community_saved_ids, item.id),
+            snap_.community_sidebar_open && snap_.community_detail_rig.id == item.id,
+            comm_card_hits_, meas_cb, micro_meas_cb, text_cb, micro_text_cb);
       }
-      draw_comm_scrollbar(ctx, full_w - 7.0f, grid_clip_y, grid_clip_h, comm_prof_scroll_y_,
+      draw_comm_scrollbar(ctx, prof_grid_w - 7.0f, grid_clip_y, grid_clip_h, comm_prof_scroll_y_,
                           comm_prof_max_scroll_y_);
     }
     ctx.restore();
+    if (snap_.community_sidebar_open && prof_sb_w > 10.0f) {
+      draw_community_detail_sidebar(ctx, {prof_grid_w, grid_clip_y, prof_sb_w, grid_clip_h});
+    }
   } else {
     // ------------------------------------------------------------------
     // COMMUNITY FEED VIEW (Exact Tone3000 Framed Toolbar + Option A)
@@ -1833,12 +1966,17 @@ void UiRenderer::draw_community_workspace(BLContext& ctx) {
         snap_.community_fav_only || fcnt > 0 || !snap_.community_tags.empty();
 
     if (comm_list_view_) {
-      // EXACT Tone3000 warm gray list view (kSidebar #1F1E1D rows + kBar inspector)
-      const float insp_w = 276.0f;
+      // Tone3000 warm gray list view + Option B Tabbed Right Sidebar when a rig is opened
+      const float insp_w =
+          snap_.community_sidebar_open
+              ? std::clamp(comm_sidebar_w_, 330.0f, std::min(440.0f, full_w * 0.44f))
+              : 276.0f;
       const float list_w = full_w - insp_w;
       ctx.fill_rect(BLRect(0.0f, area_y, list_w, area_h), rgba(colors::kSidebar));
-      ctx.fill_rect(BLRect(list_w, area_y, insp_w, area_h), rgba(colors::kBar));
-      ctx.fill_rect(BLRect(list_w, area_y, 1.0f, area_h), rgba(colors::kBorderSubtle));
+      if (!snap_.community_sidebar_open) {
+        ctx.fill_rect(BLRect(list_w, area_y, insp_w, area_h), rgba(colors::kBar));
+        ctx.fill_rect(BLRect(list_w, area_y, 1.0f, area_h), rgba(colors::kBorderSubtle));
+      }
 
       ctx.save();
       ctx.clip_to_rect(BLRect(0.0f, area_y, list_w, area_h));
@@ -1928,7 +2066,9 @@ void UiRenderer::draw_community_workspace(BLContext& ctx) {
         sel_rig = &snap_.community_items.front();
         comm_selected_id_ = sel_rig->id;
       }
-      if (sel_rig) {
+      if (snap_.community_sidebar_open) {
+        draw_community_detail_sidebar(ctx, {list_w, area_y, insp_w, area_h});
+      } else if (sel_rig) {
         const float ix = list_w + 14.0f;
         const float iw = insp_w - 28.0f;
         const UiRect ir_pv{ix, area_y + 14.0f, iw, 132.0f};
@@ -2030,20 +2170,24 @@ void UiRenderer::draw_community_workspace(BLContext& ctx) {
                        is_saved ? colors::kGreen : colors::kSoft, 0);
 
         comm_insp_detail_btn_ = {ix, iy + 40.0f, iw, 22.0f};
-        draw_text_line(ctx, ix + iw * 0.5f, iy + 51.0f, "Full Details & Web Link \xE2\x80\xBA",
+        draw_text_line(ctx, ix + iw * 0.5f, iy + 51.0f, "Details & Comments \xE2\x80\xBA",
                        12.0f, 500,
                        comm_insp_detail_btn_.contains(hover_x_, hover_y_) ? colors::kText
                                                                           : colors::kMuted,
                        0);
       }
     } else {
-      // 4-Column Full Gallery on warm Tone3000 chassis gray (#1C1B1A)
+      // Responsive Gallery on warm Tone3000 chassis gray (#1C1B1A) + Option B Docked Right Sidebar
+      const float sb_w = snap_.community_sidebar_open
+                             ? std::clamp(comm_sidebar_w_, 330.0f, std::min(440.0f, full_w * 0.44f))
+                             : 0.0f;
+      const float feed_w = full_w - sb_w;
       ctx.save();
-      ctx.clip_to_rect(BLRect(0.0f, area_y, full_w, area_h));
+      ctx.clip_to_rect(BLRect(0.0f, area_y, feed_w, area_h));
       float grid_start_y = area_y + 12.0f - comm_scroll_y_;
       float err_extra_h = 0.0f;
       if (!snap_.community_error.empty()) {
-        const UiRect er{16.0f, grid_start_y, full_w - 32.0f, 30.0f};
+        const UiRect er{16.0f, grid_start_y, feed_w - 32.0f, 30.0f};
         draw_outline_btn(ctx, er, 6.0f, colors::kAmberBg, colors::kAmberBorder);
         draw_text_line(ctx, er.x + 12.0f, er.y + 15.0f, snap_.community_error.c_str(), 12.0f, 500,
                        colors::kAmber, -1, er.w - 86.0f);
@@ -2067,8 +2211,8 @@ void UiRenderer::draw_community_workspace(BLContext& ctx) {
       draw_text_line(ctx, 16.0f, grid_start_y + 7.0f, cnt_str.c_str(), 12.0f, 400, colors::kMuted,
                      -1);
       if (has_active_filters) {
-        comm_clear_all_btn_ = {full_w - 94.0f, grid_start_y - 2.0f, 78.0f, 20.0f};
-        draw_text_line(ctx, full_w - 16.0f, grid_start_y + 7.0f, "Clear filters", 12.0f, 500,
+        comm_clear_all_btn_ = {feed_w - 94.0f, grid_start_y - 2.0f, 78.0f, 20.0f};
+        draw_text_line(ctx, feed_w - 16.0f, grid_start_y + 7.0f, "Clear filters", 12.0f, 500,
                        colors::kAcc2, 1);
       }
       grid_start_y += 24.0f;
@@ -2080,13 +2224,13 @@ void UiRenderer::draw_community_workspace(BLContext& ctx) {
                               : (!snap_.community_error.empty()
                                      ? "Could not load Community rigs."
                                      : "No rigs match your filters yet.");
-        draw_text_line(ctx, full_w * 0.5f, cy, msg, 14.0f, 600, colors::kMuted, 0);
+        draw_text_line(ctx, feed_w * 0.5f, cy, msg, 14.0f, 600, colors::kMuted, 0);
         comm_max_scroll_y_ = 0.0f;
       } else {
         const float card_gap = 14.0f;
         const size_t cols = static_cast<size_t>(
-            std::clamp(static_cast<int>(std::floor((full_w - 32.0f + card_gap) / 252.0f)), 3, 7));
-        const float card_w = (full_w - 32.0f - card_gap * static_cast<float>(cols - 1u)) /
+            std::clamp(static_cast<int>(std::floor((feed_w - 32.0f + card_gap) / 252.0f)), 2, 7));
+        const float card_w = (feed_w - 32.0f - card_gap * static_cast<float>(cols - 1u)) /
                              static_cast<float>(cols);
         const float card_h = 214.0f;
         const size_t rows = (snap_.community_items.size() + cols - 1u) / cols;
@@ -2102,29 +2246,34 @@ void UiRenderer::draw_community_workspace(BLContext& ctx) {
               ctx, cr, item, comm_board_cache_, snap_.community_avatar_paths, comm_avatar_cache_,
               hover_x_, hover_y_,
               snap_.community_auditioning && snap_.community_audition_rig_id == item.id,
-              contains_id(snap_.community_saved_ids, item.id), comm_card_hits_, meas_cb,
-              micro_meas_cb, text_cb, micro_text_cb);
+              contains_id(snap_.community_saved_ids, item.id),
+              snap_.community_sidebar_open && snap_.community_detail_rig.id == item.id,
+              comm_card_hits_, meas_cb, micro_meas_cb, text_cb, micro_text_cb);
         }
 
         float total_content_h =
             36.0f + err_extra_h + static_cast<float>(rows) * (card_h + card_gap) + 20.0f;
         if (snap_.community_has_more) {
           const float lmy = grid_start_y + static_cast<float>(rows) * (card_h + card_gap) + 12.0f;
-          comm_load_more_btn_ = {(full_w - 130.0f) * 0.5f, lmy, 130.0f, 30.0f};
+          comm_load_more_btn_ = {(feed_w - 130.0f) * 0.5f, lmy, 130.0f, 30.0f};
           const bool hov_lm = comm_load_more_btn_.contains(hover_x_, hover_y_);
           draw_outline_btn(ctx, comm_load_more_btn_, 6.0f,
                            hov_lm ? colors::kSel : colors::kControlBg,
                            hov_lm ? colors::kBorderMid : colors::kLine);
-          draw_text_line(ctx, full_w * 0.5f, lmy + 15.0f,
+          draw_text_line(ctx, feed_w * 0.5f, lmy + 15.0f,
                          snap_.community_loading_more ? "Loading..." : "Load More", 12.0f, 600,
                          colors::kSoft, 0);
           total_content_h += 54.0f;
         }
         comm_max_scroll_y_ = std::max(0.0f, total_content_h - area_h);
         comm_scroll_y_ = std::clamp(comm_scroll_y_, 0.0f, comm_max_scroll_y_);
-        draw_comm_scrollbar(ctx, full_w - 7.0f, area_y, area_h, comm_scroll_y_, comm_max_scroll_y_);
+        draw_comm_scrollbar(ctx, feed_w - 7.0f, area_y, area_h, comm_scroll_y_, comm_max_scroll_y_);
       }
       ctx.restore();
+
+      if (snap_.community_sidebar_open && sb_w > 10.0f) {
+        draw_community_detail_sidebar(ctx, {feed_w, area_y, sb_w, area_h});
+      }
     }
 
     // ---- Floating Popovers (exact Tone3000 style) ----
@@ -2317,7 +2466,757 @@ void UiRenderer::draw_community_workspace(BLContext& ctx) {
   ctx.restore();
 }
 
+void UiRenderer::draw_community_detail_sidebar(BLContext& ctx, const UiRect& sb) {
+  comm_sidebar_rect_ = sb;
+  const auto& rig = snap_.community_detail_rig;
+  if (rig.id != comm_sidebar_last_rig_id_) {
+    comm_sidebar_scroll_y_ = 0.0f;
+    comm_reply_parent_id_.clear();
+    comm_reply_target_handle_.clear();
+    comm_sidebar_last_rig_id_ = rig.id;
+    comm_sidebar_scroll_to_comments_ = !snap_.community_highlight_comment_id.empty();
+    comm_sidebar_last_hl_cid_ = snap_.community_highlight_comment_id;
+  } else if (!snap_.community_highlight_comment_id.empty() &&
+             snap_.community_highlight_comment_id != comm_sidebar_last_hl_cid_) {
+    comm_sidebar_scroll_to_comments_ = true;
+    comm_sidebar_last_hl_cid_ = snap_.community_highlight_comment_id;
+  }
+
+  auto meas_cb = [this](const char* txt, float sz, int w) { return measure_text(txt, sz, w); };
+  auto micro_meas_cb = [this](const char* txt, float sz, int w) {
+    return measure_micro_text(txt, sz, w);
+  };
+  auto micro_text_cb = [this](BLContext& c, float x, float cy, const char* txt, float sz, int w,
+                              uint32_t col, int align, float max_w) {
+    draw_micro_text_line(c, x, cy, txt, sz, w, col, align, max_w);
+  };
+
+  ctx.save();
+  ctx.clip_to_rect(BLRect(sb.x, sb.y, sb.w, sb.h));
+  ctx.fill_rect(BLRect(sb.x, sb.y, sb.w, sb.h), rgba(colors::kSidebar));
+  ctx.fill_rect(BLRect(sb.x, sb.y, 1.0f, sb.h), rgba(colors::kLine));
+
+  const float pad = 14.0f;
+  const float ix = sb.x + pad;
+  const float iw = sb.w - pad * 2.0f;
+
+  // ---- Top Strip (36px): [Private] + ↓ N  ☆ N | Star, Edit, Copy/Delete/Report, Close ----
+  const float top_h = 36.0f;
+  ctx.fill_rect(BLRect(sb.x + 1.0f, sb.y + top_h - 1.0f, sb.w - 1.0f, 1.0f),
+                rgba(colors::kBorderFaint));
+
+  float lx = ix;
+  if (rig.is_private) {
+    const UiRect pbadge{lx, sb.y + 8.0f, 52.0f, 20.0f};
+    draw_outline_btn(ctx, pbadge, 4.5f, colors::kAccBg, colors::kAccBorder);
+    draw_text_line(ctx, pbadge.x + 26.0f, pbadge.y + 10.0f, "Private", 11.0f, 600, colors::kAcc2,
+                   0);
+    lx += 60.0f;
+  }
+  {
+    const float scy = sb.y + 18.0f;
+    const std::string dl_s = format_compact_count(rig.downloads_count);
+    const std::string fav_s = format_compact_count(rig.favorites_count);
+    draw_download_icon(ctx, lx + 4.0f, scy, 8.0f, colors::kMuted);
+    draw_text_line(ctx, lx + 12.0f, scy, dl_s.c_str(), 11.5f, 500, colors::kMuted, -1, 40.0f);
+    lx += 12.0f + measure_text(dl_s.c_str(), 11.5f, 500) + 12.0f;
+    draw_comm_star_icon(ctx, lx + 4.5f, scy, 10.0f,
+                        rig.favorited_by_me ? colors::kAmber : colors::kMuted, rig.favorited_by_me);
+    draw_text_line(ctx, lx + 13.0f, scy, fav_s.c_str(), 11.5f, 500,
+                   rig.favorited_by_me ? colors::kAmber : colors::kMuted, -1, 40.0f);
+  }
+
+  const bool is_own_rig =
+      snap_.community_logged_in && !rig.id.empty() &&
+      ((!snap_.community_user_id.empty() && snap_.community_user_id == rig.author.id) ||
+       (!snap_.community_handle.empty() && snap_.community_handle == rig.author.handle) ||
+       snap_.community_is_admin);
+
+  float rx = sb.x + sb.w - 10.0f;
+  comm_sidebar_close_btn_ = {rx - 22.0f, sb.y + 7.0f, 22.0f, 22.0f};
+  const bool hov_cls = comm_sidebar_close_btn_.contains(hover_x_, hover_y_);
+  if (hov_cls) {
+    ctx.fill_round_rect(BLRoundRect(comm_sidebar_close_btn_.x, comm_sidebar_close_btn_.y, 22.0f,
+                                    22.0f, 5.0f),
+                        rgba(colors::kHoverRow));
+  }
+  draw_comm_close_icon(ctx, comm_sidebar_close_btn_.x + 11.0f, comm_sidebar_close_btn_.y + 11.0f,
+                       10.0f, hov_cls ? colors::kText : colors::kMuted);
+  rx = comm_sidebar_close_btn_.x - 6.0f;
+
+  comm_detail_report_btn_ = {rx - 52.0f, sb.y + 7.0f, 52.0f, 22.0f};
+  const bool hov_rep = comm_detail_report_btn_.contains(hover_x_, hover_y_);
+  draw_outline_btn(ctx, comm_detail_report_btn_, 5.0f,
+                   hov_rep ? 0x36F06A6Au : (is_own_rig ? 0x1CF06A6Au : colors::kControlBg),
+                   hov_rep ? 0x99F06A6Au : (is_own_rig ? 0x54F06A6Au : colors::kBorderSubtle));
+  draw_text_line(ctx, comm_detail_report_btn_.x + 26.0f, sb.y + 18.0f,
+                 is_own_rig ? "Delete" : "Report", 11.5f, is_own_rig ? 600 : 500,
+                 (hov_rep || is_own_rig) ? colors::kRedText : colors::kMuted, 0);
+  rx = comm_detail_report_btn_.x - 5.0f;
+
+  comm_detail_edit_btn_ = {};
+  if (is_own_rig) {
+    comm_detail_edit_btn_ = {rx - 40.0f, sb.y + 7.0f, 40.0f, 22.0f};
+    const bool hov_ed = comm_detail_edit_btn_.contains(hover_x_, hover_y_);
+    draw_outline_btn(ctx, comm_detail_edit_btn_, 5.0f, hov_ed ? colors::kSel : colors::kControlBg,
+                     hov_ed ? colors::kBorderMid : colors::kBorderSubtle);
+    draw_text_line(ctx, comm_detail_edit_btn_.x + 20.0f, sb.y + 18.0f, "Edit", 11.5f, 500,
+                   hov_ed ? colors::kText : colors::kSoft, 0);
+    rx = comm_detail_edit_btn_.x - 5.0f;
+  }
+
+  comm_detail_copy_btn_ = {};
+  comm_detail_web_btn_ = {};
+  if (!rig.is_private) {
+    comm_detail_copy_btn_ = {rx - 24.0f, sb.y + 7.0f, 24.0f, 22.0f};
+    const bool hov_cp = comm_detail_copy_btn_.contains(hover_x_, hover_y_);
+    draw_outline_btn(ctx, comm_detail_copy_btn_, 5.0f, hov_cp ? colors::kSel : colors::kControlBg,
+                     hov_cp ? colors::kBorderMid : colors::kBorderSubtle);
+    draw_link_icon(ctx, comm_detail_copy_btn_.x + 12.0f, sb.y + 18.0f,
+                   hov_cp ? colors::kText : colors::kMuted);
+    rx = comm_detail_copy_btn_.x - 5.0f;
+  }
+
+  const float star_w = rig.favorited_by_me ? 66.0f : 54.0f;
+  comm_detail_star_btn_ = {rx - star_w, sb.y + 7.0f, star_w, 22.0f};
+  const bool hov_st = comm_detail_star_btn_.contains(hover_x_, hover_y_);
+  draw_outline_btn(ctx, comm_detail_star_btn_, 5.0f,
+                   rig.favorited_by_me ? colors::kAmberBg
+                                       : (hov_st ? colors::kSel : colors::kControlBg),
+                   rig.favorited_by_me ? colors::kAmberBorder
+                                       : (hov_st ? colors::kBorderMid : colors::kBorderSubtle));
+  draw_comm_star_icon(ctx, comm_detail_star_btn_.x + 11.0f, sb.y + 18.0f, 10.0f,
+                      rig.favorited_by_me ? colors::kAmber
+                                          : (hov_st ? colors::kText : colors::kMuted),
+                      rig.favorited_by_me);
+  draw_text_line(ctx, comm_detail_star_btn_.x + 20.0f, sb.y + 18.0f,
+                 rig.favorited_by_me ? "Starred" : "Star", 11.5f, 500,
+                 rig.favorited_by_me ? colors::kAmber : colors::kSoft, -1);
+
+  // ---- Pinned Header Block ----
+  float y = sb.y + top_h + 10.0f;
+  const float pv_h = std::clamp(sb.h * 0.21f, 84.0f, 128.0f);
+  const UiRect pv_r{ix, y, iw, pv_h};
+  draw_card_thumbnail(ctx, pv_r, 7.0f, true, rig, comm_board_cache_);
+  ctx.set_stroke_width(1.0);
+  ctx.stroke_round_rect(BLRoundRect(pv_r.x + 0.5f, pv_r.y + 0.5f, pv_r.w - 1.0f, pv_r.h - 1.0f,
+                                    7.0f),
+                        rgba(colors::kBorderSubtle));
+  y += pv_r.h + 14.0f;
+
+  // Title
+  ctx.fill_circle(BLCircle(ix + 3.5f, y, 3.0f), rgba(cat_dot_for(rig.category)));
+  draw_text_line(ctx, ix + 12.0f, y,
+                 rig.title.empty() ? (snap_.community_detail_loading ? "Loading rig..." : "Rig")
+                                   : rig.title.c_str(),
+                 14.5f, 700, colors::kText, -1, iw - 14.0f);
+  y += 20.0f;
+
+  // Author row
+  comm_detail_author_btn_ = {ix, y - 11.0f, iw, 24.0f};
+  const bool hov_au = comm_detail_author_btn_.contains(hover_x_, hover_y_);
+  if (hov_au) {
+    ctx.fill_round_rect(BLRoundRect(ix - 4.0f, y - 11.0f, iw + 8.0f, 24.0f, 5.0f),
+                        rgba(colors::kHoverRow));
+  }
+  draw_avatar_circle(ctx, ix + 9.0f, y + 1.0f, 9.0f, rig.author.handle, rig.author.avatar_url,
+                     snap_.community_avatar_paths, comm_avatar_cache_, micro_text_cb);
+  const std::string au_name =
+      rig.author.display_name.empty() ? ("@" + rig.author.handle)
+                                      : (rig.author.display_name + "  @" + rig.author.handle);
+  draw_text_line(ctx, ix + 24.0f, y + 1.0f, au_name.c_str(), 12.0f, 500,
+                 hov_au ? colors::kText : colors::kSoft, -1, iw - 84.0f);
+  draw_text_line(ctx, ix + iw, y + 1.0f, "Profile \xE2\x80\xBA", 11.5f, 500, colors::kAcc2, 1);
+  y += 20.0f;
+
+  // Audition Live + Save Preset CTA row
+  // Audition is neutral when idle and lights up solid cobalt ONLY when THIS rig is Live!
+  const float bw = (iw - 8.0f) * 0.5f;
+  comm_detail_audition_btn_ = {ix, y, bw, 30.0f};
+  comm_detail_save_btn_ = {ix + bw + 8.0f, y, bw, 30.0f};
+  const bool is_live = snap_.community_auditioning && !rig.id.empty() &&
+                       snap_.community_audition_rig_id == rig.id;
+  const bool is_saved = contains_id(snap_.community_saved_ids, rig.id);
+  const bool hov_aud = comm_detail_audition_btn_.contains(hover_x_, hover_y_);
+  const bool hov_sav = comm_detail_save_btn_.contains(hover_x_, hover_y_);
+
+  draw_outline_btn(ctx, comm_detail_audition_btn_, 6.0f,
+                   is_live ? (hov_aud ? 0xFF3152A4u : colors::kAcc)
+                           : (hov_aud ? colors::kSel : colors::kSheet),
+                   is_live ? colors::kAcc2
+                           : (hov_aud ? colors::kBorderHi : colors::kBorderMid));
+  {
+    const char* aud_lbl = is_live ? "Stop Audition" : "Audition Live";
+    const float lbl_w = measure_text(aud_lbl, 12.0f, 600);
+    const float icon_gap = 15.0f;
+    const float gx = comm_detail_audition_btn_.x + (bw - (lbl_w + icon_gap)) * 0.5f;
+    const float cy_btn = y + 15.0f;
+    if (is_live) {
+      draw_stop_icon(ctx, gx + 4.5f, cy_btn, 8.0f, colors::kOnAccent);
+    } else {
+      draw_play_icon(ctx, gx + 5.0f, cy_btn, 4.5f, hov_aud ? colors::kText : colors::kSoft);
+    }
+    draw_text_line(ctx, gx + icon_gap, cy_btn, aud_lbl, 12.0f, 600,
+                   is_live ? colors::kOnAccent : colors::kText, -1);
+  }
+
+  draw_outline_btn(ctx, comm_detail_save_btn_, 6.0f,
+                   is_saved ? colors::kGreenBg : (hov_sav ? colors::kSel : colors::kSheet),
+                   is_saved ? colors::kGreenBorder
+                            : (hov_sav ? colors::kBorderHi : colors::kBorderMid));
+  draw_text_line(ctx, comm_detail_save_btn_.x + bw * 0.5f, y + 15.0f,
+                 is_saved ? "Saved" : "Save Preset", 12.0f, 600,
+                 is_saved ? colors::kGreen : colors::kText, 0);
+  y += 38.0f;
+
+  // Hairline separating pinned header from unified scrollable body (Info + Comments)
+  ctx.fill_rect(BLRect(sb.x + 1.0f, y, sb.w - 1.0f, 1.0f), rgba(colors::kBorderFaint));
+  y += 4.0f;
+
+  // ---- Unified Scrollable Body (Info & Chain + Comments directly below) + Sticky Composer ----
+  const float composer_h = comm_reply_parent_id_.empty() ? 50.0f : 70.0f;
+  const float body_top = y;
+  const float body_h = std::max(40.0f, (sb.y + sb.h - composer_h) - body_top);
+
+  ctx.save();
+  ctx.clip_to_rect(BLRect(sb.x + 1.0f, body_top, sb.w - 1.0f, body_h));
+  float cy = body_top + 6.0f - comm_sidebar_scroll_y_;
+  const float content_start_y = cy;
+
+  // ---- SECTION 1: SIGNAL CHAIN, NOTES, TAGS & ASSETS ----
+  {
+    draw_micro_text_line(ctx, ix, cy + 5.0f, "SIGNAL CHAIN", 9.5f, 700, colors::kDim, -1);
+    cy += 18.0f;
+
+    float ch_x = ix;
+    for (const auto& cs : rig.chain_summary) {
+      const float cw = measure_text(cs.label.c_str(), 11.8f, 500) + 22.0f;
+      if (ch_x > ix && ch_x + cw > ix + iw) {
+        ch_x = ix;
+        cy += 27.0f;
+      }
+      const UiRect cr{ch_x, cy, cw, 22.0f};
+      draw_outline_btn(ctx, cr, 5.0f, cs.is_missing_risk ? colors::kAmberBg : colors::kFaceplate,
+                       cs.is_missing_risk ? colors::kAmberBorder : colors::kLine);
+      ctx.fill_circle(BLCircle(cr.x + 8.5f, cr.y + 11.0f, 2.5f),
+                      rgba(cs.is_missing_risk ? colors::kAmber
+                                              : (cs.enabled ? colors::kGreen : colors::kDim)));
+      draw_text_line(ctx, cr.x + 15.0f, cr.y + 11.0f, cs.label.c_str(), 11.8f, 500,
+                     cs.is_missing_risk ? colors::kAmber
+                                        : (cs.enabled ? colors::kText : colors::kMuted),
+                     -1, cw - 18.0f);
+      ch_x += cw + 5.0f;
+    }
+    if (!rig.chain_summary.empty()) cy += 30.0f;
+
+    if (!rig.note.empty()) {
+      const auto note_lines = wrap_comm_lines(rig.note, iw, 16, meas_cb, 12.5f, 400);
+      for (const auto& nl : note_lines) {
+        draw_text_line(ctx, ix, cy + 7.0f, nl.c_str(), 12.5f, 400, colors::kSoft, -1, iw);
+        cy += 18.0f;
+      }
+      cy += 8.0f;
+    }
+
+    if (!rig.tags.empty()) {
+      float tx = ix;
+      for (const auto& t : rig.tags) {
+        const std::string up = to_upper_ascii(t);
+        const float pw = micro_meas_cb(up.c_str(), 9.2f, 650) + 11.0f;
+        if (tx > ix && tx + pw > ix + iw) {
+          tx = ix;
+          cy += 22.0f;
+        }
+        tx += draw_subtle_tag_pill(ctx, tx, cy + 8.0f, up, false, micro_meas_cb, micro_text_cb) +
+              5.0f;
+      }
+      cy += 24.0f;
+    }
+
+    if (!rig.gear_meta.empty()) {
+      const float gw = std::min(iw, measure_text(rig.gear_meta.c_str(), 11.8f, 500) + 16.0f);
+      const UiRect gr{ix, cy, gw, 23.0f};
+      draw_outline_btn(ctx, gr, 5.0f, colors::kControlBg, colors::kLine);
+      draw_text_line(ctx, gr.x + 8.0f, gr.y + 11.5f, rig.gear_meta.c_str(), 11.8f, 500,
+                     colors::kMuted, -1, gw - 14.0f);
+      cy += 31.0f;
+    }
+
+    // Collapsible Chain & Assets disclosure row (collapsed by default so Comments show right away)
+    std::vector<std::string> missing_names;
+    std::vector<std::string> installed_names;
+    if (rig.has_external_plugins) {
+      for (const auto& ep : rig.external_plugins) {
+        bool found = false;
+        for (const auto& cat : snap_.ext_fx_catalog) {
+          if ((!ep.uid.empty() && cat.uid == ep.uid) ||
+              (!ep.name.empty() && cat.name == ep.name)) {
+            found = true;
+            break;
+          }
+        }
+        if (found) installed_names.push_back(ep.name);
+        else missing_names.push_back(ep.name);
+      }
+    }
+    const bool has_missing_vst =
+        rig.has_external_plugins && (!missing_names.empty() || rig.external_plugins.empty());
+
+    std::string assets_summary;
+    if (has_missing_vst) {
+      assets_summary = "Missing VST3/AU";
+    } else if (rig.is_private && rig.has_bundle && !rig.tone3000_refs.empty()) {
+      assets_summary = "Vault · " + std::to_string(rig.tone3000_refs.size()) + " T3K";
+    } else if (rig.is_private && rig.has_bundle) {
+      assets_summary = "Private Vault";
+    } else if (!rig.tone3000_refs.empty()) {
+      assets_summary = std::to_string(rig.tone3000_refs.size()) + " TONE3000";
+    } else if (rig.has_external_plugins) {
+      assets_summary = "VST3/AU ready";
+    } else {
+      assets_summary = "Native";
+    }
+
+    comm_sidebar_assets_toggle_ = {ix, cy, iw, 28.0f};
+    const bool hov_at = comm_sidebar_assets_toggle_.contains(hover_x_, hover_y_);
+    draw_outline_btn(ctx, comm_sidebar_assets_toggle_, 6.0f,
+                     hov_at ? colors::kSel : colors::kFaceplate,
+                     has_missing_vst ? colors::kAmberBorder
+                                     : (hov_at ? colors::kBorderMid : colors::kBorderFaint));
+    draw_text_line(ctx, ix + 10.0f, cy + 14.0f, "Chain & Assets", 11.8f, 600,
+                   hov_at ? colors::kText : colors::kSoft, -1, 120.0f);
+    draw_text_line(ctx, ix + iw - 24.0f, cy + 14.0f, assets_summary.c_str(), 11.5f, 500,
+                   has_missing_vst ? colors::kAmber
+                                   : (!rig.tone3000_refs.empty() ? colors::kAcc2 : colors::kMuted),
+                   1, iw - 140.0f);
+    draw_comm_chevron(ctx, ix + iw - 12.0f, cy + 14.0f, 9.0f,
+                      comm_sidebar_assets_expanded_ ? 2 : 0, colors::kMuted);
+    cy += 36.0f;
+
+    if (comm_sidebar_assets_expanded_) {
+      const float ax = ix + 4.0f;
+      const float aw = iw - 8.0f;
+      draw_text_line(ctx, ax, cy + 6.0f, "Built-in NamStage gear", 12.0f, 600, colors::kGreen, -1,
+                     aw);
+      cy += 15.0f;
+      draw_text_line(ctx, ax, cy + 6.0f, "Native modules included directly.", 11.8f, 400,
+                     colors::kMuted, -1, aw);
+      cy += 20.0f;
+
+      if (rig.is_private && rig.has_bundle) {
+        draw_text_line(ctx, ax, cy + 6.0f, "Private Vault bundle (.namrig)", 12.0f, 600,
+                       colors::kAcc2, -1, aw);
+        cy += 15.0f;
+        draw_text_line(ctx, ax, cy + 6.0f, "Includes custom .nam captures & IRs.", 11.8f, 400,
+                       colors::kMuted, -1, aw);
+        cy += 20.0f;
+      }
+      for (const auto& tr : rig.tone3000_refs) {
+        draw_text_line(ctx, ax, cy + 6.0f, ("TONE3000: " + tr.title).c_str(), 12.0f, 600,
+                       colors::kAcc2, -1, aw);
+        cy += 15.0f;
+        const std::string sub =
+            tr.creator.empty() ? "Auto-fetched capture" : ("@" + tr.creator + " (auto-fetched)");
+        draw_text_line(ctx, ax, cy + 6.0f, sub.c_str(), 11.8f, 400, colors::kMuted, -1, aw);
+        cy += 20.0f;
+      }
+      if (rig.has_external_plugins) {
+        if (has_missing_vst) {
+          const std::string ext_name =
+              missing_names.empty() ? "External VST3/AU" : missing_names.front();
+          const UiRect warn_r{ix, cy, iw, 44.0f};
+          draw_outline_btn(ctx, warn_r, 6.0f, colors::kAmberBg, colors::kAmberBorder);
+          draw_text_line(ctx, ix + 9.0f, cy + 14.0f, ("Missing VST3/AU: " + ext_name).c_str(),
+                         11.8f, 600, colors::kAmber, -1, iw - 18.0f);
+          draw_text_line(ctx, ix + 9.0f, cy + 30.0f, "Loads bypassed so the rest plays.", 11.5f,
+                         400, colors::kSoft, -1, iw - 18.0f);
+          cy += 50.0f;
+        } else if (!installed_names.empty()) {
+          const UiRect ok_r{ix, cy, iw, 44.0f};
+          draw_outline_btn(ctx, ok_r, 6.0f, colors::kGreenBg, colors::kGreenBorder);
+          draw_text_line(ctx, ix + 9.0f, cy + 14.0f,
+                         ("VST3/AU installed: " + installed_names.front()).c_str(), 11.8f, 600,
+                         colors::kGreen, -1, iw - 18.0f);
+          draw_text_line(ctx, ix + 9.0f, cy + 30.0f, "Ready to load automatically.", 11.5f, 400,
+                         colors::kSoft, -1, iw - 18.0f);
+          cy += 50.0f;
+        }
+      }
+      cy += 4.0f;
+    }
+  }
+
+  // ---- SECTION 2: COMMENTS THREAD (ALWAYS VISIBLE BELOW CHAIN & ASSETS) ----
+  const float comments_offset = cy - content_start_y;
+  if (comm_sidebar_scroll_to_comments_) {
+    comm_sidebar_scroll_to_comments_ = false;
+    comm_sidebar_scroll_y_ = std::max(0.0f, comments_offset - 4.0f);
+  }
+  {
+    ctx.fill_rect(BLRect(ix, cy, iw, 1.0f), rgba(colors::kBorderFaint));
+    cy += 12.0f;
+
+    int cmt_total = rig.comments_count;
+    if (cmt_total == 0 && !snap_.community_comments.empty()) {
+      for (const auto& c : snap_.community_comments) {
+        cmt_total += 1 + static_cast<int>(c.replies.size());
+      }
+    }
+    const std::string cmt_hdr =
+        cmt_total > 0 ? ("COMMENTS (" + format_compact_count(cmt_total) + ")") : "COMMENTS";
+    draw_micro_text_line(ctx, ix, cy + 4.0f, cmt_hdr.c_str(), 9.5f, 700, colors::kDim, -1);
+    cy += 18.0f;
+
+    if (!snap_.community_comments_error.empty()) {
+      const UiRect er{ix, cy, iw, 26.0f};
+      draw_outline_btn(ctx, er, 5.0f, colors::kRedBg, colors::kRedBorder);
+      draw_text_line(ctx, er.x + 8.0f, er.y + 13.0f, snap_.community_comments_error.c_str(), 11.5f,
+                     500, colors::kRedText, -1, iw - 16.0f);
+      cy += 34.0f;
+    }
+
+    if (snap_.community_comments.empty()) {
+      const std::string empty_msg =
+          snap_.community_comments_loading
+              ? "Loading comments..."
+              : ("No comments yet. Leave the first note for @" +
+                 (rig.author.handle.empty() ? std::string("creator") : rig.author.handle) + ".");
+      const auto elines = wrap_comm_lines(empty_msg, iw - 8.0f, 3, meas_cb, 12.0f, 400);
+      cy += 6.0f;
+      for (const auto& el : elines) {
+        draw_text_line(ctx, ix, cy + 6.0f, el.c_str(), 12.0f, 400, colors::kMuted, -1, iw);
+        cy += 17.0f;
+      }
+      cy += 6.0f;
+    } else {
+      for (const auto& c : snap_.community_comments) {
+        const float body_max_w = iw - 42.0f;
+        const auto c_lines = wrap_comm_lines(c.body, body_max_w, 12, meas_cb, 12.2f, 400);
+        float card_h = 28.0f + static_cast<float>(c_lines.size()) * 16.5f + 22.0f;
+        struct RepLayout {
+          std::vector<std::string> lines;
+          float h = 0.0f;
+        };
+        std::vector<RepLayout> rep_layouts;
+        if (!c.replies.empty()) {
+          card_h += 6.0f;
+          for (const auto& rep : c.replies) {
+            const auto r_lines =
+                wrap_comm_lines(rep.body, iw - 68.0f, 8, meas_cb, 12.0f, 400);
+            const float rh = 20.0f + static_cast<float>(r_lines.size()) * 16.0f + 8.0f;
+            rep_layouts.push_back({r_lines, rh});
+            card_h += rh;
+          }
+          card_h += 4.0f;
+        }
+
+        const bool is_hl = (!snap_.community_highlight_comment_id.empty() &&
+                            snap_.community_highlight_comment_id == c.id);
+        const UiRect card_r{ix, cy, iw, card_h};
+        if (card_r.y + card_r.h >= body_top - 20.0f && card_r.y <= body_top + body_h + 20.0f) {
+          draw_outline_btn(ctx, card_r, 7.0f, is_hl ? colors::kCardBot : colors::kFaceplate,
+                           is_hl ? colors::kDotDist : colors::kBorderFaint);
+          const float cx0 = card_r.x + 9.0f;
+          float ry = card_r.y + 16.0f;
+          draw_avatar_circle(ctx, cx0 + 8.5f, ry, 8.5f, c.author.handle, c.author.avatar_url,
+                             snap_.community_avatar_paths, comm_avatar_cache_, micro_text_cb);
+          const std::string h_lbl = "@" + c.author.handle;
+          draw_text_line(ctx, cx0 + 23.0f, ry, h_lbl.c_str(), 12.0f, 600, colors::kText, -1,
+                         iw - 120.0f);
+          if (!rig.author.id.empty() && c.author.id == rig.author.id) {
+            const float hw = std::min(iw - 120.0f, measure_text(h_lbl.c_str(), 12.0f, 600));
+            const UiRect cr_pill{cx0 + 28.0f + hw, ry - 7.5f, 44.0f, 15.0f};
+            ctx.fill_round_rect(BLRoundRect(cr_pill.x, cr_pill.y, cr_pill.w, cr_pill.h, 4.0f),
+                                rgba(colors::kAccBg));
+            draw_micro_text_line(ctx, cr_pill.x + 22.0f, ry, "Creator", 9.5f, 600, colors::kAcc2,
+                                 0);
+          }
+          const std::string t_lbl = format_relative_time(c.created_at);
+          draw_text_line(ctx, card_r.x + card_r.w - 9.0f, ry, t_lbl.c_str(), 11.0f, 400,
+                         colors::kDim, 1, 72.0f);
+
+          ry += 17.0f;
+          for (const auto& ln : c_lines) {
+            draw_text_line(ctx, cx0 + 23.0f, ry, ln.c_str(), 12.2f, 400, colors::kSoft, -1,
+                           body_max_w);
+            ry += 16.5f;
+          }
+
+          // Reply + Delete actions
+          const UiRect rep_btn{cx0 + 23.0f, ry - 4.0f, 52.0f, 18.0f};
+          const bool hov_rp = rep_btn.contains(hover_x_, hover_y_);
+          draw_comm_reply_icon(ctx, rep_btn.x + 5.0f, rep_btn.y + 9.0f, 10.5f,
+                               hov_rp ? colors::kText : colors::kMuted);
+          draw_text_line(ctx, rep_btn.x + 14.0f, rep_btn.y + 9.0f, "Reply", 11.5f, 500,
+                         hov_rp ? colors::kText : colors::kMuted, -1);
+
+          UiRect del_btn{};
+          const bool can_del =
+              snap_.community_logged_in &&
+              (snap_.community_user_id == c.author.id || snap_.community_user_id == rig.author.id ||
+               snap_.community_is_admin);
+          if (can_del) {
+            del_btn = {rep_btn.x + 56.0f, ry - 4.0f, 44.0f, 18.0f};
+            const bool hov_dl = del_btn.contains(hover_x_, hover_y_);
+            draw_text_line(ctx, del_btn.x, del_btn.y + 9.0f, "Delete", 11.5f, 500,
+                           hov_dl ? colors::kRedText : colors::kDim, -1);
+          }
+          comm_comment_hits_.push_back({rep_btn, del_btn, c.id, c.author.handle});
+          ry += 20.0f;
+
+          if (!c.replies.empty()) {
+            const float rep_rail_x = cx0 + 25.0f;
+            const float rep_start_y = ry;
+            float rep_y = ry + 4.0f;
+            for (size_t ri = 0; ri < c.replies.size(); ++ri) {
+              const auto& rep = c.replies[ri];
+              const auto& rl = rep_layouts[ri];
+              const float rx0 = rep_rail_x + 10.0f;
+              draw_avatar_circle(ctx, rx0 + 7.5f, rep_y + 4.0f, 7.5f, rep.author.handle,
+                                 rep.author.avatar_url, snap_.community_avatar_paths,
+                                 comm_avatar_cache_, micro_text_cb);
+              const std::string rh = "@" + rep.author.handle;
+              draw_text_line(ctx, rx0 + 20.0f, rep_y + 4.0f, rh.c_str(), 11.8f, 600, colors::kText,
+                             -1, iw - 130.0f);
+              if (!rig.author.id.empty() && rep.author.id == rig.author.id) {
+                const float rhw = std::min(iw - 130.0f, measure_text(rh.c_str(), 11.8f, 600));
+                const UiRect crp{rx0 + 24.0f + rhw, rep_y - 3.5f, 44.0f, 15.0f};
+                ctx.fill_round_rect(BLRoundRect(crp.x, crp.y, crp.w, crp.h, 4.0f),
+                                    rgba(colors::kAccBg));
+                draw_micro_text_line(ctx, crp.x + 22.0f, rep_y + 4.0f, "Creator", 9.5f, 600,
+                                     colors::kAcc2, 0);
+              }
+              const std::string rt = format_relative_time(rep.created_at);
+              draw_text_line(ctx, card_r.x + card_r.w - 9.0f, rep_y + 4.0f, rt.c_str(), 10.8f, 400,
+                             colors::kDim, 1, 68.0f);
+              float line_y = rep_y + 19.0f;
+              for (const auto& rln : rl.lines) {
+                draw_text_line(ctx, rx0 + 20.0f, line_y, rln.c_str(), 12.0f, 400, colors::kSoft, -1,
+                               iw - 68.0f);
+                line_y += 16.0f;
+              }
+              const bool can_del_rep =
+                  snap_.community_logged_in &&
+                  (snap_.community_user_id == rep.author.id ||
+                   snap_.community_user_id == rig.author.id || snap_.community_is_admin);
+              if (can_del_rep) {
+                const UiRect rdel{card_r.x + card_r.w - 44.0f, line_y - 16.0f, 36.0f, 16.0f};
+                if (rdel.contains(hover_x_, hover_y_)) {
+                  draw_text_line(ctx, rdel.x + 36.0f, rdel.y + 8.0f, "Del", 10.8f, 500,
+                                 colors::kRedText, 1);
+                }
+                comm_comment_hits_.push_back({UiRect{}, rdel, rep.id, rep.author.handle});
+              }
+              rep_y += rl.h;
+            }
+            ctx.fill_rect(BLRect(rep_rail_x, rep_start_y, 1.0f, std::max(8.0f, rep_y - rep_start_y - 4.0f)),
+                          rgba(colors::kLine));
+          }
+        }
+        cy += card_h + 8.0f;
+      }
+    }
+  }
+
+  const float total_body_h = (cy - content_start_y) + 14.0f;
+  comm_sidebar_max_scroll_y_ = std::max(0.0f, total_body_h - body_h);
+  comm_sidebar_scroll_y_ = std::clamp(comm_sidebar_scroll_y_, 0.0f, comm_sidebar_max_scroll_y_);
+  draw_comm_scrollbar(ctx, sb.x + sb.w - 6.0f, body_top, body_h, comm_sidebar_scroll_y_,
+                      comm_sidebar_max_scroll_y_);
+  ctx.restore();
+
+  // ---- Sticky Bottom Comment Composer (Always accessible) ----
+  {
+    const float comp_y = sb.y + sb.h - composer_h;
+    ctx.fill_rect(BLRect(sb.x + 1.0f, comp_y, sb.w - 1.0f, composer_h), rgba(colors::kBar));
+    ctx.fill_rect(BLRect(sb.x + 1.0f, comp_y, sb.w - 1.0f, 1.0f), rgba(colors::kLine));
+
+    float input_y = comp_y + 10.0f;
+    if (!comm_reply_parent_id_.empty()) {
+      const std::string rlbl = "Replying to @" + comm_reply_target_handle_;
+      draw_text_line(ctx, ix, comp_y + 12.0f, rlbl.c_str(), 11.5f, 500, colors::kAcc2, -1,
+                     iw - 56.0f);
+      comm_comment_cancel_reply_btn_ = {ix + iw - 46.0f, comp_y + 3.0f, 46.0f, 18.0f};
+      draw_text_line(ctx, ix + iw, comp_y + 12.0f, "Cancel", 11.5f, 500,
+                     comm_comment_cancel_reply_btn_.contains(hover_x_, hover_y_) ? colors::kText
+                                                                                 : colors::kMuted,
+                     1);
+      input_y = comp_y + 28.0f;
+    }
+
+    const float post_w = 56.0f;
+    comm_comment_input_rect_ = {ix, input_y, iw - post_w - 6.0f, 30.0f};
+    comm_comment_post_btn_ = {comm_comment_input_rect_.x + comm_comment_input_rect_.w + 6.0f,
+                              input_y, post_w, 30.0f};
+
+    const bool focused = (comm_focus_field_ == 11);
+    draw_outline_btn(ctx, comm_comment_input_rect_, 6.0f, colors::kControlBg,
+                     focused ? colors::kAccBorder : colors::kBorderSubtle);
+
+    const float tx0 = comm_comment_input_rect_.x + 9.0f;
+    const float tw_max = std::max(24.0f, comm_comment_input_rect_.w - 18.0f);
+    const float tcy = input_y + 15.0f;
+    ctx.save();
+    ctx.clip_to_rect(BLRect(tx0 - 1.0f, input_y + 2.0f, tw_max + 2.0f, 26.0f));
+    if (comm_comment_draft_.empty()) {
+      const std::string ph =
+          !snap_.community_logged_in
+              ? "Sign in to comment..."
+              : (!comm_reply_parent_id_.empty() ? ("Reply to @" + comm_reply_target_handle_ + "...")
+                                                : ("Comment on " + rig.title + "..."));
+      draw_text_line(ctx, tx0, tcy, ph.c_str(), 12.0f, 400, colors::kDim, -1, tw_max);
+      if (focused) {
+        ctx.fill_rect(BLRect(tx0, input_y + 7.0f, 1.5f, 16.0f), rgba(colors::kAcc2));
+      }
+    } else {
+      const size_t n = comm_comment_draft_.size();
+      const size_t cpos = focused ? std::min(text_cursor_, n) : n;
+      const size_t apos = focused ? std::min(text_sel_anchor_, n) : n;
+      const float caret_w = measure_text(comm_comment_draft_.substr(0, cpos).c_str(), 12.0f, 400);
+      float x_scroll = 0.0f;
+      if (focused && caret_w > tw_max - 4.0f) x_scroll = caret_w - (tw_max - 4.0f);
+      const float draw_x = tx0 - x_scroll;
+      if (focused && apos != cpos) {
+        const size_t sa = std::min(apos, cpos);
+        const size_t sb_i = std::max(apos, cpos);
+        const float sx0 = draw_x + measure_text(comm_comment_draft_.substr(0, sa).c_str(), 12.0f, 400);
+        const float sx1 = draw_x + measure_text(comm_comment_draft_.substr(0, sb_i).c_str(), 12.0f, 400);
+        ctx.fill_round_rect(BLRoundRect(sx0, tcy - 8.0f, std::max(2.0f, sx1 - sx0), 16.0f, 2.5f),
+                            rgba(0x663C6BE5u));
+      }
+      draw_text_line(ctx, draw_x, tcy, comm_comment_draft_.c_str(), 12.0f, 400, colors::kText, -1,
+                     4000.0f);
+      if (focused) {
+        ctx.fill_rect(BLRect(draw_x + caret_w, input_y + 7.0f, 1.5f, 16.0f), rgba(colors::kAcc2));
+      }
+    }
+    ctx.restore();
+
+    const bool can_post =
+        snap_.community_logged_in && !comm_comment_draft_.empty() && !snap_.community_comment_posting;
+    const bool hov_post = comm_comment_post_btn_.contains(hover_x_, hover_y_);
+    draw_outline_btn(ctx, comm_comment_post_btn_, 6.0f,
+                     can_post ? (hov_post ? 0xFF3C6BE5u : colors::kAccBg) : colors::kControlBg,
+                     can_post ? colors::kAccBorder : colors::kBorderSubtle);
+    draw_text_line(ctx, comm_comment_post_btn_.x + post_w * 0.5f, tcy,
+                   snap_.community_comment_posting ? "..." : "Post", 12.0f, 600,
+                   can_post ? colors::kText : colors::kDim, 0);
+  }
+
+  ctx.restore();
+}
+
+void UiRenderer::draw_community_notifications_popover(BLContext& ctx) {
+  comm_notif_pop_rect_ = {};
+  comm_notif_mark_all_btn_ = {};
+  comm_notif_hits_.clear();
+  if (!comm_notif_pop_open_ || !snap_.community_logged_in || layout_.hdr_notif_btn.empty()) return;
+
+  auto micro_text_cb = [this](BLContext& c, float x, float cy, const char* txt, float sz, int w,
+                              uint32_t col, int align, float max_w) {
+    draw_micro_text_line(c, x, cy, txt, sz, w, col, align, max_w);
+  };
+
+  const float pw = 342.0f;
+  const float head_h = 36.0f;
+  const float row_h = 68.0f;
+  const size_t n_items = snap_.community_notifications.size();
+  const float list_h =
+      (n_items == 0u) ? 72.0f : std::min(308.0f, static_cast<float>(n_items) * row_h);
+  const float ph = head_h + list_h;
+  const float px =
+      std::clamp(layout_.hdr_notif_btn.x + layout_.hdr_notif_btn.w - pw, 12.0f, layout_.width - pw - 12.0f);
+  const float py = kHeaderH + 6.0f;
+  comm_notif_pop_rect_ = {px, py, pw, ph};
+
+  draw_comm_popover_surface(ctx, comm_notif_pop_rect_, 10.0f);
+
+  // Header
+  draw_text_line(ctx, px + 14.0f, py + 18.0f, "Notifications", 12.5f, 700, colors::kText, -1);
+  if (snap_.community_unread_notifications > 0) {
+    const std::string cnt_s = std::to_string(snap_.community_unread_notifications);
+    const float nw = std::max(18.0f, measure_micro_text(cnt_s.c_str(), 10.0f, 700) + 10.0f);
+    const float nx = px + 14.0f + measure_text("Notifications", 12.5f, 700) + 7.0f;
+    ctx.fill_round_rect(BLRoundRect(nx, py + 10.0f, nw, 16.0f, 8.0f), rgba(0x2EC96A6Eu));
+    draw_micro_text_line(ctx, nx + nw * 0.5f, py + 18.0f, cnt_s.c_str(), 10.0f, 700,
+                         colors::kDotDist, 0);
+
+    comm_notif_mark_all_btn_ = {px + pw - 96.0f, py + 7.0f, 84.0f, 22.0f};
+    draw_text_line(ctx, px + pw - 12.0f, py + 18.0f, "Mark all read", 11.8f, 500,
+                   comm_notif_mark_all_btn_.contains(hover_x_, hover_y_) ? colors::kText
+                                                                         : colors::kAcc2,
+                   1);
+  }
+  ctx.fill_rect(BLRect(px + 1.0f, py + head_h - 1.0f, pw - 2.0f, 1.0f), rgba(colors::kBorderFaint));
+
+  const float list_top = py + head_h;
+  ctx.save();
+  ctx.clip_to_rect(BLRect(px + 1.0f, list_top, pw - 2.0f, list_h));
+
+  if (n_items == 0u) {
+    comm_notif_max_scroll_y_ = 0.0f;
+    comm_notif_scroll_y_ = 0.0f;
+    draw_text_line(ctx, px + pw * 0.5f, list_top + 36.0f,
+                   snap_.community_notifications_loading ? "Loading notifications..."
+                                                         : "No notifications yet.",
+                   12.2f, 400, colors::kMuted, 0);
+  } else {
+    const float total_h = static_cast<float>(n_items) * row_h;
+    comm_notif_max_scroll_y_ = std::max(0.0f, total_h - list_h);
+    comm_notif_scroll_y_ = std::clamp(comm_notif_scroll_y_, 0.0f, comm_notif_max_scroll_y_);
+
+    float ry = list_top - comm_notif_scroll_y_;
+    for (const auto& n : snap_.community_notifications) {
+      const UiRect rr{px + 1.0f, ry, pw - 2.0f, row_h};
+      if (rr.y + rr.h >= list_top - 10.0f && rr.y <= list_top + list_h + 10.0f) {
+        const bool hov = rr.contains(hover_x_, hover_y_);
+        if (hov) {
+          ctx.fill_rect(BLRect(rr.x, rr.y, rr.w, rr.h), rgba(colors::kHoverRow));
+        } else if (!n.is_read) {
+          ctx.fill_rect(BLRect(rr.x, rr.y, rr.w, rr.h), rgba(colors::kWhiteSoft));
+        }
+        ctx.fill_rect(BLRect(rr.x, rr.y + rr.h - 1.0f, rr.w, 1.0f), rgba(colors::kBorderFaint));
+
+        if (!n.is_read) {
+          ctx.fill_circle(BLCircle(px + 11.0f, ry + 22.0f, 3.0f), rgba(colors::kDotDist));
+        }
+        draw_avatar_circle(ctx, px + 30.0f, ry + 24.0f, 10.5f, n.actor.handle, n.actor.avatar_url,
+                           snap_.community_avatar_paths, comm_avatar_cache_, micro_text_cb);
+
+        const float tx = px + 48.0f;
+        const float tw = pw - 60.0f;
+        const std::string verb = (n.type == "reply") ? " replied on " : " commented on ";
+        const std::string line1 = "@" + n.actor.handle + verb + n.rig_title;
+        draw_text_line(ctx, tx, ry + 17.0f, line1.c_str(), 12.0f, !n.is_read ? 600 : 500,
+                       colors::kText, -1, tw);
+        const std::string quote = "\"" + n.comment_snippet + "\"";
+        draw_text_line(ctx, tx, ry + 35.0f, quote.c_str(), 11.8f, 400, colors::kMuted, -1, tw);
+
+        const std::string t_str = format_relative_time(n.created_at);
+        draw_text_line(ctx, tx, ry + 53.0f, t_str.c_str(), 11.0f, 400, colors::kDim, -1, 90.0f);
+        if (n.rig_is_private) {
+          const float tx_priv = tx + measure_text(t_str.c_str(), 11.0f, 400) + 8.0f;
+          const UiRect pp{tx_priv, ry + 45.0f, 46.0f, 15.0f};
+          draw_outline_btn(ctx, pp, 4.0f, colors::kAccBg, colors::kAccBorder);
+          draw_micro_text_line(ctx, pp.x + 23.0f, pp.y + 7.5f, "Private", 9.5f, 600, colors::kAcc2,
+                               0);
+        }
+        comm_notif_hits_.push_back({rr, n.id, n.rig_id, n.comment_id, n.rig_is_private});
+      }
+      ry += row_h;
+    }
+    draw_comm_scrollbar(ctx, px + pw - 6.0f, list_top, list_h, comm_notif_scroll_y_,
+                        comm_notif_max_scroll_y_);
+  }
+
+  ctx.restore();
+}
+
 void UiRenderer::draw_community_modals(BLContext& ctx) {
+  // Notifications popover works on BOTH Rig screen and Community screen
+  if (comm_notif_pop_open_ && snap_.community_modal == 0u) {
+    draw_community_notifications_popover(ctx);
+  }
   if (snap_.community_modal == 0u) return;
 
   ctx.fill_rect(BLRect(0.0f, 0.0f, layout_.width, layout_.height), rgba(0x9C0A0908u));
@@ -2871,6 +3770,7 @@ std::string* UiRenderer::active_community_text_field(size_t* out_max_len) noexce
     case 8: return ret(comm_edit_yt_, 200u);
     case 9: return ret(comm_edit_ig_, 200u);
     case 10: return ret(comm_pub_gear_, 80u);
+    case 11: return ret(comm_comment_draft_, 500u);
     default: return nullptr;
   }
 }
@@ -2888,6 +3788,7 @@ const std::string* UiRenderer::active_community_text_field_const() const noexcep
     case 8: return &comm_edit_yt_;
     case 9: return &comm_edit_ig_;
     case 10: return &comm_pub_gear_;
+    case 11: return &comm_comment_draft_;
     default: return nullptr;
   }
 }
@@ -2928,7 +3829,19 @@ bool UiRenderer::update_community_cursor_hint(float x, float y) {
     return true;
   }
 
-  if (layout_.hdr_community_btn.contains(x, y)) {
+  if (comm_notif_pop_open_ && !comm_notif_pop_rect_.empty() && comm_notif_pop_rect_.contains(x, y)) {
+    bool hand = (!comm_notif_mark_all_btn_.empty() && comm_notif_mark_all_btn_.contains(x, y));
+    if (!hand) {
+      for (const auto& nh : comm_notif_hits_) {
+        if (nh.rect.contains(x, y)) { hand = true; break; }
+      }
+    }
+    cursor_hint_ = hand ? UiCursorHint::kPointer : UiCursorHint::kDefault;
+    return true;
+  }
+
+  if (layout_.hdr_community_btn.contains(x, y) ||
+      (!layout_.hdr_notif_btn.empty() && layout_.hdr_notif_btn.contains(x, y))) {
     cursor_hint_ = UiCursorHint::kPointer;
     return true;
   }
@@ -3022,6 +3935,40 @@ bool UiRenderer::update_community_cursor_hint(float x, float y) {
     if (!hand && y >= comm_prof_grid_y_) {
       for (const auto& ch : comm_card_hits_) {
         if (ch.card_rect.contains(x, y)) { hand = true; break; }
+      }
+    }
+    cursor_hint_ = hand ? UiCursorHint::kPointer : UiCursorHint::kDefault;
+    return true;
+  }
+
+  if (snap_.community_sidebar_open && !comm_sidebar_rect_.empty() &&
+      comm_sidebar_rect_.contains(x, y)) {
+    if (!comm_comment_input_rect_.empty() && comm_comment_input_rect_.contains(x, y)) {
+      cursor_hint_ = UiCursorHint::kDefault;
+      return true;
+    }
+    bool hand = comm_sidebar_close_btn_.contains(x, y) ||
+                comm_sidebar_tab_info_.contains(x, y) ||
+                comm_sidebar_tab_comments_.contains(x, y) ||
+                (!comm_sidebar_assets_toggle_.empty() &&
+                 comm_sidebar_assets_toggle_.contains(x, y)) ||
+                comm_detail_star_btn_.contains(x, y) ||
+                (!comm_detail_edit_btn_.empty() && comm_detail_edit_btn_.contains(x, y)) ||
+                (!comm_detail_copy_btn_.empty() && comm_detail_copy_btn_.contains(x, y)) ||
+                comm_detail_report_btn_.contains(x, y) ||
+                comm_detail_author_btn_.contains(x, y) ||
+                comm_detail_audition_btn_.contains(x, y) ||
+                comm_detail_save_btn_.contains(x, y) ||
+                (!comm_comment_post_btn_.empty() && comm_comment_post_btn_.contains(x, y)) ||
+                (!comm_comment_cancel_reply_btn_.empty() &&
+                 comm_comment_cancel_reply_btn_.contains(x, y));
+    if (!hand) {
+      for (const auto& ch : comm_comment_hits_) {
+        if ((!ch.reply_btn.empty() && ch.reply_btn.contains(x, y)) ||
+            (!ch.delete_btn.empty() && ch.delete_btn.contains(x, y))) {
+          hand = true;
+          break;
+        }
       }
     }
     cursor_hint_ = hand ? UiCursorHint::kPointer : UiCursorHint::kDefault;
@@ -3373,10 +4320,48 @@ bool UiRenderer::handle_community_pointer_down(float x, float y, uint32_t button
     return true;
   }
 
+  if (!layout_.hdr_notif_btn.empty() && layout_.hdr_notif_btn.contains(x, y)) {
+    comm_sort_menu_open_ = false;
+    comm_filters_open_ = false;
+    comm_account_menu_open_ = false;
+    comm_notif_pop_open_ = !comm_notif_pop_open_;
+    comm_notif_scroll_y_ = 0.0f;
+    if (comm_notif_pop_open_) {
+      bridge_->community_refresh_notifications();
+      sync_from_bridge();
+    }
+    return true;
+  }
+
+  if (comm_notif_pop_open_) {
+    if (!comm_notif_mark_all_btn_.empty() && comm_notif_mark_all_btn_.contains(x, y)) {
+      bridge_->community_mark_all_notifications_read();
+      sync_from_bridge();
+      return true;
+    }
+    for (const auto& nh : comm_notif_hits_) {
+      if (nh.rect.contains(x, y)) {
+        comm_notif_pop_open_ = false;
+        comm_focus_field_ = 0;
+        bridge_->community_mark_notification_read(nh.id);
+        bridge_->community_open_detail_tab(nh.rig_id, 1u, nh.comment_id, nh.is_private ? 1 : 0);
+        sync_from_bridge();
+        return true;
+      }
+    }
+    if (comm_notif_pop_rect_.contains(x, y)) {
+      return true;
+    }
+    comm_notif_pop_open_ = false;
+    // Allow click outside popover to close it cleanly without triggering controls behind it
+    return true;
+  }
+
   if (layout_.hdr_community_btn.contains(x, y)) {
     comm_sort_menu_open_ = false;
     comm_filters_open_ = false;
     comm_account_menu_open_ = false;
+    comm_notif_pop_open_ = false;
     comm_focus_field_ = 0;
     bridge_->community_set_open(!snap_.community_open);
     sync_from_bridge();
@@ -3496,7 +4481,164 @@ bool UiRenderer::handle_community_pointer_down(float x, float y, uint32_t button
     return true;
   }
 
+  // Option B: Docked Right Detail Sidebar clicks (works on Feed Grid and Profile views)
+  if (snap_.community_sidebar_open && !comm_sidebar_rect_.empty() &&
+      comm_sidebar_rect_.contains(x, y)) {
+    if (comm_sidebar_close_btn_.contains(x, y)) {
+      comm_focus_field_ = 0;
+      comm_reply_parent_id_.clear();
+      comm_reply_target_handle_.clear();
+      bridge_->community_close_detail();
+      sync_from_bridge();
+      return true;
+    }
+    if (comm_sidebar_tab_info_.contains(x, y)) {
+      comm_focus_field_ = 0;
+      bridge_->community_set_sidebar_tab(0u);
+      sync_from_bridge();
+      return true;
+    }
+    if (comm_sidebar_tab_comments_.contains(x, y)) {
+      bridge_->community_set_sidebar_tab(1u);
+      sync_from_bridge();
+      return true;
+    }
+    if (!comm_sidebar_assets_toggle_.empty() && comm_sidebar_assets_toggle_.contains(x, y)) {
+      comm_sidebar_assets_expanded_ = !comm_sidebar_assets_expanded_;
+      return true;
+    }
+    if (comm_detail_star_btn_.contains(x, y) && !snap_.community_detail_rig.id.empty()) {
+      bridge_->community_toggle_favorite(snap_.community_detail_rig.id,
+                                         !snap_.community_detail_rig.favorited_by_me);
+      sync_from_bridge();
+      return true;
+    }
+    if (!comm_detail_edit_btn_.empty() && comm_detail_edit_btn_.contains(x, y) &&
+        !snap_.community_detail_rig.id.empty()) {
+      comm_ctx_rig_ = snap_.community_detail_rig;
+      comm_edit_rig_id_ = snap_.community_detail_rig.id;
+      comm_edit_rig_initialized_ = false;
+      bridge_->community_set_modal(7);
+      sync_from_bridge();
+      if (snap_.community_modal == 7u) focus_field(2);
+      return true;
+    }
+    if (!comm_detail_copy_btn_.empty() && comm_detail_copy_btn_.contains(x, y)) {
+      if (bridge_->community_copy_rig_link(snap_.community_detail_rig.slug)) {
+        comm_local_toast_ = "Link copied";
+        comm_local_toast_until_ms_ = comm_now_ms() + 1800u;
+      }
+      return true;
+    }
+    if (comm_detail_report_btn_.contains(x, y) && !snap_.community_detail_rig.id.empty()) {
+      const auto& drig = snap_.community_detail_rig;
+      const bool is_own_rig =
+          snap_.community_logged_in &&
+          ((!snap_.community_user_id.empty() && snap_.community_user_id == drig.author.id) ||
+           (!snap_.community_handle.empty() && snap_.community_handle == drig.author.handle) ||
+           snap_.community_is_admin);
+      if (is_own_rig) {
+        bridge_->community_set_modal(6);
+        sync_from_bridge();
+        return true;
+      }
+      if (!snap_.community_logged_in) {
+        bridge_->community_set_modal(2);
+        sync_from_bridge();
+        return true;
+      }
+      comm_report_reason_.clear();
+      bridge_->community_set_modal(4);
+      sync_from_bridge();
+      if (snap_.community_modal == 4u) focus_field(4);
+      return true;
+    }
+    if (comm_detail_author_btn_.contains(x, y) && !snap_.community_detail_rig.author.handle.empty()) {
+      comm_prof_tab_ = 0;
+      comm_prof_scroll_y_ = 0.0f;
+      bridge_->community_open_profile(snap_.community_detail_rig.author.handle);
+      sync_from_bridge();
+      return true;
+    }
+    if (comm_detail_audition_btn_.contains(x, y) && !snap_.community_detail_rig.id.empty()) {
+      if (snap_.community_auditioning &&
+          snap_.community_audition_rig_id == snap_.community_detail_rig.id) {
+        bridge_->community_exit_audition();
+      } else {
+        bridge_->community_audition_rig(snap_.community_detail_rig.id);
+      }
+      sync_from_bridge();
+      return true;
+    }
+    if (comm_detail_save_btn_.contains(x, y) && !snap_.community_detail_rig.id.empty()) {
+      bridge_->community_save_rig_to_presets(snap_.community_detail_rig.id);
+      sync_from_bridge();
+      return true;
+    }
+    // Comment composer + reply/delete actions (always visible in unified sidebar)
+    {
+      if (!comm_comment_cancel_reply_btn_.empty() &&
+          comm_comment_cancel_reply_btn_.contains(x, y)) {
+        comm_reply_parent_id_.clear();
+        comm_reply_target_handle_.clear();
+        return true;
+      }
+      if (!comm_comment_input_rect_.empty() && comm_comment_input_rect_.contains(x, y)) {
+        if (!snap_.community_logged_in) {
+          bridge_->community_set_modal(2);
+          sync_from_bridge();
+          return true;
+        }
+        focus_field(11);
+        return true;
+      }
+      if (!comm_comment_post_btn_.empty() && comm_comment_post_btn_.contains(x, y)) {
+        if (!snap_.community_logged_in) {
+          bridge_->community_set_modal(2);
+          sync_from_bridge();
+          return true;
+        }
+        if (!comm_comment_draft_.empty() && !snap_.community_detail_rig.id.empty() &&
+            !snap_.community_comment_posting) {
+          bridge_->community_post_comment(snap_.community_detail_rig.id, comm_comment_draft_,
+                                          comm_reply_parent_id_);
+          comm_comment_draft_.clear();
+          comm_reply_parent_id_.clear();
+          comm_reply_target_handle_.clear();
+          text_cursor_ = 0;
+          text_sel_anchor_ = 0;
+          sync_from_bridge();
+        }
+        return true;
+      }
+      for (const auto& ch : comm_comment_hits_) {
+        if (!ch.reply_btn.empty() && ch.reply_btn.contains(x, y)) {
+          if (!snap_.community_logged_in) {
+            bridge_->community_set_modal(2);
+            sync_from_bridge();
+            return true;
+          }
+          comm_reply_parent_id_ = ch.comment_id;
+          comm_reply_target_handle_ = ch.author_handle;
+          focus_field(11);
+          return true;
+        }
+        if (!ch.delete_btn.empty() && ch.delete_btn.contains(x, y) &&
+            !snap_.community_detail_rig.id.empty()) {
+          bridge_->community_delete_comment(snap_.community_detail_rig.id, ch.comment_id);
+          sync_from_bridge();
+          return true;
+        }
+      }
+    }
+    return true;
+  }
+
   if (snap_.community_view == 1u) {
+    if (!comm_sidebar_assets_toggle_.empty() && comm_sidebar_assets_toggle_.contains(x, y)) {
+      comm_sidebar_assets_expanded_ = !comm_sidebar_assets_expanded_;
+      return true;
+    }
     if (comm_detail_star_btn_.contains(x, y) && !snap_.community_detail_rig.id.empty()) {
       bridge_->community_toggle_favorite(snap_.community_detail_rig.id,
                                          !snap_.community_detail_rig.favorited_by_me);
@@ -3845,9 +4987,10 @@ bool UiRenderer::handle_community_pointer_down(float x, float y, uint32_t button
         return true;
       }
       if (ch.card_rect.contains(x, y)) {
-        if (comm_list_view_ && snap_.community_view == 0u) {
+        if (comm_list_view_ && snap_.community_view == 0u && !snap_.community_sidebar_open) {
           comm_selected_id_ = ch.id;
         } else {
+          comm_selected_id_ = ch.id;
           bridge_->community_open_detail(ch.id);
           sync_from_bridge();
         }
@@ -3859,12 +5002,23 @@ bool UiRenderer::handle_community_pointer_down(float x, float y, uint32_t button
   return true;
 }
 
-bool UiRenderer::handle_community_scroll(float, float y, float dy) {
+bool UiRenderer::handle_community_scroll(float x, float y, float dy) {
   // Always swallow scroll behind any active Community modal so Pedalboard/knobs never scroll
   if (snap_.community_modal != 0u) return true;
+  if (comm_notif_pop_open_ && !comm_notif_pop_rect_.empty() && comm_notif_pop_rect_.contains(x, y)) {
+    comm_notif_scroll_y_ =
+        std::clamp(comm_notif_scroll_y_ - dy * 28.0f, 0.0f, comm_notif_max_scroll_y_);
+    return true;
+  }
   if (!snap_.community_open) return false;
   if (y < kHeaderH || y >= layout_.bottombar.y) return false;
   if (comm_sort_menu_open_ || comm_filters_open_ || comm_account_menu_open_) return true;
+  if (snap_.community_sidebar_open && !comm_sidebar_rect_.empty() &&
+      comm_sidebar_rect_.contains(x, y)) {
+    comm_sidebar_scroll_y_ =
+        std::clamp(comm_sidebar_scroll_y_ - dy * 28.0f, 0.0f, comm_sidebar_max_scroll_y_);
+    return true;
+  }
   if (snap_.community_view == 0u) {
     comm_scroll_y_ = std::clamp(comm_scroll_y_ - dy * 28.0f, 0.0f, comm_max_scroll_y_);
   } else if (snap_.community_view == 2u) {
@@ -3881,6 +5035,10 @@ bool UiRenderer::handle_community_key_down(uint32_t key, uint32_t mods) {
   const bool opt = (mods & kModAlt) != 0u;
 
   if (key == 27u || key == 0xE01Bu) {
+    if (comm_notif_pop_open_) {
+      comm_notif_pop_open_ = false;
+      return true;
+    }
     if (comm_sort_menu_open_ || comm_filters_open_ || comm_account_menu_open_) {
       comm_sort_menu_open_ = false;
       comm_filters_open_ = false;
@@ -3899,6 +5057,14 @@ bool UiRenderer::handle_community_key_down(uint32_t key, uint32_t mods) {
       return true;
     }
     if (snap_.community_open) {
+      if (comm_focus_field_ == 11) {
+        if (!comm_reply_parent_id_.empty()) {
+          comm_reply_parent_id_.clear();
+          comm_reply_target_handle_.clear();
+        }
+        comm_focus_field_ = 0;
+        return true;
+      }
       if (comm_focus_field_ == 1) {
         if (!comm_search_query_.empty()) {
           comm_search_query_.clear();
@@ -3914,6 +5080,13 @@ bool UiRenderer::handle_community_key_down(uint32_t key, uint32_t mods) {
           return true;
         }
         comm_focus_field_ = 0;
+        return true;
+      }
+      if (snap_.community_sidebar_open) {
+        comm_reply_parent_id_.clear();
+        comm_reply_target_handle_.clear();
+        bridge_->community_close_detail();
+        sync_from_bridge();
         return true;
       }
       if (snap_.community_view == 1u || snap_.community_view == 2u) {
@@ -4065,6 +5238,16 @@ bool UiRenderer::handle_community_key_down(uint32_t key, uint32_t mods) {
       } else if (comm_focus_field_ >= 5 && comm_focus_field_ <= 9) {
         bridge_->community_update_profile(comm_edit_name_, comm_edit_bio_, comm_edit_web_,
                                           comm_edit_yt_, comm_edit_ig_);
+        sync_from_bridge();
+      } else if (comm_focus_field_ == 11 && !comm_comment_draft_.empty() &&
+                 !snap_.community_detail_rig.id.empty() && !snap_.community_comment_posting) {
+        bridge_->community_post_comment(snap_.community_detail_rig.id, comm_comment_draft_,
+                                        comm_reply_parent_id_);
+        comm_comment_draft_.clear();
+        comm_reply_parent_id_.clear();
+        comm_reply_target_handle_.clear();
+        text_cursor_ = 0;
+        text_sel_anchor_ = 0;
         sync_from_bridge();
       }
       return true;

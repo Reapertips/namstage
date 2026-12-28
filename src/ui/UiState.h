@@ -465,6 +465,16 @@ struct UiSnapshot {
   uint64_t community_items_revision = 0;
   assets::CommunityRigItem community_detail_rig{};
   bool community_detail_loading = false;
+  bool community_sidebar_open = false;
+  uint8_t community_sidebar_tab = 0;  // 0=Info & Chain, 1=Comments
+  std::string community_highlight_comment_id;
+  std::vector<assets::CommunityCommentItem> community_comments;
+  bool community_comments_loading = false;
+  bool community_comment_posting = false;
+  std::string community_comments_error;
+  std::vector<assets::CommunityNotificationItem> community_notifications;
+  int community_unread_notifications = 0;
+  bool community_notifications_loading = false;
   assets::CommunityUserProfile community_profile{};
   bool community_profile_loading = false;
   uint8_t community_profile_tab = 0;  // 0=Published, 1=Favorites
@@ -973,6 +983,20 @@ class UiHostBridge {
   virtual void community_refresh_feed() {}
   virtual void community_load_more() {}
   virtual void community_open_detail(const std::string& /*id_or_slug*/) {}
+  virtual void community_open_detail_tab(const std::string& /*id_or_slug*/,
+                                         uint8_t /*tab*/,
+                                         const std::string& /*highlight_comment_id*/ = {},
+                                         int /*scope_hint*/ = -1) {}
+  virtual void community_close_detail() {}
+  virtual void community_set_sidebar_tab(uint8_t /*tab*/) {}
+  virtual void community_post_comment(const std::string& /*rig_id*/,
+                                      const std::string& /*body*/,
+                                      const std::string& /*parent_id*/ = {}) {}
+  virtual void community_delete_comment(const std::string& /*rig_id*/,
+                                        const std::string& /*comment_id*/) {}
+  virtual void community_refresh_notifications() {}
+  virtual void community_mark_notification_read(const std::string& /*notification_id*/) {}
+  virtual void community_mark_all_notifications_read() {}
   virtual void community_open_profile(const std::string& /*handle*/) {}
   virtual void community_audition_rig(const std::string& /*id_or_slug*/,
                                       bool /*allow_without_t3k*/ = false) {}

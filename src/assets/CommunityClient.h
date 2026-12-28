@@ -78,6 +78,31 @@ struct CommunityAuthor {
   bool is_verified = false;
 };
 
+struct CommunityCommentItem {
+  std::string id;
+  std::string rig_id;
+  std::string parent_id;
+  std::string body;
+  CommunityAuthor author{};
+  int64_t created_at = 0;
+  std::vector<CommunityCommentItem> replies;
+};
+
+struct CommunityNotificationItem {
+  std::string id;
+  std::string type;  // "comment" or "reply"
+  std::string rig_id;
+  std::string rig_slug;
+  std::string rig_title;
+  std::string rig_category = "dist";
+  bool rig_is_private = false;
+  std::string comment_id;
+  std::string comment_snippet;
+  CommunityAuthor actor{};
+  bool is_read = false;
+  int64_t created_at = 0;
+};
+
 struct CommunityRigItem {
   std::string id;
   std::string slug;
@@ -98,6 +123,7 @@ struct CommunityRigItem {
   std::string status = "active";
   int downloads_count = 0;
   int favorites_count = 0;
+  int comments_count = 0;
   int reports_count = 0;
   std::string namstage_min_version = "2.0.0";
   bool favorited_by_me = false;
@@ -383,6 +409,53 @@ class CommunityClient {
                                  const std::atomic<bool>* cancel_flag = nullptr,
                                  const CommunityHttpFn& http_override = {},
                                  int* out_status_code = nullptr);
+
+  static bool fetch_rig_comments(const CommunityEndpoints& endpoints,
+                                 const std::string& access_token,
+                                 const std::string& id_or_slug,
+                                 std::vector<CommunityCommentItem>& out_comments,
+                                 int* out_total = nullptr,
+                                 std::string* out_error = nullptr,
+                                 const std::atomic<bool>* cancel_flag = nullptr,
+                                 const CommunityHttpFn& http_override = {},
+                                 int* out_status_code = nullptr);
+  static bool post_rig_comment(const CommunityEndpoints& endpoints,
+                               const std::string& access_token,
+                               const std::string& id_or_slug,
+                               const std::string& body,
+                               const std::string& parent_id,
+                               CommunityCommentItem& out_comment,
+                               int* out_comments_count = nullptr,
+                               std::string* out_error = nullptr,
+                               const std::atomic<bool>* cancel_flag = nullptr,
+                               const CommunityHttpFn& http_override = {},
+                               int* out_status_code = nullptr);
+  static bool delete_rig_comment(const CommunityEndpoints& endpoints,
+                                 const std::string& access_token,
+                                 const std::string& id_or_slug,
+                                 const std::string& comment_id,
+                                 int* out_comments_count = nullptr,
+                                 std::string* out_error = nullptr,
+                                 const std::atomic<bool>* cancel_flag = nullptr,
+                                 const CommunityHttpFn& http_override = {},
+                                 int* out_status_code = nullptr);
+  static bool fetch_notifications(const CommunityEndpoints& endpoints,
+                                  const std::string& access_token,
+                                  std::vector<CommunityNotificationItem>& out_items,
+                                  int* out_unread_count = nullptr,
+                                  std::string* out_error = nullptr,
+                                  const std::atomic<bool>* cancel_flag = nullptr,
+                                  const CommunityHttpFn& http_override = {},
+                                  int* out_status_code = nullptr);
+  static bool mark_notifications_read(const CommunityEndpoints& endpoints,
+                                      const std::string& access_token,
+                                      const std::string& notification_id,
+                                      bool mark_all,
+                                      int* out_unread_count = nullptr,
+                                      std::string* out_error = nullptr,
+                                      const std::atomic<bool>* cancel_flag = nullptr,
+                                      const CommunityHttpFn& http_override = {},
+                                      int* out_status_code = nullptr);
 };
 
 }  // namespace rt_amp::assets

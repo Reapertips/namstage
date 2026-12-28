@@ -424,6 +424,7 @@ CommunityRigItem parse_rig_item(const nlohmann::json& j) {
   r.status = j.value("status", std::string("active"));
   r.downloads_count = j.value("downloads_count", 0);
   r.favorites_count = j.value("favorites_count", 0);
+  r.comments_count = j.value("comments_count", 0);
   r.reports_count = j.value("reports_count", 0);
   r.namstage_min_version = j.value("namstage_min_version", std::string("2.0.0"));
   r.favorited_by_me = j.value("favorited_by_me", false);
@@ -2136,6 +2137,237 @@ bool CommunityClient::update_profile(const CommunityEndpoints& endpoints,
   in_out_session.website_url = website_url;
   in_out_session.youtube_url = youtube_url;
   in_out_session.instagram_url = instagram_url;
+  return true;
+}
+
+namespace {
+
+CommunityAuthor parse_author_obj(const nlohmann::json& j) {
+  CommunityAuthor a{};
+  if (!j.is_object()) return a;
+  a.id = j.value("id", std::string());
+  a.handle = j.value("handle", std::string());
+  a.display_name = j.value("display_name", std::string());
+  a.avatar_url = j.value("avatar_url", std::string());
+  a.is_verified = j.value("is_verified", false);
+  return a;
+}
+
+CommunityCommentItem parse_comment_obj(const nlohmann::json& j) {
+  CommunityCommentItem c{};
+  if (!j.is_object()) return c;
+  c.id = j.value("id", std::string());
+  c.rig_id = j.value("rig_id", std::string());
+  if (j.contains("parent_id") && j["parent_id"].is_string()) {
+    c.parent_id = j["parent_id"].get<std::string>();
+  }
+  c.body = j.value("body", std::string());
+  c.created_at = j.value("created_at", int64_t{0});
+  if (j.contains("author") && j["author"].is_object()) {
+    c.author = parse_author_obj(j["author"]);
+  }
+  if (j.contains("replies") && j["replies"].is_array()) {
+    for (const auto& rep : j["replies"]) {
+      if (rep.is_object()) c.replies.push_back(parse_comment_obj(rep));
+    }
+  }
+  return c;
+}
+
+CommunityNotificationItem parse_notification_obj(const nlohmann::json& j) {
+  CommunityNotificationItem n{};
+  if (!j.is_object()) return n;
+  n.id = j.value("id", std::string());
+  n.type = j.value("type", std::string("comment"));
+  n.rig_id = j.value("rig_id", std::string());
+  n.rig_slug = j.value("rig_slug", std::string());
+  n.rig_title = j.value("rig_title", std::string());
+  n.rig_category = j.value("rig_category", std::string("dist"));
+  n.rig_is_private = (j.value("rig_visibility", std::string("public")) == "private");
+  n.comment_id = j.value("comment_id", std::string());
+  n.comment_snippet = j.value("comment_snippet", std::string());
+  n.is_read = j.value("is_read", false);
+  n.created_at = j.value("created_at", int64_t{0});
+  if (j.contains("actor") && j["actor"].is_object()) {
+    n.actor = parse_author_obj(j["actor"]);
+  }
+  return n;
+}
+
+}  // namespace
+
+bool CommunityClient::fetch_rig_comments(const CommunityEndpoints& endpoints,
+                                         const std::string& access_token,
+                                         const std::string& id_or_slug,
+                                         std::vector<CommunityCommentItem>& out_comments,
+                                         int* out_total,
+                                         std::string* out_error,
+                                         const std::atomic<bool>* cancel_flag,
+                                         const CommunityHttpFn& http_override,
+                                         int* out_status_code) {
+  if (out_status_code) *out_status_code = 0;
+  out_comments.clear();
+  if (id_or_slug.empty()) {
+    if (out_error) *out_error = "Invalid rig ID.";
+    return false;
+  }
+  const std::string url =
+      endpoints.api_origin + "/v1/rigs/" + url_encode(id_or_slug) + "/comments";
+  const auto resp = do_http("GET", url, access_token, {}, {}, cancel_flag, http_override);
+  if (out_status_code) *out_status_code = resp.status_code;
+  if (!resp.error.empty() || resp.status_code < 200 || resp.status_code >= 300) {
+    if (out_error) *out_error = extract_api_error(resp, "Could not load comments.");
+    return false;
+  }
+  const auto j = nlohmann::json::parse(resp.body.begin(), resp.body.end(), nullptr, false);
+  if (!j.is_object()) {
+    if (out_error) *out_error = "Invalid comments response.";
+    return false;
+  }
+  if (j.contains("items") && j["items"].is_array()) {
+    for (const auto& item : j["items"]) {
+      if (item.is_object()) out_comments.push_back(parse_comment_obj(item));
+    }
+  }
+  if (out_total) {
+    *out_total = j.value("total", static_cast<int>(out_comments.size()));
+  }
+  return true;
+}
+
+bool CommunityClient::post_rig_comment(const CommunityEndpoints& endpoints,
+                                       const std::string& access_token,
+                                       const std::string& id_or_slug,
+                                       const std::string& body,
+                                       const std::string& parent_id,
+                                       CommunityCommentItem& out_comment,
+                                       int* out_comments_count,
+                                       std::string* out_error,
+                                       const std::atomic<bool>* cancel_flag,
+                                       const CommunityHttpFn& http_override,
+                                       int* out_status_code) {
+  if (out_status_code) *out_status_code = 0;
+  out_comment = CommunityCommentItem{};
+  if (access_token.empty()) {
+    if (out_error) *out_error = "Sign in to comment.";
+    return false;
+  }
+  nlohmann::json payload = {{"body", body}};
+  if (!parent_id.empty()) {
+    payload["parent_id"] = parent_id;
+  }
+  const std::string url =
+      endpoints.api_origin + "/v1/rigs/" + url_encode(id_or_slug) + "/comments";
+  const auto resp = do_http("POST", url, access_token, "application/json", payload.dump(),
+                            cancel_flag, http_override);
+  if (out_status_code) *out_status_code = resp.status_code;
+  if (!resp.error.empty() || resp.status_code < 200 || resp.status_code >= 300) {
+    if (out_error) *out_error = extract_api_error(resp, "Could not post comment.");
+    return false;
+  }
+  const auto j = nlohmann::json::parse(resp.body.begin(), resp.body.end(), nullptr, false);
+  if (!j.is_object() || !j.contains("comment") || !j["comment"].is_object()) {
+    if (out_error) *out_error = "Invalid comment response.";
+    return false;
+  }
+  out_comment = parse_comment_obj(j["comment"]);
+  if (out_comments_count && j.contains("comments_count")) {
+    *out_comments_count = j.value("comments_count", *out_comments_count);
+  }
+  return true;
+}
+
+bool CommunityClient::delete_rig_comment(const CommunityEndpoints& endpoints,
+                                         const std::string& access_token,
+                                         const std::string& id_or_slug,
+                                         const std::string& comment_id,
+                                         int* out_comments_count,
+                                         std::string* out_error,
+                                         const std::atomic<bool>* cancel_flag,
+                                         const CommunityHttpFn& http_override,
+                                         int* out_status_code) {
+  if (out_status_code) *out_status_code = 0;
+  if (access_token.empty()) {
+    if (out_error) *out_error = "Sign in required.";
+    return false;
+  }
+  const std::string url = endpoints.api_origin + "/v1/rigs/" + url_encode(id_or_slug) +
+                          "/comments/" + url_encode(comment_id);
+  const auto resp = do_http("DELETE", url, access_token, {}, {}, cancel_flag, http_override);
+  if (out_status_code) *out_status_code = resp.status_code;
+  if (!resp.error.empty() || resp.status_code < 200 || resp.status_code >= 300) {
+    if (out_error) *out_error = extract_api_error(resp, "Could not delete comment.");
+    return false;
+  }
+  const auto j = nlohmann::json::parse(resp.body.begin(), resp.body.end(), nullptr, false);
+  if (out_comments_count && j.is_object() && j.contains("comments_count")) {
+    *out_comments_count = j.value("comments_count", *out_comments_count);
+  }
+  return true;
+}
+
+bool CommunityClient::fetch_notifications(const CommunityEndpoints& endpoints,
+                                          const std::string& access_token,
+                                          std::vector<CommunityNotificationItem>& out_items,
+                                          int* out_unread_count,
+                                          std::string* out_error,
+                                          const std::atomic<bool>* cancel_flag,
+                                          const CommunityHttpFn& http_override,
+                                          int* out_status_code) {
+  if (out_status_code) *out_status_code = 0;
+  out_items.clear();
+  if (access_token.empty()) {
+    if (out_unread_count) *out_unread_count = 0;
+    return true;
+  }
+  const std::string url = endpoints.api_origin + "/v1/notifications?limit=30";
+  const auto resp = do_http("GET", url, access_token, {}, {}, cancel_flag, http_override);
+  if (out_status_code) *out_status_code = resp.status_code;
+  if (!resp.error.empty() || resp.status_code < 200 || resp.status_code >= 300) {
+    if (out_error) *out_error = extract_api_error(resp, "Could not load notifications.");
+    return false;
+  }
+  const auto j = nlohmann::json::parse(resp.body.begin(), resp.body.end(), nullptr, false);
+  if (!j.is_object()) {
+    if (out_error) *out_error = "Invalid notifications response.";
+    return false;
+  }
+  if (j.contains("items") && j["items"].is_array()) {
+    for (const auto& item : j["items"]) {
+      if (item.is_object()) out_items.push_back(parse_notification_obj(item));
+    }
+  }
+  if (out_unread_count) {
+    *out_unread_count = j.value("unread_count", 0);
+  }
+  return true;
+}
+
+bool CommunityClient::mark_notifications_read(const CommunityEndpoints& endpoints,
+                                              const std::string& access_token,
+                                              const std::string& notification_id,
+                                              bool mark_all,
+                                              int* out_unread_count,
+                                              std::string* out_error,
+                                              const std::atomic<bool>* cancel_flag,
+                                              const CommunityHttpFn& http_override,
+                                              int* out_status_code) {
+  if (out_status_code) *out_status_code = 0;
+  if (access_token.empty()) return false;
+  nlohmann::json payload = mark_all ? nlohmann::json{{"all", true}}
+                                    : nlohmann::json{{"id", notification_id}};
+  const std::string url = endpoints.api_origin + "/v1/notifications/read";
+  const auto resp = do_http("POST", url, access_token, "application/json", payload.dump(),
+                            cancel_flag, http_override);
+  if (out_status_code) *out_status_code = resp.status_code;
+  if (!resp.error.empty() || resp.status_code < 200 || resp.status_code >= 300) {
+    if (out_error) *out_error = extract_api_error(resp, "Could not update notifications.");
+    return false;
+  }
+  const auto j = nlohmann::json::parse(resp.body.begin(), resp.body.end(), nullptr, false);
+  if (out_unread_count && j.is_object() && j.contains("unread_count")) {
+    *out_unread_count = j.value("unread_count", *out_unread_count);
+  }
   return true;
 }
 

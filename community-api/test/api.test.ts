@@ -1477,4 +1477,196 @@ describe("security hardening & profile social links", () => {
     });
     expect(afterDelBundle.status).toBe(404);
   });
+
+  it("supports threaded comments and unread notifications on public and private rigs with privacy isolation", async () => {
+    const owner = await authUserViaEmail("comm-owner@namstage.test", "commowner");
+    const friend = await authUserViaEmail("comm-friend@namstage.test", "commfriend");
+    const outsider = await authUserViaEmail("comm-outsider@namstage.test", "commoutsider");
+
+    // Promote owner and friend into Private Circle
+    await env.DB.prepare("UPDATE users SET is_admin = 1, in_private_circle = 1 WHERE id = ?")
+      .bind(owner.userId)
+      .run();
+    await env.DB.prepare("UPDATE users SET in_private_circle = 1 WHERE id = ?")
+      .bind(friend.userId)
+      .run();
+
+    // Publish 1 public rig (owner) and 1 private rig (owner)
+    const pubRes = await SELF.fetch("https://api.namstage.com/v1/rigs", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${owner.accessToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        title: "Public Comment Rig",
+        category: "dist",
+        note: "Public tone for testing comments",
+        preset_json: makeFactoryPreset(),
+        board_png_base64: validPngB64,
+      }),
+    });
+    expect(pubRes.status).toBe(201);
+    const pubRig = (await pubRes.json<{ rig: { id: string; comments_count: number } }>()).rig;
+    expect(pubRig.comments_count).toBe(0);
+
+    const privRes = await SELF.fetch("https://api.namstage.com/v1/rigs", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${owner.accessToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        title: "Private Vault Rig",
+        category: "lead",
+        note: "Private tone for testing comments",
+        visibility: "private",
+        preset_json: makeFactoryPreset(),
+        board_png_base64: validPngB64,
+      }),
+    });
+    expect(privRes.status).toBe(201);
+    const privRig = (await privRes.json<{ rig: { id: string } }>()).rig;
+
+    // 1. Friend comments on owner's public rig -> owner gets unread notification
+    const c1Res = await SELF.fetch(`https://api.namstage.com/v1/rigs/${pubRig.id}/comments`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${friend.accessToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ body: "Super tight low end!" }),
+    });
+    expect(c1Res.status).toBe(201);
+    const c1Json = await c1Res.json<{ comment: { id: string; body: string }; comments_count: number }>();
+    expect(c1Json.comments_count).toBe(1);
+
+    // 2. Owner replies to friend's comment -> friend gets 'reply' notification, owner gets NO self-notification
+    const r1Res = await SELF.fetch(`https://api.namstage.com/v1/rigs/${pubRig.id}/comments`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${owner.accessToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ body: "Thanks! Try the Delay on leads.", parent_id: c1Json.comment.id }),
+    });
+    expect(r1Res.status).toBe(201);
+    const r1Json = await r1Res.json<{ comment: { id: string; parent_id: string }; comments_count: number }>();
+    expect(r1Json.comment.parent_id).toBe(c1Json.comment.id);
+    expect(r1Json.comments_count).toBe(2);
+
+    // Check threaded listing
+    const listPub = await SELF.fetch(`https://api.namstage.com/v1/rigs/${pubRig.id}/comments`);
+    expect(listPub.status).toBe(200);
+    const listPubJson = await listPub.json<{ total: number; items: Array<{ id: string; replies: Array<{ id: string }> }> }>();
+    expect(listPubJson.total).toBe(2);
+    expect(listPubJson.items.length).toBe(1);
+    expect(listPubJson.items[0]?.replies.length).toBe(1);
+
+    // Check notifications for owner (1 unread: friend's comment) and friend (1 unread: owner's reply)
+    const ownerNotifs1 = await SELF.fetch("https://api.namstage.com/v1/notifications", {
+      headers: { Authorization: `Bearer ${owner.accessToken}` },
+    });
+    expect(ownerNotifs1.status).toBe(200);
+    const ownerNotifs1Json = await ownerNotifs1.json<{
+      unread_count: number;
+      items: Array<{ id: string; type: string; rig_id: string; is_read: boolean }>;
+    }>();
+    expect(ownerNotifs1Json.unread_count).toBe(1);
+    expect(ownerNotifs1Json.items[0]?.type).toBe("comment");
+    expect(ownerNotifs1Json.items[0]?.is_read).toBe(false);
+
+    const friendNotifs = await SELF.fetch("https://api.namstage.com/v1/notifications", {
+      headers: { Authorization: `Bearer ${friend.accessToken}` },
+    });
+    const friendNotifsJson = await friendNotifs.json<{
+      unread_count: number;
+      items: Array<{ id: string; type: string; rig_id: string }>;
+    }>();
+    expect(friendNotifsJson.unread_count).toBe(1);
+    expect(friendNotifsJson.items[0]?.type).toBe("reply");
+
+    // 3. Private rig comments: friend (in circle) can comment; outsider gets 404 on GET & POST
+    const outGetPriv = await SELF.fetch(`https://api.namstage.com/v1/rigs/${privRig.id}/comments`, {
+      headers: { Authorization: `Bearer ${outsider.accessToken}` },
+    });
+    expect(outGetPriv.status).toBe(404);
+
+    const outPostPriv = await SELF.fetch(`https://api.namstage.com/v1/rigs/${privRig.id}/comments`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${outsider.accessToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ body: "Should be blocked" }),
+    });
+    expect(outPostPriv.status).toBe(404);
+
+    const privCommentRes = await SELF.fetch(`https://api.namstage.com/v1/rigs/${privRig.id}/comments`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${friend.accessToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ body: "Private mix note: sounds killer!" }),
+    });
+    expect(privCommentRes.status).toBe(201);
+    const privCommentJson = await privCommentRes.json<{ comment: { id: string }; comments_count: number }>();
+    expect(privCommentJson.comments_count).toBe(1);
+
+    // Owner now has 2 unread notifications (1 public + 1 private)
+    const ownerNotifs2 = await SELF.fetch("https://api.namstage.com/v1/notifications", {
+      headers: { Authorization: `Bearer ${owner.accessToken}` },
+    });
+    const ownerNotifs2Json = await ownerNotifs2.json<{
+      unread_count: number;
+      items: Array<{ id: string; rig_visibility: string }>;
+    }>();
+    expect(ownerNotifs2Json.unread_count).toBe(2);
+    expect(ownerNotifs2Json.items.some((n) => n.rig_visibility === "private")).toBe(true);
+
+    // Mark single notification read
+    const readOneRes = await SELF.fetch("https://api.namstage.com/v1/notifications/read", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${owner.accessToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ id: ownerNotifs2Json.items[0]?.id }),
+    });
+    expect(readOneRes.status).toBe(200);
+    expect((await readOneRes.json<{ unread_count: number }>()).unread_count).toBe(1);
+
+    // Mark all read
+    const readAllRes = await SELF.fetch("https://api.namstage.com/v1/notifications/read", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${owner.accessToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ all: true }),
+    });
+    expect(readAllRes.status).toBe(200);
+    expect((await readAllRes.json<{ unread_count: number }>()).unread_count).toBe(0);
+
+    // Outsider cannot delete friend's public comment (403); friend can delete own comment (200)
+    const outDel = await SELF.fetch(
+      `https://api.namstage.com/v1/rigs/${pubRig.id}/comments/${c1Json.comment.id}`,
+      {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${outsider.accessToken}` },
+      },
+    );
+    expect(outDel.status).toBe(403);
+
+    const friendDel = await SELF.fetch(
+      `https://api.namstage.com/v1/rigs/${pubRig.id}/comments/${c1Json.comment.id}`,
+      {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${friend.accessToken}` },
+      },
+    );
+    expect(friendDel.status).toBe(200);
+    expect((await friendDel.json<{ comments_count: number }>()).comments_count).toBe(1);
+  });
 });

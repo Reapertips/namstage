@@ -364,8 +364,8 @@ void test_plugin_audition_snapshot_restore_and_missing_vst3() {
   rt_amp::open_community_rig_by_slug(plug, "5153-modern-djent");
   rt_amp::ui::UiSnapshot good_dl{};
   bridge->read_snapshot(good_dl);
-  CHECK(good_dl.community_open && good_dl.community_view == 1u,
-        "Valid deep link slug should open Community detail view");
+  CHECK(good_dl.community_open && good_dl.community_sidebar_open && good_dl.community_view == 0u,
+        "Valid deep link slug should open Community detail sidebar");
 
   plug->destroy(plug);
 }
@@ -575,6 +575,121 @@ void test_private_circle_client_flow() {
   std::filesystem::remove_all(tmp, ec);
 }
 
+void test_comments_and_notifications_client() {
+  std::string last_method;
+  std::string last_url;
+  std::string last_body;
+  auto mock_http = [&](const std::string& method, const std::string& url,
+                       const std::string& bearer, const std::string&,
+                       const std::string& body) -> Tone3000HttpResponse {
+    last_method = method;
+    last_url = url;
+    last_body = body;
+    Tone3000HttpResponse resp{};
+    resp.status_code = 200;
+    auto set_json = [&](const std::string& s) {
+      resp.body.assign(s.begin(), s.end());
+    };
+    if (method == "GET" && url.find("/comments") != std::string::npos) {
+      set_json(R"({
+        "rig_id": "rig-1",
+        "total": 2,
+        "items": [{
+          "id": "c-1",
+          "rig_id": "rig-1",
+          "parent_id": null,
+          "body": "Super tight chug!",
+          "created_at": 1700000000,
+          "author": {"id": "u-2", "handle": "fernandoguerra", "display_name": "Fernando", "avatar_url": "", "is_verified": false},
+          "replies": [{
+            "id": "c-2",
+            "rig_id": "rig-1",
+            "parent_id": "c-1",
+            "body": "Thanks man!",
+            "created_at": 1700000060,
+            "author": {"id": "u-1", "handle": "alejandro", "display_name": "Alejandro", "avatar_url": "", "is_verified": true},
+            "replies": []
+          }]
+        }]
+      })");
+    } else if (method == "POST" && url.find("/comments") != std::string::npos) {
+      resp.status_code = 201;
+      set_json(R"({
+        "comments_count": 3,
+        "comment": {
+          "id": "c-3",
+          "rig_id": "rig-1",
+          "parent_id": "c-1",
+          "body": "Works great on Drop C",
+          "created_at": 1700000120,
+          "author": {"id": "u-1", "handle": "alejandro", "display_name": "Alejandro", "avatar_url": "", "is_verified": true},
+          "replies": []
+        }
+      })");
+    } else if (method == "DELETE" && url.find("/comments/") != std::string::npos) {
+      set_json(R"({"ok": true, "comments_count": 2})");
+    } else if (method == "GET" && url.find("/v1/notifications") != std::string::npos) {
+      CHECK(bearer == "tok_abc", "fetch_notifications must send bearer token");
+      set_json(R"({
+        "unread_count": 1,
+        "items": [{
+          "id": "n-1",
+          "type": "comment",
+          "rig_id": "rig-1",
+          "rig_slug": "nolly-savage",
+          "rig_title": "Nolly Savage",
+          "rig_category": "dist",
+          "rig_visibility": "private",
+          "comment_id": "c-1",
+          "comment_snippet": "Super tight chug!",
+          "is_read": false,
+          "created_at": 1700000000,
+          "actor": {"id": "u-2", "handle": "fernandoguerra", "display_name": "Fernando", "avatar_url": "", "is_verified": false}
+        }]
+      })");
+    } else if (method == "POST" && url.find("/v1/notifications/read") != std::string::npos) {
+      set_json(R"({"ok": true, "unread_count": 0})");
+    }
+    return resp;
+  };
+
+  std::vector<rt_amp::assets::CommunityCommentItem> comments;
+  int total = 0;
+  std::string err;
+  CHECK(CommunityClient::fetch_rig_comments(CommunityClient::default_endpoints(), "tok_abc", "rig-1",
+                                            comments, &total, &err, nullptr, mock_http),
+        "fetch_rig_comments should parse threaded replies");
+  CHECK(total == 2 && comments.size() == 1 && comments[0].replies.size() == 1,
+        "Parsed comments should have 1 root and 1 reply");
+
+  rt_amp::assets::CommunityCommentItem posted{};
+  int new_cnt = 0;
+  CHECK(CommunityClient::post_rig_comment(CommunityClient::default_endpoints(), "tok_abc", "rig-1",
+                                          "Works great on Drop C", "c-1", posted, &new_cnt, &err,
+                                          nullptr, mock_http),
+        "post_rig_comment should succeed");
+  CHECK(new_cnt == 3 && posted.parent_id == "c-1", "post_rig_comment should return updated count");
+
+  CHECK(CommunityClient::delete_rig_comment(CommunityClient::default_endpoints(), "tok_abc", "rig-1",
+                                            "c-3", &new_cnt, &err, nullptr, mock_http),
+        "delete_rig_comment should succeed");
+  CHECK(new_cnt == 2, "delete_rig_comment should decrement comments_count");
+
+  std::vector<rt_amp::assets::CommunityNotificationItem> notifs;
+  int unread = 0;
+  CHECK(CommunityClient::fetch_notifications(CommunityClient::default_endpoints(), "tok_abc",
+                                             notifs, &unread, &err, nullptr, mock_http),
+        "fetch_notifications should parse unread notifications");
+  CHECK(unread == 1 && notifs.size() == 1 && notifs[0].rig_is_private && !notifs[0].is_read,
+        "Parsed notification should preserve private flag and unread state");
+
+  CHECK(CommunityClient::mark_notifications_read(CommunityClient::default_endpoints(), "tok_abc",
+                                                 {}, true, &unread, &err, nullptr, mock_http),
+        "mark_notifications_read(all=true) should succeed");
+  CHECK(unread == 0 && last_body.find("\"all\":true") != std::string::npos,
+        "mark_notifications_read should send all=true and return 0 unread");
+}
+
 }  // namespace
 
 int main() {
@@ -586,6 +701,7 @@ int main() {
   test_plugin_audition_snapshot_restore_and_missing_vst3();
   test_community_audit_hardening();
   test_private_circle_client_flow();
+  test_comments_and_notifications_client();
 
   if (g_failures > 0) {
     std::cerr << "rt_amp_community_tests FAILED (" << g_failures << " failures)\n";
