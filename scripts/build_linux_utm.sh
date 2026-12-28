@@ -89,7 +89,7 @@ if [ "$QUICK" != "1" ]; then
   BUILD_TARGETS+=(rt_amp_dep_smoke rt_amp_dsp_tests rt_amp_looper_tests)
 fi
 
-cmake --build "$HOME/namstage/build-x86_64" --target "${BUILD_TARGETS[@]}" -j "$(nproc)"
+cmake --build "$HOME/namstage/build-x86_64" --target "${BUILD_TARGETS[@]}" -j "${LINUX_JOBS:-2}"
 
 if grep -q 'RT_AMP_TONE3000_CLIENT_ID ""' "$HOME/namstage/build-x86_64/generated/tone3000_config.h"; then
   echo "ERROR: RT_AMP_TONE3000_CLIENT_ID is empty in build-x86_64/generated/tone3000_config.h" >&2
@@ -105,7 +105,7 @@ echo "OK: x86_64 ELF exports (clap_entry, GetPluginFactory) & version ${VERSION}
 
 if [ "$QUICK" != "1" ]; then
   echo "--- Building & running native arm64 headless tests ---"
-  cmake --build "$HOME/namstage/build-arm64" --target rt_amp_dep_smoke rt_amp_dsp_tests rt_amp_looper_tests -j "$(nproc)"
+  cmake --build "$HOME/namstage/build-arm64" --target rt_amp_dep_smoke rt_amp_dsp_tests rt_amp_looper_tests -j "${LINUX_JOBS:-2}"
   TMP_HOME="$(mktemp -d)"
   trap 'rm -rf "$TMP_HOME"' EXIT
   HOME="$TMP_HOME" "$HOME/namstage/build-arm64/rt_amp_dep_smoke"
