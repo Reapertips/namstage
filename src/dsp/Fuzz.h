@@ -419,7 +419,8 @@ class Fuzz {
       s = s - st.stage_hp_s;
       s = fast_tanh_d(s * (1.8 + 1.4 * sus) - asym * 0.35);
       s = (2.0 / kPi) * std::atan(s * 1.6);
-      return s * 0.55;
+      const double dc_zero = (2.0 / kPi) * std::atan(fast_tanh_d(-asym * 0.35) * 1.6);
+      return (s - dc_zero) * 0.55;
     }
     if (mode_ == 1) {
       // Germanium Face: envelope-following bias sag + guitar volume-knob cleanup

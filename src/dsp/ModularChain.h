@@ -1536,6 +1536,7 @@ class ModularChain {
         dl.set_mode(s.mode);
         dl.set_mix_pct(s.params[slot_param::kDelayMix]);
         dl.set_time_ms(s.params[slot_param::kDelayTimeMs]);
+        dl.set_time_r_ms(s.params[slot_param::kDelayTimeRMs]);
         dl.set_feedback_pct(s.params[slot_param::kDelayFeedback]);
         dl.set_mod_pct(s.params[slot_param::kDelayMod]);
         dl.set_low_cut_hz(s.params[slot_param::kDelayLowCutHz]);
@@ -1545,7 +1546,13 @@ class ModularChain {
                 ? std::clamp(static_cast<int>(std::floor(s.params[slot_param::kDelaySyncDiv] + 0.5)),
                              1, 14)
                 : 0;
+        const int sync_div_r =
+            s.toggles[0]
+                ? std::clamp(static_cast<int>(std::floor(s.params[slot_param::kDelaySyncDivR] + 0.5)),
+                             1, 14)
+                : 0;
         dl.set_sync(sync_div);
+        dl.set_sync_r(sync_div_r);
         dl.set_ping_pong(s.toggles[1]);
         dl.set_duck(s.toggles[2]);
         dl.set_trails(true);
@@ -1567,7 +1574,7 @@ class ModularChain {
         rv.set_damp_pct(s.params[slot_param::kReverbDamp]);
         rv.set_character_pct(s.params[slot_param::kReverbCharacter]);
         rv.set_freeze(s.toggles[0]);
-        rv.set_shimmer_dark(s.toggles[2]);
+        rv.set_duck(s.toggles[2]);
         rv.set_trails(true);
         break;
       }

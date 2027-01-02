@@ -50,7 +50,7 @@ struct SceneSlotSnapshot {
   uint8_t color_idx = 0;
   std::string custom_path;
   std::string ext_fx_state_b64;
-  std::array<bool, dsp::kMaxSlotToggles> toggles{false, false, false};
+  std::array<bool, dsp::kMaxSlotToggles> toggles{};
   std::array<double, dsp::kMaxSlotParams> params{};
 };
 
@@ -123,6 +123,7 @@ struct StandaloneAudioState {
   int active_sample_rate = 48000;
   std::vector<int> buffer_sizes;
   int active_buffer_size = 64;
+  int recommended_buffer_size = 64;
   float reported_latency_ms = 0.0f;
   std::string status_note;
   float raw_input_peak = 0.0f;

@@ -16,7 +16,7 @@ inline constexpr const char* kPluginVendor = "Reapertips";
 inline constexpr const char* kPluginUrl = "https://namstage.com";
 inline constexpr const char* kPluginManualUrl = "https://namstage.com";
 inline constexpr const char* kPluginSupportUrl = "https://namstage.com";
-inline constexpr const char* kPluginVersion = "1.1.5";
+inline constexpr const char* kPluginVersion = "1.1.6";
 inline constexpr const char* kPluginDescription =
     "NamStage by Reapertips: Modular NAM guitar rig with Dual Cab IRs, Dual Split routing, 20+ FX, External VST3/AU hosting, TONE3000 browser, and Looper.";
 
@@ -333,8 +333,8 @@ inline constexpr std::array<ParamDesc, kParamCount> kParamDescs = {{
     // Dual Cab (40..44)
     {kParamCabEnable, "Cab Enable", "Cab", "cab_enable", 0.0, 1.0, 1.0, true, false, true, ParamUnit::kBoolOnOff},
     {kParamCabBlend, "Cab Blend", "Cab", "cab_blend", 0.0, 100.0, 83.0, false, false, true, ParamUnit::kPercent},
-    {kParamCabLowCutHz, "Cab Low Cut", "Cab", "cab_low_cut_hz", 20.0, 240.0, 85.0, false, false, true, ParamUnit::kHertz},
-    {kParamCabHiCutHz, "Cab Hi Cut", "Cab", "cab_hi_cut_hz", 4000.0, 20000.0, 9500.0, false, false, true, ParamUnit::kHertz},
+    {kParamCabLowCutHz, "Cab Low Cut", "Cab", "cab_low_cut_hz", 20.0, 240.0, 20.0, false, false, true, ParamUnit::kHertz},
+    {kParamCabHiCutHz, "Cab Hi Cut", "Cab", "cab_hi_cut_hz", 4000.0, 20000.0, 20000.0, false, false, true, ParamUnit::kHertz},
     {kParamCabPhaseB, "Cab Phase B", "Cab", "cab_phase_b", 0.0, 1.0, 0.0, true, false, true, ParamUnit::kCabPhase},
 
     // Delay (50..55)
@@ -362,7 +362,7 @@ inline constexpr std::array<ParamDesc, kParamCount> kParamDescs = {{
     {kParamInputGainDb, "Input", "", "input_gain_db", -24.0, 24.0, 0.0, false, false, true, ParamUnit::kDecibels},
     {kParamCabAlign, "Cab Align", "Cab", "cab_align", 0.0, 1.0, 1.0, true, false, true, ParamUnit::kBoolOnOff},
     {kParamDelayMode, "Delay Mode", "Delay", "delay_mode", 0.0, 4.0, 0.0, true, false, true, ParamUnit::kDelayMode},
-    {kParamReverbMode, "Reverb Mode", "Reverb", "reverb_mode", 0.0, 5.0, 0.0, true, false, true, ParamUnit::kReverbMode},
+    {kParamReverbMode, "Reverb Mode", "Reverb", "reverb_mode", 0.0, 6.0, 0.0, true, false, true, ParamUnit::kReverbMode},
 
     // Comp (70..75)
     {kParamCompEnable, "Comp Enable", "Comp", "comp_enable", 0.0, 1.0, 0.0, true, false, true, ParamUnit::kBoolOnOff},
@@ -393,7 +393,7 @@ inline constexpr std::array<ParamDesc, kParamCount> kParamDescs = {{
     {kParamReverbFreeze, "Reverb Freeze", "Reverb", "reverb_freeze", 0.0, 1.0, 0.0, true, false, true, ParamUnit::kBoolOnOff},
 
     // v0.9 Extensions (indices 65..66)
-    {kParamCabRoom, "Cab Room", "Cab", "cab_room", 0.0, 100.0, 14.0, false, false, true, ParamUnit::kPercent},
+    {kParamCabRoom, "Cab Room", "Cab", "cab_room", 0.0, 100.0, 0.0, false, false, true, ParamUnit::kPercent},
     {kParamEqChugMode, "EQ Chug Tamer", "EQ", "eq_chug_mode", 0.0, 100.0, 0.0, false, false, true, ParamUnit::kEqChugMode},
 
     // v1.0 Modular REAPER Automation Extensions (indices 67..133)

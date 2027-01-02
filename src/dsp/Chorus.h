@@ -214,9 +214,12 @@ class Chorus {
         wet_r = read_frac(buf_r_, d_r);
       }
 
-      // 120 Hz HPF on wet path keeps guitar fundamentals tight & punchy
-      wet_l = wet_hp_l_.process(wet_l, wet_hp_c_);
-      wet_r = wet_hp_r_.process(wet_r, wet_hp_c_);
+      // 120 Hz HPF on Chorus wet path keeps guitar fundamentals tight & punchy;
+      // bypass HPF in Vibrato (mode 3) so 100% wet pitch vibrato preserves full low-end body.
+      if (mode_ != 3) {
+        wet_l = wet_hp_l_.process(wet_l, wet_hp_c_);
+        wet_r = wet_hp_r_.process(wet_r, wet_hp_c_);
+      }
       wet_l = run_svf_lp(tone_svf_l_, wet_l, tone_g_cur_);
       wet_r = run_svf_lp(tone_svf_r_, wet_r, tone_g_cur_);
 
@@ -232,8 +235,11 @@ class Chorus {
       double dry_g = 1.0;
       double wet_g = 0.0;
       if (mode_ == 3) {
-        dry_g = 1.0 - en * mix;
-        wet_g = en * mix;
+        // Equal-power crossfade keeps Vibrato unity-loud across 0..100% Mix (no -3 dB mid-mix dip)
+        const double eff_dry = std::cos(mix * kHalfPi);
+        const double eff_wet = std::sin(mix * kHalfPi);
+        dry_g = 1.0 - en + en * eff_dry;
+        wet_g = en * eff_wet;
       } else {
         const double eff_dry = (mix <= 0.55) ? 1.0 : std::cos(((mix - 0.55) / 0.45) * kHalfPi);
         const double eff_wet = (mix <= 0.55) ? (mix / 0.55) : 1.0;

@@ -183,7 +183,7 @@ struct LinuxAudioMidiEngine::Impl {
       saved_output_id = j.value("output_id", std::string{});
       active_input_channel = std::clamp(j.value("input_channel", 0), 0, 7);
       sample_rate = std::clamp(j.value("sample_rate", 48000), 44100, 96000);
-      buffer_size = std::clamp(j.value("buffer_size", 128), 32, 1024);
+      buffer_size = std::clamp(j.value("buffer_size", 128), 16, 1024);
       last_preset_id = j.value("last_preset_id", std::string{});
       audio_setup_completed = j.value("audio_setup_completed", false);
     } catch (...) {
@@ -526,8 +526,9 @@ void LinuxAudioMidiEngine::read_state(ui::StandaloneAudioState& out) {
 
   out.sample_rates = {44100, 48000, 88200, 96000};
   out.active_sample_rate = impl_->sample_rate;
-  out.buffer_sizes = {64, 128, 256, 512};
+  out.buffer_sizes = {16, 32, 64, 128, 256, 512};
   out.active_buffer_size = impl_->buffer_size;
+  out.recommended_buffer_size = (std::thread::hardware_concurrency() >= 8u) ? 64 : 128;
 
   out.raw_input_peak = impl_->raw_input_peak.load(std::memory_order_relaxed);
   out.input_muted = (impl_->active_input_idx < 0);
@@ -593,7 +594,7 @@ void LinuxAudioMidiEngine::select_sample_rate(int sample_rate) {
 void LinuxAudioMidiEngine::select_buffer_size(int buffer_size) {
   {
     std::lock_guard<std::mutex> lk(impl_->state_mu);
-    impl_->buffer_size = std::clamp(buffer_size, 32, 1024);
+    impl_->buffer_size = std::clamp(buffer_size, 16, 1024);
     impl_->save_prefs();
   }
   impl_->restart_audio();

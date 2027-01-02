@@ -3287,8 +3287,8 @@ std::string rail_tile_subtitle(const dsp::ChainSlotState& s, const UiSnapshot& s
         }
         return "Select IR...";
       }
-      static constexpr const char* kR[6] = {"Room", "Plate", "Cloud", "Spring", "Shimmer", "Bloom"};
-      return kR[std::clamp(s.mode, 0, 5)];
+      static constexpr const char* kR[7] = {"Room", "Plate", "Hall", "Spring", "Shimmer", "Bloom", "Cloud"};
+      return kR[std::clamp(s.mode, 0, 6)];
     }
     case dsp::ModuleType::kEq: {
       bool mid_on = false;
@@ -4226,7 +4226,7 @@ std::string UiRenderer::current_spotlight_label(const dsp::ChainSlotState& s) co
         }
         return "Select IR...";
       }
-      const int rm = std::clamp(s.mode, 0, 5);
+      const int rm = std::clamp(s.mode, 0, 6);
       return dsp::module_desc(dsp::ModuleType::kReverb).modes[static_cast<size_t>(rm)];
     }
     default:
@@ -7399,9 +7399,16 @@ void UiRenderer::build_layout() {
       std::array<size_t, 6> k_indices{};
       size_t k_count = 0;
       if (slot.type == dsp::ModuleType::kDelay) {
-        k_indices = {dsp::slot_param::kDelayTimeMs, dsp::slot_param::kDelayFeedback,
-                     dsp::slot_param::kDelayMix,    dsp::slot_param::kDelayMod,
-                     dsp::slot_param::kDelayLowCutHz, dsp::slot_param::kDelayHiCutHz};
+        if (slot.mode == 3) {
+          // Dual Tap: independent Time L / Time R (or Sync L / Sync R), Feedback, Mix, Mod, Hi Cut
+          k_indices = {dsp::slot_param::kDelayTimeMs,  dsp::slot_param::kDelayTimeRMs,
+                       dsp::slot_param::kDelayFeedback, dsp::slot_param::kDelayMix,
+                       dsp::slot_param::kDelayMod,      dsp::slot_param::kDelayHiCutHz};
+        } else {
+          k_indices = {dsp::slot_param::kDelayTimeMs, dsp::slot_param::kDelayFeedback,
+                       dsp::slot_param::kDelayMix,    dsp::slot_param::kDelayMod,
+                       dsp::slot_param::kDelayLowCutHz, dsp::slot_param::kDelayHiCutHz};
+        }
         k_count = 6u;
       } else if (slot.type == dsp::ModuleType::kReverb) {
         if (slot.seg == 1) {
@@ -7415,14 +7422,14 @@ void UiRenderer::build_layout() {
                        dsp::slot_param::kReverbMix,       dsp::slot_param::kReverbPreDelayMs,
                        dsp::slot_param::kReverbLowCutHz,  dsp::slot_param::kReverbHiCutHz};
           k_count = 6u;
-        } else if (slot.mode == 2 || slot.mode == 4 || slot.mode == 5) {
-          // Cloud (Mod), Shimmer (Shimmer), Bloom (Bloom): Decay, Size, Mix, Character, Low Cut, Hi Cut
+        } else if (slot.mode == 4 || slot.mode == 5 || slot.mode == 6) {
+          // Shimmer (Shimmer), Bloom (Bloom), Cloud (Mod): Decay, Size, Mix, Character, Low Cut, Hi Cut
           k_indices = {dsp::slot_param::kReverbDecaySec,  dsp::slot_param::kReverbSize,
                        dsp::slot_param::kReverbMix,       dsp::slot_param::kReverbCharacter,
                        dsp::slot_param::kReverbLowCutHz,  dsp::slot_param::kReverbHiCutHz};
           k_count = 6u;
         } else {
-          // Room & Plate: Decay, Size, Mix, Pre-Delay, Low Cut, Hi Cut
+          // Room, Plate & Hall: Decay, Size, Mix, Pre-Delay, Low Cut, Hi Cut
           k_indices = {dsp::slot_param::kReverbDecaySec,  dsp::slot_param::kReverbSize,
                        dsp::slot_param::kReverbMix,       dsp::slot_param::kReverbPreDelayMs,
                        dsp::slot_param::kReverbLowCutHz,  dsp::slot_param::kReverbHiCutHz};
@@ -7464,9 +7471,12 @@ void UiRenderer::build_layout() {
         const auto& kd = desc.params[pidx];
         bool synced = false;
         if ((slot.type == dsp::ModuleType::kPhaser || slot.type == dsp::ModuleType::kChorus ||
-             slot.type == dsp::ModuleType::kFlanger || slot.type == dsp::ModuleType::kTremolo ||
-             slot.type == dsp::ModuleType::kDelay) &&
+             slot.type == dsp::ModuleType::kFlanger || slot.type == dsp::ModuleType::kTremolo) &&
             ki == 0u && slot.toggles[0]) {
+          synced = true;
+        } else if (slot.type == dsp::ModuleType::kDelay && slot.toggles[0] &&
+                   (pidx == dsp::slot_param::kDelayTimeMs ||
+                    pidx == dsp::slot_param::kDelayTimeRMs)) {
           synced = true;
         }
         size_t real_pidx = pidx;
@@ -7482,14 +7492,15 @@ void UiRenderer::build_layout() {
         const bool kdim = (slot.type == dsp::ModuleType::kUtility && ki == 1u && slot.toggles[1]);
 
         if (synced && slot.type == dsp::ModuleType::kDelay) {
-          real_pidx = dsp::slot_param::kDelaySyncDiv;
+          const bool is_r = (pidx == dsp::slot_param::kDelayTimeRMs);
+          real_pidx = is_r ? dsp::slot_param::kDelaySyncDivR : dsp::slot_param::kDelaySyncDiv;
           pmin = 1.0;
           pmax = 14.0;
-          pdef = 4.0;
+          pdef = is_r ? 5.0 : 4.0;
           plog = false;
           pdec = 0;
           punit = "div";
-          label_ovr = "Time";
+          label_ovr = (slot.mode == 3) ? (is_r ? "Time R" : "Time L") : "Time";
         } else if (synced) {
           real_pidx = (slot.type == dsp::ModuleType::kTremolo) ? dsp::slot_param::kTremoloSyncDiv
                       : (slot.type == dsp::ModuleType::kPhaser) ? dsp::slot_param::kPhaserSyncDiv
@@ -7502,13 +7513,19 @@ void UiRenderer::build_layout() {
           pdec = 0;
           punit = "mod_div";
           label_ovr = "Sync";
+        } else if (slot.type == dsp::ModuleType::kDelay && slot.mode == 3 &&
+                   pidx == dsp::slot_param::kDelayTimeMs) {
+          label_ovr = "Time L";
+        } else if (slot.type == dsp::ModuleType::kDelay && slot.mode == 3 &&
+                   pidx == dsp::slot_param::kDelayTimeRMs) {
+          label_ovr = "Time R";
         } else if (slot.type == dsp::ModuleType::kDelay && pidx == dsp::slot_param::kDelayMod) {
           if (slot.mode == 1) label_ovr = "Wow";
           else if (slot.mode == 2) label_ovr = "Chorus";
           else label_ovr = "Mod";
-        } else if (slot.type == dsp::ModuleType::kDelay && ki == 4u) {
+        } else if (slot.type == dsp::ModuleType::kDelay && pidx == dsp::slot_param::kDelayLowCutHz) {
           punit = "hpf_off";
-        } else if (slot.type == dsp::ModuleType::kDelay && ki == 5u) {
+        } else if (slot.type == dsp::ModuleType::kDelay && pidx == dsp::slot_param::kDelayHiCutHz) {
           punit = "lpf_off";
         } else if (slot.type == dsp::ModuleType::kReverb && pidx == dsp::slot_param::kReverbLowCutHz) {
           punit = "hpf_off";
@@ -7516,7 +7533,7 @@ void UiRenderer::build_layout() {
           punit = "lpf_off";
         } else if (slot.type == dsp::ModuleType::kReverb && pidx == dsp::slot_param::kReverbCharacter) {
           if (slot.mode == 3) label_ovr = "Drip";
-          else if (slot.mode == 2) label_ovr = "Mod";
+          else if (slot.mode == 6) label_ovr = "Mod";
           else if (slot.mode == 4) label_ovr = "Shimmer";
           else if (slot.mode == 5) label_ovr = "Bloom";
         } else if (is_drive_nam && ki == 0u) {
@@ -7663,30 +7680,38 @@ void UiRenderer::build_layout() {
 
       // Flush digital bottom buttons (y = cy + 219, h = 22)
       const bool is_phaser = (slot.type == dsp::ModuleType::kPhaser);
-      const bool is_reverb_ir = (slot.type == dsp::ModuleType::kReverb && slot.seg == 1);
-      const bool is_reverb_shimmer = (slot.type == dsp::ModuleType::kReverb && slot.seg == 0 && slot.mode == 4);
-      const uint8_t foot_toggles = is_reverb_shimmer ? 3u : desc.toggle_count;
+      const bool is_reverb = (slot.type == dsp::ModuleType::kReverb);
+      const bool is_reverb_ir = (is_reverb && slot.seg == 1);
+      const uint8_t foot_toggles = desc.toggle_count;
       if (is_phaser || foot_toggles > 0u) {
         const float fy = cy + 219.0f;
-        std::array<float, 4> btn_ws{};
+        std::array<float, 5> btn_ws{};
         int n_btns = 0;
         if (is_phaser) {
           const char* st_lbl = desc.seg_options[static_cast<size_t>(std::clamp(slot.seg, 0, 3))];
           btn_ws[n_btns++] = std::max(54.0f, measure_micro_text(st_lbl, 11.0f, 600) + 22.0f);
         }
+        auto toggle_visible = [&](uint8_t ti) -> bool {
+          if (is_reverb_ir && ti == 0u) return false;           // Hide Freeze in IR mode (DSP-only)
+          return true;
+        };
         auto toggle_lbl_for = [&](uint8_t ti) -> const char* {
-          if (is_reverb_shimmer && ti == 2u) return "Dark";
           return desc.toggle_labels[ti];
         };
+        int vis_toggles = 0;
         for (uint8_t ti = 0; ti < foot_toggles; ++ti) {
-          if (is_reverb_ir && ti == 0u) continue;  // Hide Freeze in IR mode (DSP-only)
-          const bool compact_row = (slot.type == dsp::ModuleType::kDelay || is_reverb_shimmer);
-          const float min_w = compact_row ? 48.0f : 54.0f;
-          const float pad = compact_row ? 18.0f : 22.0f;
+          if (toggle_visible(ti)) ++vis_toggles;
+        }
+        const bool quad_row = (vis_toggles >= 4);
+        for (uint8_t ti = 0; ti < foot_toggles; ++ti) {
+          if (!toggle_visible(ti)) continue;
+          const bool compact_row = (slot.type == dsp::ModuleType::kDelay || vis_toggles >= 3);
+          const float min_w = quad_row ? 40.0f : (compact_row ? 48.0f : 54.0f);
+          const float pad = quad_row ? 12.0f : (compact_row ? 18.0f : 22.0f);
           btn_ws[n_btns++] =
               std::max(min_w, measure_micro_text(toggle_lbl_for(ti), 11.0f, 600) + pad);
         }
-        const float gap = (n_btns >= 3) ? 4.0f : 6.0f;
+        const float gap = quad_row ? 3.0f : ((n_btns >= 3) ? 4.0f : 6.0f);
         float tot_bw = 0.0f;
         for (int bi = 0; bi < n_btns; ++bi) tot_bw += btn_ws[static_cast<size_t>(bi)];
         if (n_btns > 1) tot_bw += static_cast<float>(n_btns - 1) * gap;
@@ -7698,7 +7723,7 @@ void UiRenderer::build_layout() {
           fx += bw + gap;
         }
         for (uint8_t ti = 0; ti < foot_toggles; ++ti) {
-          if (is_reverb_ir && ti == 0u) continue;
+          if (!toggle_visible(ti)) continue;
           const float bw = btn_ws[static_cast<size_t>(b_cursor++)];
           layout_.toggles.push_back({UINT32_MAX, slot.uid, static_cast<size_t>(ti), false, false,
                                      slot.toggles[ti], toggle_lbl_for(ti),
@@ -18672,6 +18697,8 @@ void UiRenderer::compute_hover_tooltip(std::string& out_title, std::string& out_
       } else if (mt == dsp::ModuleType::kDelay) {
         if (lbl == "Mix") out_desc = "Delay wet level (keeps full dry punch up to 50%)";
         else if (lbl == "Time") out_desc = (sl && sl->toggles[0]) ? "Note subdivision locked to host tempo" : "Echo repeat time in milliseconds";
+        else if (lbl == "Time L") out_desc = (sl && sl->toggles[0]) ? "Left tap note subdivision locked to host tempo" : "Left tap delay time in milliseconds";
+        else if (lbl == "Time R") out_desc = (sl && sl->toggles[0]) ? "Right tap note subdivision locked to host tempo" : "Right tap delay time in milliseconds";
         else if (lbl == "Feedback") out_desc = "Number of repeats before echoes fade out";
         else if (lbl == "Wow") out_desc = "Tape wow, flutter, and motor pitch drift";
         else if (lbl == "Chorus") out_desc = "Analog BBD chorus and vibrato modulation on repeats";
@@ -19038,7 +19065,7 @@ void UiRenderer::compute_hover_tooltip(std::string& out_title, std::string& out_
     } else if (sl->type == dsp::ModuleType::kReverb) {
       if (tg.toggle_idx == 0u) out_desc = "Hold the current reverb tail like an infinite pad";
       else if (tg.toggle_idx == 1u) out_desc = "Run Reverb alongside Delay so your echoes stay clean and dry";
-      else out_desc = "Valhalla-style Dark color mode: warm vintage shimmer highs (OFF = Bright glass)";
+      else out_desc = "Duck the reverb tail under your playing while keeping early reflections clear";
     } else if (sl->type == dsp::ModuleType::kCab) {
       if (tg.toggle_idx == 0u) out_desc = "Time-align Cab A and Cab B so they sum in phase";
       else if (tg.toggle_idx == 1u) out_desc = "Flip Cab B polarity to check phase";
@@ -19195,14 +19222,13 @@ void UiRenderer::compute_hover_tooltip(std::string& out_title, std::string& out_
             return;
           }
           case dsp::ModuleType::kDelay: {
-            static constexpr const char* kD[6] = {
+            static constexpr const char* kD[5] = {
                 "Crisp, full-bandwidth studio digital repeats that stay clear in a mix",
                 "Vintage tape echo with warm saturation, head bump, and wow & flutter",
                 "Dark warm BBD analog delay with lush chorus repeats that sit behind riffs",
-                "Rhythmic dual-tap delay: quarter note left and dotted-eighth right",
-                "Smooth Hann-windowed backwards echoes for psychedelic swells",
-                "Angelic +1 octave pitch-shifted repeats inside the feedback loop"};
-            out_desc = kD[std::clamp(sl->mode, 0, 5)];
+                "Independent left and right delay times (free ms or separate BPM divisions)",
+                "Smooth Hann-windowed backwards echoes for psychedelic swells"};
+            out_desc = kD[std::clamp(sl->mode, 0, 4)];
             return;
           }
           case dsp::ModuleType::kReverb: {
@@ -19211,14 +19237,15 @@ void UiRenderer::compute_hover_tooltip(std::string& out_title, std::string& out_
               out_desc = "Convolution reverb space (click to browse local .wav IRs or TONE3000 Spaces)";
               return;
             }
-            static constexpr const char* kD[6] = {
-                "Crisp, organic studio room with prominent early reflections",
-                "Dense, fast-onset bright studio silk plate",
-                "Lush string-like diffused cloud with deep stereo chorus modulation",
+            static constexpr const char* kD[7] = {
+                "Crisp, organic studio room with balanced early reflections",
+                "Dense, fast-onset studio silk plate",
+                "Classic warm, spacious concert and studio hall with natural acoustic decay",
                 "Authentic percussive spring tank with dispersive surf drip",
-                "Angelic dual-voice shimmer halo (+1 octave and subtle +5th)",
-                "Slow-blooming envelope-fed ambient halo that swells after the attack"};
-            out_desc = kD[std::clamp(sl->mode, 0, 5)];
+                "Silky +1 octave diffused shimmer halo (turn Hi Cut down to warm Bright into Dark)",
+                "Slow-blooming diffused allpass swell that rises after the attack",
+                "Lush string-like diffused cloud with pitch-stable stereo chorus modulation"};
+            out_desc = kD[std::clamp(sl->mode, 0, 6)];
             return;
           }
           case dsp::ModuleType::kDrive: {
@@ -21511,9 +21538,13 @@ void UiRenderer::draw_menu_popup(BLContext& ctx) {
   } else if (active_overlay_ == OverlayKind::kAudioBufferMenu) {
     const double sr = std::max(8000.0, static_cast<double>(snap_.audio_state.active_sample_rate));
     for (int bs : snap_.audio_state.buffer_sizes) {
-      char bbuf[40]{};
-      std::snprintf(bbuf, sizeof(bbuf), "%d (%.1f ms)", bs,
-                    (static_cast<double>(bs) / sr) * 1000.0);
+      char bbuf[64]{};
+      const double ms = (static_cast<double>(bs) / sr) * 1000.0;
+      if (bs == snap_.audio_state.recommended_buffer_size) {
+        std::snprintf(bbuf, sizeof(bbuf), "%d (%.1f ms) (Recommended)", bs, ms);
+      } else {
+        std::snprintf(bbuf, sizeof(bbuf), "%d (%.1f ms)", bs, ms);
+      }
       rows.push_back(
           {bbuf, 14, bs, bs == snap_.audio_state.active_buffer_size, false, false, {}});
     }
@@ -21695,8 +21726,10 @@ void UiRenderer::draw_menu_popup(BLContext& ctx) {
                            ? 248.0f
                            : (is_zoom_sub
                                   ? 148.0f
-                                  : (is_audio_menu
-                                         ? std::max(196.0f, menu_anchor_.w)
+                                  : (active_overlay_ == OverlayKind::kAudioBufferMenu
+                                         ? std::max(236.0f, menu_anchor_.w)
+                                         : (is_audio_menu
+                                                ? std::max(196.0f, menu_anchor_.w)
                                          : (is_metro_menu
                                                 ? std::max(110.0f, menu_anchor_.w)
                                                 : (is_t3k_menu
@@ -21711,7 +21744,7 @@ void UiRenderer::draw_menu_popup(BLContext& ctx) {
                                                                                    ? 208.0f
                                                                                    : (active_overlay_ == OverlayKind::kExtFxColorSubmenu
                                                                                           ? 216.0f
-                                                                                          : 196.0f)))))))));
+                                                                                          : 196.0f))))))))));
 
   std::vector<float> row_y_offsets(rows.size(), 0.0f);
   std::vector<float> row_heights(rows.size(), base_row_h);

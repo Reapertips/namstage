@@ -3413,7 +3413,7 @@ int main(int argc, char** argv) {
 
     bridge.set_slot_enabled(rev_uid, true);
     bridge.set_slot_seg(rev_uid, 0);
-    bridge.set_slot_mode(rev_uid, 2);  // Cloud
+    bridge.set_slot_mode(rev_uid, 6);  // Cloud
     bridge.set_slot_param(rev_uid, rt_amp::dsp::slot_param::kReverbMix, 42.0);
     bridge.set_slot_param(rev_uid, rt_amp::dsp::slot_param::kReverbCharacter, 68.0);
 

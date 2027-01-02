@@ -1195,7 +1195,7 @@ struct WinAudioMidiEngine::Impl {
     active_wasapi_in_ch = std::clamp(j.value("input_channel", 0), 0, 7);
     rt_wasapi_in_ch.store(active_wasapi_in_ch, std::memory_order_relaxed);
     wanted_sr = std::clamp(j.value("sample_rate", 48000), 44100, 192000);
-    wanted_bs = std::clamp(j.value("buffer_size", 128), 32, 2048);
+    wanted_bs = std::clamp(j.value("buffer_size", 128), 16, 2048);
     actual_sr = wanted_sr;
     actual_bs = wanted_bs;
     last_preset_id = j.value("last_preset_id", std::string{});
@@ -2189,6 +2189,18 @@ void WinAudioMidiEngine::read_state(ui::StandaloneAudioState& out) {
 
   out.active_sample_rate = impl_->actual_sr;
   out.active_buffer_size = impl_->actual_bs;
+  {
+    const unsigned cores = std::thread::hardware_concurrency();
+    const int target = (is_asio && cores >= 8u) ? 64 : 128;
+    int rec = out.buffer_sizes.empty() ? target : out.buffer_sizes.back();
+    for (int bs : out.buffer_sizes) {
+      if (bs >= target) {
+        rec = bs;
+        break;
+      }
+    }
+    out.recommended_buffer_size = rec;
+  }
   out.reported_latency_ms = impl_->reported_latency_ms;
   out.status_note = impl_->status_note;
   out.raw_input_peak =
@@ -2315,7 +2327,7 @@ void WinAudioMidiEngine::select_sample_rate(int sample_rate) {
 
 void WinAudioMidiEngine::select_buffer_size(int buffer_size) {
   std::lock_guard<std::mutex> lk(impl_->state_mutex);
-  impl_->wanted_bs = std::clamp(buffer_size, 32, 2048);
+  impl_->wanted_bs = std::clamp(buffer_size, 16, 2048);
   impl_->save_prefs_locked();
   impl_->rebuild_requested.store(true, std::memory_order_release);
   impl_->signal_wake();

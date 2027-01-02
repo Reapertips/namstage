@@ -22,6 +22,7 @@
 #include <fstream>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace rt_amp::standalone {
@@ -160,6 +161,43 @@ bool set_device_buffer_size(AudioObjectID dev, int frames) {
                                   kAudioMainElement};
   UInt32 val = static_cast<UInt32>(std::clamp(frames, 16, 2048));
   return AudioObjectSetPropertyData(dev, &addr, 0, nullptr, sizeof(val), &val) == noErr;
+}
+
+std::vector<int> audio_device_buffer_sizes(AudioObjectID dev) {
+  static constexpr int kCandidates[] = {16, 32, 64, 128, 256, 512};
+  if (dev == kAudioObjectUnknown) {
+    return {16, 32, 64, 128, 256, 512};
+  }
+  AudioObjectPropertyAddress addr{kAudioDevicePropertyBufferFrameSizeRange,
+                                  kAudioObjectPropertyScopeGlobal,
+                                  kAudioMainElement};
+  AudioValueRange range{0.0, 0.0};
+  UInt32 sz = sizeof(range);
+  if (AudioObjectGetPropertyData(dev, &addr, 0, nullptr, &sz, &range) == noErr &&
+      range.mMaximum >= 16.0) {
+    std::vector<int> out;
+    for (int bs : kCandidates) {
+      if (static_cast<double>(bs) >= range.mMinimum - 0.5 &&
+          static_cast<double>(bs) <= range.mMaximum + 0.5) {
+        out.push_back(bs);
+      }
+    }
+    if (!out.empty()) return out;
+  }
+  return {16, 32, 64, 128, 256, 512};
+}
+
+int compute_recommended_buffer_size(const std::vector<int>& sizes) {
+  const unsigned cores = std::thread::hardware_concurrency();
+#if defined(__arm64__) || defined(__aarch64__)
+  const int target = (cores >= 8u) ? 64 : 128;
+#else
+  const int target = (cores >= 12u) ? 64 : 128;
+#endif
+  for (int bs : sizes) {
+    if (bs >= target) return bs;
+  }
+  return sizes.empty() ? target : sizes.back();
 }
 
 constexpr const char* kInputMutedUid = "__none__";
@@ -321,7 +359,7 @@ struct MacAudioMidiEngine::Impl {
     saved_output_uid_ = j.value("output_uid", std::string());
     active_input_channel_ = std::max(0, j.value("input_channel", 0));
     active_sample_rate_ = j.value("sample_rate", 48000);
-    preferred_buffer_size_ = std::clamp(j.value("buffer_size", 64), 32, 512);
+    preferred_buffer_size_ = std::clamp(j.value("buffer_size", 64), 16, 512);
     active_buffer_size_ = preferred_buffer_size_;
     last_preset_id_ = j.value("last_preset_id", std::string());
     audio_setup_completed_ =
@@ -510,10 +548,11 @@ struct MacAudioMidiEngine::Impl {
         active_sample_rate_ = sample_rates_.front();
       }
     }
-    buffer_sizes_ = {32, 64, 128, 256, 512};
+    buffer_sizes_ = audio_device_buffer_sizes(rate_dev);
+    recommended_buffer_size_ = compute_recommended_buffer_size(buffer_sizes_);
     if (std::find(buffer_sizes_.begin(), buffer_sizes_.end(), preferred_buffer_size_) ==
         buffer_sizes_.end()) {
-      preferred_buffer_size_ = 64;
+      preferred_buffer_size_ = recommended_buffer_size_;
     }
     if (std::find(buffer_sizes_.begin(), buffer_sizes_.end(), active_buffer_size_) ==
         buffer_sizes_.end()) {
@@ -1149,6 +1188,7 @@ struct MacAudioMidiEngine::Impl {
   int active_sample_rate_ = 48000;
   int active_buffer_size_ = 64;
   int preferred_buffer_size_ = 64;
+  int recommended_buffer_size_ = 64;
   bool buf_reasserted_for_session_ = false;
   std::atomic<uint32_t> rt_actual_block_frames_{0};
 
@@ -1255,6 +1295,7 @@ void MacAudioMidiEngine::read_state(ui::StandaloneAudioState& out) {
   out.sample_rates = impl_->sample_rates_;
   out.active_sample_rate = impl_->active_sample_rate_;
   out.buffer_sizes = impl_->buffer_sizes_;
+  out.recommended_buffer_size = impl_->recommended_buffer_size_;
   const uint32_t live_blk = impl_->rt_actual_block_frames_.load(std::memory_order_relaxed);
   out.active_buffer_size =
       (live_blk >= 16u && live_blk <= 4096u) ? static_cast<int>(live_blk) : impl_->active_buffer_size_;

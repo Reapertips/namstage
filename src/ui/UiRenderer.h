@@ -2191,7 +2191,7 @@ class UiRenderer {
     bool valid = false;
     dsp::ModuleType type = dsp::ModuleType::kAmp;
     std::array<double, dsp::kMaxSlotParams> params{};
-    std::array<bool, 3> toggles{};
+    std::array<bool, dsp::kMaxSlotToggles> toggles{};
     int32_t mode = 0;
     int32_t seg = 0;
     int32_t asset_idx = -1;

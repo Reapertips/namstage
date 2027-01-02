@@ -15,7 +15,7 @@ namespace rt_amp::dsp {
 inline constexpr size_t kMaxFxSlots = 32;
 inline constexpr size_t kMaxChainItems = kMaxFxSlots + 2;  // 32 FX + Amp + Cab
 inline constexpr size_t kMaxSlotParams = 32;
-inline constexpr size_t kMaxSlotToggles = 3;
+inline constexpr size_t kMaxSlotToggles = 4;
 
 enum class NamFormat : uint8_t {
   kNone = 0,
@@ -174,6 +174,8 @@ inline constexpr size_t kDelayMod = 3;
 inline constexpr size_t kDelayLowCutHz = 4;
 inline constexpr size_t kDelayHiCutHz = 5;
 inline constexpr size_t kDelaySyncDiv = 6;
+inline constexpr size_t kDelayTimeRMs = 7;
+inline constexpr size_t kDelaySyncDivR = 8;
 // kDelay toggles: [0]=Sync, [1]=Ping-Pong, [2]=Duck (trails always on)
 
 // kReverb
@@ -186,7 +188,7 @@ inline constexpr size_t kReverbHiCutHz = 5;
 inline constexpr size_t kReverbDamp = 6;
 inline constexpr size_t kReverbCharacter = 7;
 // kReverb seg: 0=DSP (algorithmic), 1=IR (custom stereo WAV IR)
-// kReverb toggles: [0]=Freeze, [1]=Parallel (trails always on)
+// kReverb toggles: [0]=Freeze, [1]=Parallel, [2]=Duck (trails always on)
 
 // kEq
 inline constexpr size_t kEqBand0 = 0;
@@ -405,9 +407,9 @@ inline const ModuleTypeDesc& module_desc(ModuleType type) noexcept {
     // 5: Cab (Core right: Single IR by default, Cab B toggle[2]=false)
     d[5] = {ModuleType::kCab, "cab", "Cab", ModuleCat::kCore, CardSize::kXLarge, true, false, 5, 5,
             {ModuleKnobDesc{"blend", "Mix A/B", "%", 0.0, 100.0, 35.0, true, false, 0},
-             ModuleKnobDesc{"lowCut", "Low Cut", "Hz", 20.0, 240.0, 80.0, false, true, 0},
-             ModuleKnobDesc{"hiCut", "Hi Cut", "kHz", 4000.0, 20000.0, 9500.0, false, true, 1},
-             ModuleKnobDesc{"room", "Room", "%", 0.0, 100.0, 14.0, false, false, 0},
+             ModuleKnobDesc{"lowCut", "Low Cut", "Hz", 20.0, 240.0, 20.0, false, true, 0},
+             ModuleKnobDesc{"hiCut", "Hi Cut", "kHz", 4000.0, 20000.0, 20000.0, false, true, 1},
+             ModuleKnobDesc{"room", "Room", "%", 0.0, 100.0, 0.0, false, false, 0},
              ModuleKnobDesc{"level", "Level", "dB", -18.0, 12.0, 0.0, true, false, 1}},
             0, {}, 0, {}, 3, {"Align", "Phase B", "Cab B"}, {true, false, false}, 0};
 
@@ -472,14 +474,16 @@ inline const ModuleTypeDesc& module_desc(ModuleType type) noexcept {
              4, {"Env Up", "Env Down", "Cocked Wah", "LFO"}, 0, {}, 0, {}, {false, false, false}, 0};
 
     // 12: Delay
-    d[12] = {ModuleType::kDelay, "delay", "Delay", ModuleCat::kTime, CardSize::kLarge, false, false, 6, 7,
+    d[12] = {ModuleType::kDelay, "delay", "Delay", ModuleCat::kTime, CardSize::kLarge, false, false, 6, 9,
              {ModuleKnobDesc{"mix", "Mix", "%", 0.0, 100.0, 28.0, false, false, 0},
               ModuleKnobDesc{"time", "Time", "ms", 40.0, 2000.0, 350.0, false, true, 0},
               ModuleKnobDesc{"feedback", "Feedback", "%", 0.0, 95.0, 30.0, false, false, 0},
               ModuleKnobDesc{"mod", "Mod", "%", 0.0, 100.0, 18.0, false, false, 0},
               ModuleKnobDesc{"lowCut", "Low Cut", "Hz", 20.0, 1000.0, 200.0, false, true, 0},
-              ModuleKnobDesc{"hiCut", "Hi Cut", "kHz", 1000.0, 20000.0, 4200.0, false, true, 1},
-              ModuleKnobDesc{"syncDiv", "Sync", "div", 0.0, 14.0, 4.0, false, false, 0}},
+              ModuleKnobDesc{"hiCut", "Hi Cut", "kHz", 1000.0, 20000.0, 6500.0, false, true, 1},
+              ModuleKnobDesc{"syncDiv", "Sync", "div", 0.0, 14.0, 4.0, false, false, 0},
+              ModuleKnobDesc{"timeR", "Time R", "ms", 40.0, 2000.0, 262.5, false, true, 0},
+              ModuleKnobDesc{"syncDivR", "Sync R", "div", 0.0, 14.0, 5.0, false, false, 0}},
              5, {"Digital", "Tape", "Analog", "Dual Tap", "Reverse"},
              0, {}, 3, {"Sync", "Ping-Pong", "Duck"}, {true, true, false}, 0};
 
@@ -493,8 +497,8 @@ inline const ModuleTypeDesc& module_desc(ModuleType type) noexcept {
               ModuleKnobDesc{"hiCut", "Hi Cut", "kHz", 1000.0, 20000.0, 9500.0, false, true, 1},
               ModuleKnobDesc{"damp", "Damp", "%", 0.0, 100.0, 48.0, false, false, 0},
               ModuleKnobDesc{"character", "Character", "%", 0.0, 100.0, 55.0, false, false, 0}},
-             6, {"Room", "Plate", "Cloud", "Spring", "Shimmer", "Bloom"},
-             2, {"DSP", "IR"}, 2, {"Freeze", "Parallel"}, {false, false}, 0};
+             7, {"Room", "Plate", "Hall", "Spring", "Shimmer", "Bloom", "Cloud"},
+             2, {"DSP", "IR"}, 3, {"Freeze", "Parallel", "Duck"}, {false, false, false}, 0};
 
     // 14: 6-Band EQ (3 simultaneous layers: Stereo + Mid + Side +-12 dB + Level + Chug Tamer + 3 Notches)
     d[14] = {ModuleType::kEq, "eq", "6-Band EQ", ModuleCat::kUtility, CardSize::kLarge, false, false, 0, 29,
@@ -669,7 +673,7 @@ struct ChainSlotState {
   bool enabled = true;
   int32_t mode = 0;
   int32_t seg = 0;
-  std::array<bool, kMaxSlotToggles> toggles{false, false, false};
+  std::array<bool, kMaxSlotToggles> toggles{};
   int32_t asset_idx = -1;    // Amp index, Cab IR A index, Drive NAM index, or Fuzz NAM index
   int32_t asset_idx_b = -1;  // Cab IR B index
   uint8_t color_idx = 0;     // 0=default family color, 1..6=explicit anodized finish (0..5)
@@ -709,11 +713,9 @@ inline void migrate_legacy_reverb_slot(ChainSlotState& s) noexcept {
   if (s.mode == 7) {
     s.seg = 1;
     s.mode = 0;
-  } else if (s.mode == 6) {
-    s.mode = 5;  // Legacy 80s Space -> Bloom
   }
   s.seg = std::clamp(s.seg, 0, 1);
-  s.mode = std::clamp(s.mode, 0, 5);
+  s.mode = std::clamp(s.mode, 0, 6);
 }
 
 inline std::string slot_short_subtitle(const ChainSlotState& s) {
@@ -789,7 +791,7 @@ inline std::string slot_short_subtitle(const ChainSlotState& s) {
     }
     case ModuleType::kReverb: {
       if (s.seg == 1) return "IR";
-      const int m = std::clamp(s.mode, 0, 5);
+      const int m = std::clamp(s.mode, 0, 6);
       return desc.modes[static_cast<size_t>(m)];
     }
     case ModuleType::kDelay:

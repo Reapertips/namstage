@@ -30,6 +30,7 @@ class StereoDelay {
     enable_smoother_.set_tau(0.008, sample_rate_);
     mix_smoother_.set_tau(0.008, sample_rate_);
     time_smoother_.set_tau(0.025, sample_rate_);
+    time_r_smoother_.set_tau(0.025, sample_rate_);
     fb_smoother_.set_tau(0.008, sample_rate_);
     pp_smoother_.set_tau(0.010, sample_rate_);
     mod_smoother_.set_tau(0.015, sample_rate_);
@@ -55,8 +56,13 @@ class StereoDelay {
   void set_trails(bool trails) noexcept { trails_ = trails; }
   void set_mix_pct(double pct) noexcept { mix_pct_ = std::clamp(pct, 0.0, 100.0); }
   void set_time_ms(double ms) noexcept { time_ms_ = std::clamp(ms, 40.0, 2000.0); }
+  void set_time_r_ms(double ms) noexcept {
+    time_r_ms_ = std::clamp(ms, 40.0, 2000.0);
+    has_explicit_time_r_ = true;
+  }
   void set_feedback_pct(double pct) noexcept { feedback_pct_ = std::clamp(pct, 0.0, 95.0); }
   void set_sync(int sync_mode) noexcept { sync_mode_ = std::clamp(sync_mode, 0, 14); }
+  void set_sync_r(int sync_mode_r) noexcept { sync_mode_r_ = std::clamp(sync_mode_r, 0, 14); }
   void set_ping_pong(bool pp) noexcept { ping_pong_ = pp; }
   void set_duck(bool duck) noexcept { duck_ = duck; }
   void set_mod_pct(double pct) noexcept {
@@ -101,6 +107,7 @@ class StereoDelay {
     enable_smoother_.snap(enabled_ ? 1.0 : 0.0);
     mix_smoother_.snap(mix_pct_ * 0.01);
     time_smoother_.snap(compute_target_delay_samples());
+    time_r_smoother_.snap(compute_target_delay_r_samples());
     fb_smoother_.snap(feedback_pct_ * 0.01);
     pp_smoother_.snap(ping_pong_ ? 1.0 : 0.0);
     mod_smoother_.snap(target_mod_smp_);
@@ -145,11 +152,12 @@ class StereoDelay {
 
     const double target_mix = mix_pct_ * 0.01;
     const double target_delay_smp = compute_target_delay_samples();
+    const double target_delay_r_smp = compute_target_delay_r_samples();
     const double target_fb = feedback_pct_ * 0.01;
     const double target_pp = ping_pong_ ? 1.0 : 0.0;
 
     sleep_hold_ = static_cast<uint32_t>(
-        std::max(3.0 * sample_rate_, target_delay_smp * 1.5 + sample_rate_));
+        std::max(3.0 * sample_rate_, std::max(target_delay_smp, target_delay_r_smp) * 1.5 + sample_rate_));
 
     const bool dry_wet_fixed =
         enable_smoother_.settled(target_enable) && mix_smoother_.settled(target_mix);
@@ -167,6 +175,7 @@ class StereoDelay {
       const double en = enable_smoother_.next(target_enable);
       const double mix = mix_smoother_.next(target_mix);
       const double d_smp = time_smoother_.next(target_delay_smp);
+      const double d_r_smp = time_r_smoother_.next(target_delay_r_smp);
       const double fb = fb_smoother_.next(target_fb);
       const double pp = pp_smoother_.next(target_pp);
       const double cur_mod_smp = mod_smoother_.next(target_mod_smp_);
@@ -208,11 +217,11 @@ class StereoDelay {
             if (drf_ph_ >= kTwoPi) {
               drf_ph_ -= kTwoPi;
             }
-            t_sin = (std::sin(lfo_ph_) + 0.045 * std::sin(flt_ph_) +
-                     0.20 * std::sin(drf_ph_)) *
+            t_sin = (std::sin(lfo_ph_) + 0.085 * std::sin(flt_ph_) +
+                     0.22 * std::sin(drf_ph_)) *
                     cur_mod_smp;
-            t_cos = (std::cos(lfo_ph_) + 0.045 * std::cos(flt_ph_ + 0.7) +
-                     0.20 * std::cos(drf_ph_ + 1.1)) *
+            t_cos = (std::cos(lfo_ph_) + 0.085 * std::cos(flt_ph_ + 0.7) +
+                     0.22 * std::cos(drf_ph_ + 1.1)) *
                     cur_mod_smp;
           }
           dm_sin_ = (t_sin - m_sin_) * 0.0625;
@@ -230,15 +239,7 @@ class StereoDelay {
       }
 
       const double d_l = std::clamp(d_smp + m_sin_, 8.0, max_delay_samples_);
-      double r_base = d_smp;
-      if (mode_ == 3) {
-        // Dual Tap: pair L (1.0x) with a musical on-grid partner tap on R.
-        // Straight/Free -> 0.75x (e.g. 1/4 + 1/8D). Dotted sync -> 2/3x (e.g. 1/8D + 1/8, 1/4D + 1/4)
-        // so dotted sync never produces an off-grid 9/16 ratio.
-        const bool dotted_sync =
-            (sync_mode_ == 4 || sync_mode_ == 6 || sync_mode_ == 9 || sync_mode_ == 12);
-        r_base = d_smp * (dotted_sync ? (2.0 / 3.0) : 0.75);
-      }
+      const double r_base = (mode_ == 3) ? d_r_smp : d_smp;
       const double d_r = std::clamp(r_base + m_cos_, 8.0, max_delay_samples_);
 
       double tap_l = 0.0;
@@ -266,9 +267,10 @@ class StereoDelay {
         const double d1_l = std::clamp(8.0 + 2.0 * p1_l * rev_len + m_sin_, 8.0, max_delay_samples_);
         const double d0_r = std::clamp(8.0 + 2.0 * p0_r * rev_len + m_cos_, 8.0, max_delay_samples_);
         const double d1_r = std::clamp(8.0 + 2.0 * p1_r * rev_len + m_cos_, 8.0, max_delay_samples_);
-        // 1.26x compensates dual-Hann uncorrelated RMS loss so Reverse matches Digital/Tape loudness
-        tap_l = 1.26 * (w0_l * read_frac(buf_l_, d0_l) + w1_l * read_frac(buf_l_, d1_l));
-        tap_r = 1.26 * (w0_r * read_frac(buf_r_, d0_r) + w1_r * read_frac(buf_r_, d1_r));
+        // Unity Hann overlap inside feedback loop (prevents high-feedback runaway);
+        // exact 1.155x (1/sqrt(0.75)) RMS makeup is applied strictly to the wet output tap below.
+        tap_l = w0_l * read_frac(buf_l_, d0_l) + w1_l * read_frac(buf_l_, d1_l);
+        tap_r = w0_r * read_frac(buf_r_, d0_r) + w1_r * read_frac(buf_r_, d1_r);
       } else {
         tap_l = read_frac(buf_l_, d_l);
         tap_r = read_frac(buf_r_, d_r);
@@ -306,15 +308,16 @@ class StereoDelay {
         filt_r = tape_fb_lp_r_;
         voiced_r = tape_bump_r_.process(sat_r, tape_bump_c_) * 1.04;
       } else if (mode_ == 2) {
-        // Analog BBD: subtle pre-emphasis -> smooth 2-pole BBD LPF + compander rounding -> de-emphasis
+        // Analog BBD: subtle pre-emphasis -> classic 2-pole BBD LPF + compander rounding -> de-emphasis
+        // Warm mid body EQ sits on the wet output tap only so it never builds resonance in the loop.
         const double pre_l = bbd_pre_l_.process(vh_l, bbd_pre_c_);
         const double pre_r = bbd_pre_r_.process(vh_r, bbd_pre_c_);
         const double bbd_l = bbd_lp_l_.process(pre_l, bbd_lp_c_);
         const double bbd_r = bbd_lp_r_.process(pre_r, bbd_lp_c_);
         filt_l = bbd_de_l_.process(shape_bbd(bbd_l), bbd_de_c_);
         filt_r = bbd_de_r_.process(shape_bbd(bbd_r), bbd_de_c_);
-        voiced_l = filt_l * 1.04;
-        voiced_r = filt_r * 1.04;
+        voiced_l = bbd_warm_l_.process(filt_l, bbd_warm_c_) * 1.06;
+        voiced_r = bbd_warm_r_.process(filt_r, bbd_warm_c_) * 1.06;
       } else if (mode_ == 3) {
         // Dual Tap: crisp rhythmic 1.0x L (warm quarter) + 0.75x R (brighter dotted-eighth)
         lp_l_ += cur_lp_c * (vh_l - lp_l_);
@@ -324,19 +327,19 @@ class StereoDelay {
         filt_l = soft_limit(lp_l_);
         filt_r = soft_limit(lp_r_);
       } else {
-        // Digital / Dual Tap / Reverse: transparent 1-pole Hi Cut
+        // Digital / Reverse: transparent 1-pole Hi Cut (Reverse gets output-only 1.155x Hann RMS makeup)
         lp_l_ += cur_lp_c * (vh_l - lp_l_);
         lp_r_ += cur_lp_c * (vh_r - lp_r_);
-        voiced_l = lp_l_;
-        voiced_r = lp_r_;
-        filt_l = soft_limit(voiced_l);
-        filt_r = soft_limit(voiced_r);
+        const double rev_out_gain = (mode_ == 4) ? 1.155 : 1.0;
+        voiced_l = lp_l_ * rev_out_gain;
+        voiced_r = lp_r_ * rev_out_gain;
+        filt_l = soft_limit(lp_l_);
+        filt_r = soft_limit(lp_r_);
       }
 
       const double mono_in = 0.5 * (lc_in_l + lc_in_r);
-      // Slight (+1.2 dB) loudness makeup on single-channel Ping-Pong feed so Repeat 1 matches stereo energy
-      // without inflating the feedback decay rate.
-      const double pp_in_gain = 1.0 + 0.15 * pp;
+      // Slight (+0.8 dB) loudness makeup on single-channel Ping-Pong feed so Repeat 1 sits cleanly
+      const double pp_in_gain = 1.0 + 0.10 * pp;
       double in_feed_l = (lc_in_l + pp * (mono_in - lc_in_l)) * en * pp_in_gain;
       double in_feed_r = (lc_in_r * (1.0 - pp)) * en;
       if (mode_ == 3) {
@@ -347,14 +350,18 @@ class StereoDelay {
         in_feed_r = lc_in_r * en * 0.80;
       }
 
-      // Honest feedback decay in both Stereo and Ping-Pong (no hidden feedback inflation).
+      // Balanced stereo Ping-Pong cross-bounce: compensates single-ear L->R step so right ear stays
+      // audible and balanced at guitarist feedback settings (15-35%) without runaway at high feedback.
       // Dual Tap (mode 3) keeps L and R independent with subtle 15% stereo cross-bleed when PP is ON.
       const double xfeed = (mode_ == 3) ? (0.15 * pp) : pp;
+      const double pp_hop =
+          (fb > 1.0e-6) ? std::min(0.95, 0.30 * fb + 0.70 * std::sqrt(fb)) : 0.0;
+      const double eff_fb = (mode_ == 3) ? fb : (fb + pp * (pp_hop - fb));
       const double fb_to_l = (1.0 - xfeed) * filt_l + xfeed * filt_r;
       const double fb_to_r = (1.0 - xfeed) * filt_r + xfeed * filt_l;
 
-      buf_l_[w_pos_] = in_feed_l + fb_to_l * fb + kAntiDenorm;
-      buf_r_[w_pos_] = in_feed_r + fb_to_r * fb + kAntiDenorm;
+      buf_l_[w_pos_] = in_feed_l + fb_to_l * eff_fb + kAntiDenorm;
+      buf_r_[w_pos_] = in_feed_r + fb_to_r * eff_fb + kAntiDenorm;
       w_pos_ = (w_pos_ + 1u) & mask_;
 
       // Explicit global Duck toggle: studio soft-knee sidechain ducking calibrated for -16 LUFS guitar rigs
@@ -440,6 +447,8 @@ class StereoDelay {
     bbd_pre_r_.reset();
     bbd_de_l_.reset();
     bbd_de_r_.reset();
+    bbd_warm_l_.reset();
+    bbd_warm_r_.reset();
     tape_bump_l_.reset();
     tape_bump_r_.reset();
     dc_out_l_.reset();
@@ -483,61 +492,87 @@ class StereoDelay {
 
   void update_mode_filters() noexcept {
     double mod_hz = 0.48;
-    double mod_depth_s = 0.0020;
+    double mod_depth_s = 0.0022;
     switch (mode_) {
-      case 0: mod_hz = 0.45; mod_depth_s = 0.0016; break;  // Digital
-      case 1: mod_hz = 0.40; mod_depth_s = 0.0024; break;  // Tape (musical wow + gentle flutter + drift)
-      case 2: mod_hz = 0.52; mod_depth_s = 0.0026; break;  // Analog BBD (lush Memory Man chorus)
-      case 3: mod_hz = 0.42; mod_depth_s = 0.0016; break;  // Dual Tap
-      default: mod_hz = 0.42; mod_depth_s = 0.0016; break; // Reverse
+      case 0: mod_hz = 0.45; mod_depth_s = 0.0022; break;  // Digital
+      case 1: mod_hz = 0.42; mod_depth_s = 0.0038; break;  // Tape (vintage wow + subtle flutter + drift)
+      case 2: mod_hz = 0.58; mod_depth_s = 0.0042; break;  // Analog BBD (lush Memory Man chorus)
+      case 3: mod_hz = 0.42; mod_depth_s = 0.0022; break;  // Dual Tap
+      default: mod_hz = 0.42; mod_depth_s = 0.0022; break; // Reverse
     }
     const double hp_hz = std::clamp(low_cut_hz_, 20.0, 1000.0);
     double lp_hz = std::clamp(hi_cut_hz_, 1000.0, 20000.0);
     if (mode_ == 1) {
-      lp_hz = std::min(lp_hz, 6500.0);
+      lp_hz = std::min(lp_hz, 5200.0);
     } else if (mode_ == 2) {
-      lp_hz = std::min(lp_hz, 3550.0);
+      lp_hz = std::min(lp_hz, 2350.0);
     } else if (mode_ == 4) {
       lp_hz = std::min(lp_hz, 8500.0);
     }
     target_hp_c_ = std::exp(-kTwoPi * std::min(hp_hz, sample_rate_ * 0.4) / sample_rate_);
     target_lp_c_ = 1.0 - std::exp(-kTwoPi * std::min(lp_hz, sample_rate_ * 0.42) / sample_rate_);
-    tape_fb_lp_c_ = 1.0 - std::exp(-kTwoPi * std::min(3400.0, sample_rate_ * 0.42) / sample_rate_);
+    tape_fb_lp_c_ = 1.0 - std::exp(-kTwoPi * std::min(2900.0, sample_rate_ * 0.42) / sample_rate_);
     target_mod_smp_ = (mod_pct_ * 0.01) * mod_depth_s * sample_rate_;
     lfo_inc16_ = 16.0 * kTwoPi * mod_hz / sample_rate_;
     flt_inc16_ = 16.0 * kTwoPi * 5.30 / sample_rate_;
     drf_inc16_ = 16.0 * kTwoPi * 0.17 / sample_rate_;
 
-    bbd_lp_c_ = BiquadCoeffs::make_lp2(sample_rate_, lp_hz, 0.72);
+    bbd_lp_c_ = BiquadCoeffs::make_lp2(sample_rate_, lp_hz, 0.78);
     bbd_pre_c_ = BiquadCoeffs::make_highshelf(sample_rate_, 2200.0, 0.7071, 2.2);
     bbd_de_c_ = BiquadCoeffs::make_highshelf(sample_rate_, 2200.0, 0.7071, -2.2);
-    tape_bump_c_ = BiquadCoeffs::make_peak(sample_rate_, 220.0, 0.75, 1.8);
+    bbd_warm_c_ = BiquadCoeffs::make_peak(sample_rate_, 680.0, 0.85, 1.2);
+    tape_bump_c_ = BiquadCoeffs::make_peak(sample_rate_, 210.0, 0.75, 2.2);
   }
 
   static double shape_tape(double x) noexcept {
-    // Musical oxide warmth (~1.8% 2nd harmonic at -10 dBFS, preserves first-repeat pick attack at -3 dBFS).
-    static constexpr double kBias = 0.14;
-    static constexpr double kTanhBias = 0.139092447926;  // std::tanh(0.14)
-    return ((std::tanh(x * 1.25 + kBias) - kTanhBias) / 1.25) * 1.01;
+    // Musical oxide warmth (even-harmonic grit that thickens repeats without squashing Repeat 1).
+    static constexpr double kBias = 0.16;
+    static constexpr double kTanhBias = 0.158648504698;  // std::tanh(0.16)
+    return ((std::tanh(x * 1.85 + kBias) - kTanhBias) / 1.85) * 1.015;
   }
 
   static double shape_bbd(double x) noexcept {
-    // Smooth BBD compander rounding (~1.1% 3rd harmonic at -10 dBFS, minimal transient squashing).
-    return std::tanh(x * 1.35) / 1.35;
+    // Classic BBD compander soft-rounding (warm dark analog repeats without hard clipping).
+    return std::tanh(x * 1.95) / 1.95;
   }
 
-  double compute_target_delay_samples() const noexcept {
-    double eff_ms = time_ms_;
-    if (sync_mode_ > 0) {
+  double compute_sync_delay_samples(int sync_id, double free_ms) const noexcept {
+    double eff_ms = free_ms;
+    if (sync_id > 0) {
       static constexpr double kMults[15] = {
           0.0,         0.25,        0.5,         1.0 / 3.0,   0.75,        1.0,  1.5,
           2.0,         1.0 / 6.0,   0.375,       2.0 / 3.0,   4.0 / 3.0,   3.0,
           0.125,       0.0625};
-      const double mult = kMults[std::clamp(sync_mode_, 0, 14)];
+      const double mult = kMults[std::clamp(sync_id, 0, 14)];
       eff_ms = (60000.0 / host_bpm_) * mult;
     }
     const double smp = eff_ms * 0.001 * sample_rate_;
     return std::clamp(smp, 8.0, max_delay_samples_);
+  }
+
+  double compute_target_delay_samples() const noexcept {
+    return compute_sync_delay_samples(sync_mode_, time_ms_);
+  }
+
+  double compute_target_delay_r_samples() const noexcept {
+    if (mode_ != 3) {
+      return compute_target_delay_samples();
+    }
+    if (sync_mode_ > 0) {
+      if (sync_mode_r_ > 0) {
+        return compute_sync_delay_samples(sync_mode_r_, time_r_ms_);
+      }
+      // Fallback when caller enabled Sync without setting an explicit R division:
+      // pair straight divisions with 0.75x and dotted divisions with 2/3x.
+      const bool dotted_sync =
+          (sync_mode_ == 4 || sync_mode_ == 6 || sync_mode_ == 9 || sync_mode_ == 12);
+      return std::clamp(compute_target_delay_samples() * (dotted_sync ? (2.0 / 3.0) : 0.75),
+                        8.0, max_delay_samples_);
+    }
+    if (has_explicit_time_r_) {
+      return compute_sync_delay_samples(0, time_r_ms_);
+    }
+    return std::clamp(compute_target_delay_samples() * 0.75, 8.0, max_delay_samples_);
   }
 
   double read_frac(const std::vector<double>& buf, double delay_smp) const noexcept {
@@ -571,8 +606,11 @@ class StereoDelay {
   bool enabled_ = false;
   double mix_pct_ = 25.0;
   double time_ms_ = 350.0;
+  double time_r_ms_ = 262.5;
+  bool has_explicit_time_r_ = false;
   double feedback_pct_ = 35.0;
-  int sync_mode_ = 0;  // 0=Free, 1..7 legacy, 8=1/16T, 9=1/16D, 10=1/4T, 11=1/2T, 12=1/2D
+  int sync_mode_ = 0;    // 0=Free, 1..7 legacy, 8=1/16T, 9=1/16D, 10=1/4T, 11=1/2T, 12=1/2D
+  int sync_mode_r_ = 0;  // Independent R sync division for Dual Tap (0 = auto partner fallback)
   bool ping_pong_ = false;
   bool duck_ = false;
   int mode_ = 0;       // 0=Digital, 1=Tape, 2=Analog, 3=Dual Tap, 4=Reverse
@@ -584,6 +622,7 @@ class StereoDelay {
   OnePoleSmoother enable_smoother_;
   OnePoleSmoother mix_smoother_;
   OnePoleSmoother time_smoother_;
+  OnePoleSmoother time_r_smoother_;
   OnePoleSmoother fb_smoother_;
   OnePoleSmoother pp_smoother_;
   OnePoleSmoother mod_smoother_;
@@ -614,6 +653,7 @@ class StereoDelay {
   BiquadCoeffs bbd_lp_c_{};
   BiquadCoeffs bbd_pre_c_{};
   BiquadCoeffs bbd_de_c_{};
+  BiquadCoeffs bbd_warm_c_{};
   BiquadCoeffs tape_bump_c_{};
   BiquadState bbd_lp_l_{};
   BiquadState bbd_lp_r_{};
@@ -621,6 +661,8 @@ class StereoDelay {
   BiquadState bbd_pre_r_{};
   BiquadState bbd_de_l_{};
   BiquadState bbd_de_r_{};
+  BiquadState bbd_warm_l_{};
+  BiquadState bbd_warm_r_{};
   BiquadState tape_bump_l_{};
   BiquadState tape_bump_r_{};
   TptHpf1 dc_out_l_{};

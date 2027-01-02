@@ -17,10 +17,10 @@
 
 namespace rt_amp::dsp {
 
-// C++20 stereo reverb with 6 distinct musical algorithmic modes (16-channel Hadamard FDN,
+// C++20 stereo reverb with 7 distinct musical algorithmic modes (16-channel Hadamard FDN,
 // 4-stage stereo prime input diffusers, 8 quadrature LFOs, mode-voiced in-loop damping,
-// input-bypassed dispersive Spring, dual-voice Shimmer +1 oct / +5th, lush Cloud, and
-// envelope-fed Bloom) plus dedicated Custom Stereo WAV IR mode (up to 4s).
+// classic Hall, input-bypassed dispersive Spring, dual-voice Shimmer +1 oct / +5th,
+// golden-ratio Bloom, and pitch-stable Cloud) plus dedicated Custom Stereo WAV IR mode (up to 4s).
 class SpaceVerb {
  public:
   static constexpr uint32_t kChunkSize = 256;
@@ -99,8 +99,8 @@ class SpaceVerb {
     shim_buf_l_.assign(shim_sz, 0.0);
     shim_buf_r_.assign(shim_sz, 0.0);
 
-    shim_win_l_ = std::clamp(std::round(0.096 * sample_rate_), 2048.0, 12288.0);
-    shim_win_r_ = std::clamp(std::round(0.107 * sample_rate_), 2304.0, 13824.0);
+    shim_win_l_ = std::clamp(std::round(0.112 * sample_rate_), 2048.0, 12288.0);
+    shim_win_r_ = std::clamp(std::round(0.123 * sample_rate_), 2304.0, 13824.0);
     shim_hp_c_ = std::exp(-kTwoPi * std::min(240.0, sample_rate_ * 0.4) / sample_rate_);
     shim_lp_c_ = 1.0 - std::exp(-kTwoPi * std::min(8800.0, sample_rate_ * 0.42) / sample_rate_);
     shim_env_atk_c_ = 1.0 - std::exp(-1.0 / std::max(1.0, 0.045 * sample_rate_));
@@ -140,6 +140,8 @@ class SpaceVerb {
     freeze_smoother_.set_tau(0.015, sample_rate_);
 
     er_lp_c_ = 1.0 - std::exp(-kTwoPi * std::min(5800.0, sample_rate_ * 0.40) / sample_rate_);
+    duck_atk_c_ = 1.0 - std::exp(-1.0 / std::max(1.0, 0.008 * sample_rate_));
+    duck_rel_c_ = 1.0 - std::exp(-1.0 / std::max(1.0, 0.160 * sample_rate_));
     wet_mud_c_ = BiquadCoeffs::make_peak(sample_rate_, 380.0, 1.1, -1.8);
     spring_res_c_ = BiquadCoeffs::make_peak(sample_rate_, 1350.0, 1.8, 3.0);
 
@@ -164,9 +166,10 @@ class SpaceVerb {
   void set_character_pct(double pct) noexcept { character_pct_ = std::clamp(pct, 0.0, 100.0); }
   void set_use_custom_ir(bool use_ir) noexcept { use_ir_ = use_ir; }
   bool is_using_custom_ir() const noexcept { return use_ir_; }
-  void set_mode(int mode) noexcept { mode_ = std::clamp(mode, 0, 5); }
+  void set_mode(int mode) noexcept { mode_ = std::clamp(mode, 0, 6); }
   void set_freeze(bool freeze) noexcept { freeze_ = freeze; }
   void set_shimmer_dark(bool dark) noexcept { shimmer_dark_ = dark; }
+  void set_duck(bool duck) noexcept { duck_ = duck; }
   bool is_frozen() const noexcept { return freeze_; }
 
   bool load_custom_ir_file(const std::filesystem::path& path) {
@@ -270,7 +273,7 @@ class SpaceVerb {
     freeze_smoother_.snap(freeze_ ? 1.0 : 0.0);
     last_mode_ = mode_;
     update_coeffs(size_pct_ * 0.01, decay_sec_, predelay_ms_, damp_pct_ * 0.01,
-                  character_pct_ * 0.01, mode_);
+                  character_pct_ * 0.01, hi_cut_hz_, mode_);
     update_wet_eq_coeffs(low_cut_hz_, hi_cut_hz_);
   }
 
@@ -286,7 +289,12 @@ class SpaceVerb {
       dm_sin_[k] = 0.0;
       m_cos_[k] = 0.0;
       dm_cos_[k] = 0.0;
+      rot_c_[k] = 1.0;
+      drot_c_[k] = 0.0;
+      rot_s_[k] = 0.0;
+      drot_s_[k] = 0.0;
     }
+    duck_env_ = 0.0;
     shim_w_ = 0;
     shim_phase_l_ = 0.0;
     shim_phase_r_ = 0.125;
@@ -366,7 +374,7 @@ class SpaceVerb {
     const double target_size = size_pct_ * 0.01;
     const double target_damp = damp_pct_ * 0.01;
     const double target_char = character_pct_ * 0.01;
-    const int eff_mode = std::clamp(mode_, 0, 5);
+    const int eff_mode = std::clamp(mode_, 0, 6);
 
     const bool dry_wet_fixed =
         enable_smoother_.settled(target_enable) && mix_smoother_.settled(target_mix);
@@ -383,7 +391,8 @@ class SpaceVerb {
         (eff_mode != last_mode_) || (shimmer_dark_ != last_shimmer_dark_) ||
         !size_smoother_.settled(target_size) ||
         !decay_smoother_.settled(decay_sec_) || !predelay_smoother_.settled(predelay_ms_) ||
-        !damp_smoother_.settled(target_damp) || !character_smoother_.settled(target_char);
+        !damp_smoother_.settled(target_damp) || !character_smoother_.settled(target_char) ||
+        !hi_cut_smoother_.settled(hi_cut_hz_);
     const bool eq_moving =
         !low_cut_smoother_.settled(low_cut_hz_) || !hi_cut_smoother_.settled(hi_cut_hz_);
 
@@ -393,7 +402,8 @@ class SpaceVerb {
                                  !decay_smoother_.settled(decay_sec_) ||
                                  !predelay_smoother_.settled(predelay_ms_) ||
                                  !damp_smoother_.settled(target_damp) ||
-                                 !character_smoother_.settled(target_char);
+                                 !character_smoother_.settled(target_char) ||
+                                 !hi_cut_smoother_.settled(hi_cut_hz_);
 
       const double en = enable_smoother_.next(target_enable);
       const double mix = mix_smoother_.next(target_mix);
@@ -408,7 +418,7 @@ class SpaceVerb {
       if (mode_changed || (params_moving && (i & 15u) == 0u)) {
         last_mode_ = eff_mode;
         last_shimmer_dark_ = shimmer_dark_;
-        update_coeffs(sz, dec, pd, dmp, ch, eff_mode);
+        update_coeffs(sz, dec, pd, dmp, ch, hc_hz, eff_mode);
       }
       if (eq_moving && (i & 15u) == 0u) {
         update_wet_eq_coeffs(lc_hz, hc_hz);
@@ -442,12 +452,20 @@ class SpaceVerb {
           const double t_cos = std::cos(lfo_ph_[k]) * mod_smp_;
           dm_sin_[k] = (t_sin - m_sin_[k]) * 0.0625;
           dm_cos_[k] = (t_cos - m_cos_[k]) * 0.0625;
+          // Time-varying orthogonal Givens rotation angles (movement without pitch wobble)
+          const double theta = std::sin(lfo_ph_[k]) * rot_depth_;
+          const double tc = std::cos(theta);
+          const double ts = std::sin(theta);
+          drot_c_[k] = (tc - rot_c_[k]) * 0.0625;
+          drot_s_[k] = (ts - rot_s_[k]) * 0.0625;
         }
       }
       lfo_cnt_ = (lfo_cnt_ + 1u) & 15u;
       for (size_t k = 0; k < kLfoPairs; ++k) {
         m_sin_[k] += dm_sin_[k];
         m_cos_[k] += dm_cos_[k];
+        rot_c_[k] += drot_c_[k];
+        rot_s_[k] += drot_s_[k];
       }
 
       pd_l_[w_pd_] = raw_l * en + kAntiDenorm;
@@ -526,15 +544,15 @@ class SpaceVerb {
         raw_t[2 * k + 1] = read_fdn_frac(2 * k + 1, dlen_[2 * k + 1] + m_cos_[k]);
       }
 
-      // Guitar-voiced in-loop sub-bass guard + mode-voiced high-frequency damping
+      // Guitar-voiced in-loop sub-bass guard + proportional per-line high-frequency damping
       const double eff_hp_cut = hp_cut_amt_ * (1.0 - frz);
-      const double eff_damp_mix = damp_mix_ * (1.0 - frz);
+      const double frz_keep = 1.0 - frz;
       std::array<double, kFdnChannels> u{};
       for (size_t c = 0; c < kFdnChannels; ++c) {
         hp_fdn_[c] = hp_fdn_[c] * lc_c_ + raw_t[c] * lc_1mc_;
         const double x = raw_t[c] - eff_hp_cut * hp_fdn_[c];
         lp_fdn_[c] += hc_c_ * (x - lp_fdn_[c]);
-        u[c] = x + eff_damp_mix * (lp_fdn_[c] - x);
+        u[c] = x + (damp_mix_ch_[c] * frz_keep) * (lp_fdn_[c] - x);
       }
 
       // 8 in-loop diffusion allpasses across channels 0..7 (bypassed in Spring for crisp drip)
@@ -550,57 +568,68 @@ class SpaceVerb {
         spring_w_ = (spring_w_ + 1u) & kSpringMask;
       }
 
-      // Unitary 16-point Walsh-Hadamard mixing matrix (6.25% self-feedback -> zero metallic ringing)
-      const std::array<double, kFdnChannels> h = fwht16(u);
+      // Unitary 16-point Walsh-Hadamard mixing matrix + slow orthogonal Givens rotations
+      // (time-varying lossless feedback matrix: lush organic motion with zero pitch wobble)
+      std::array<double, kFdnChannels> h = fwht16(u);
+      if (rot_depth_ > 1.0e-5) {
+        for (size_t k = 0; k < kLfoPairs; ++k) {
+          const double a = h[2 * k];
+          const double b = h[2 * k + 1];
+          const double c = rot_c_[k];
+          const double s = rot_s_[k];
+          h[2 * k] = c * a - s * b;
+          h[2 * k + 1] = s * a + c * b;
+        }
+      }
 
       double shim_l = 0.0;
       double shim_r = 0.0;
       if (shimmer_amt_ > 0.0) {
-        // Dual-voice reverse-grain shimmer pitch shifter: +1 octave (2.0x) + delicate +5th (1.4983x)
+        // Pure +1 octave stereo choir forward 2-tap sine-window shimmer (Eventide / Valhalla Shimmer style):
+        // in-tune +12 st with subtle +-1.8 cent stereo spread, fed strictly into the diffused FDN loop.
         shim_buf_l_[shim_w_] =
             0.35355339 * (h[0] + h[2] - h[4] + h[6] - h[8] + h[10] + h[12] - h[14]);
         shim_buf_r_[shim_w_] =
             0.35355339 * (h[1] - h[3] + h[5] + h[7] - h[9] + h[11] - h[13] + h[15]);
-        static constexpr double kShimOctL = 2.0020;
-        static constexpr double kShimOctR = 1.9980;
-        static constexpr double kShimFifthL = 1.4995;
-        static constexpr double kShimFifthR = 1.4971;
-        static constexpr double kFifthBlend = 0.14;
-        double raw_sl = 0.0;
-        double raw_sr = 0.0;
-        for (int k = 0; k < 4; ++k) {
-          const double off = 0.25 * static_cast<double>(k);
-          double pk_l = shim_phase_l_ + off;
-          if (pk_l >= 1.0) pk_l -= 1.0;
-          double pk_r = shim_phase_r_ + off;
-          if (pk_r >= 1.0) pk_r -= 1.0;
-          const double w_l = 0.5 - 0.5 * std::cos(kTwoPi * pk_l);
-          const double w_r = 0.5 - 0.5 * std::cos(kTwoPi * pk_r);
-          // Reverse-grain reads sweep backward from write head for lush pad bloom
-          const double d_oct_l = 16.0 + (1.0 + kShimOctL) * pk_l * shim_win_l_;
-          const double d_oct_r = 29.0 + (1.0 + kShimOctR) * pk_r * shim_win_r_;
-          const double d_5th_l = 23.0 + (1.0 + kShimFifthL) * pk_l * shim_win_l_;
-          const double d_5th_r = 37.0 + (1.0 + kShimFifthR) * pk_r * shim_win_r_;
-          raw_sl += w_l * (read_shim_frac(shim_buf_l_, d_oct_l) +
-                           kFifthBlend * read_shim_frac(shim_buf_l_, d_5th_l));
-          raw_sr += w_r * (read_shim_frac(shim_buf_r_, d_oct_r) +
-                           kFifthBlend * read_shim_frac(shim_buf_r_, d_5th_r));
-        }
-        raw_sl *= 0.81649658;  // 1 / sqrt(1.5): exact constant-RMS unity for 4 Hann grains
-        raw_sr *= 0.81649658;
+        static constexpr double kShimOctL = 2.0020;  // +1.7 cents
+        static constexpr double kShimOctR = 1.9980;  // -1.7 cents
+        const double p0_l = shim_phase_l_;
+        double p1_l = p0_l + 0.5;
+        if (p1_l >= 1.0) p1_l -= 1.0;
+        const double p0_r = shim_phase_r_;
+        double p1_r = p0_r + 0.5;
+        if (p1_r >= 1.0) p1_r -= 1.0;
+
+        const double w0_l = std::sin(kPi * p0_l);
+        const double w1_l = std::sin(kPi * p1_l);
+        const double w0_r = std::sin(kPi * p0_r);
+        const double w1_r = std::sin(kPi * p1_r);
+
+        // Forward pitch-up reads sweep toward write head: d(rp)/dt = 1 + (R - 1) = +R (+1 octave in tune!)
+        const double d0_l = 16.0 + (1.0 - p0_l) * (kShimOctL - 1.0) * shim_win_l_;
+        const double d1_l = 16.0 + (1.0 - p1_l) * (kShimOctL - 1.0) * shim_win_l_;
+        const double d0_r = 23.0 + (1.0 - p0_r) * (kShimOctR - 1.0) * shim_win_r_;
+        const double d1_r = 23.0 + (1.0 - p1_r) * (kShimOctR - 1.0) * shim_win_r_;
+
+        const double raw_sl = w0_l * read_shim_frac(shim_buf_l_, d0_l) +
+                              w1_l * read_shim_frac(shim_buf_l_, d1_l);
+        const double raw_sr = w0_r * read_shim_frac(shim_buf_r_, d0_r) +
+                              w1_r * read_shim_frac(shim_buf_r_, d1_r);
 
         shim_hp_l_ = shim_hp_l_ * shim_hp_c_ + raw_sl * (1.0 - shim_hp_c_);
         shim_hp_r_ = shim_hp_r_ * shim_hp_c_ + raw_sr * (1.0 - shim_hp_c_);
         const double hp_sl = raw_sl - shim_hp_l_;
         const double hp_sr = raw_sr - shim_hp_r_;
 
-        shim_lp_l_ += shim_lp_c_ * (hp_sl - shim_lp_l_);
-        shim_lp_r_ += shim_lp_c_ * (hp_sr - shim_lp_r_);
+        // 2-pole Butterworth lowpass inside the shimmer loop: keeps +1 oct glowing in 1.2-3.8 kHz
+        // while preventing recursive +2/+3 oct passes from building piercing 5-10 kHz needles.
+        const double lp_sl = shim_lp2_l_.process(hp_sl, shim_lp2_c_);
+        const double lp_sr = shim_lp2_r_.process(hp_sr, shim_lp2_c_);
 
-        shim_l = run_shim_allpass(0, 0, 0.65, shim_lp_l_);
-        shim_l = run_shim_allpass(0, 1, 0.65, shim_l);
-        shim_r = run_shim_allpass(1, 0, 0.65, shim_lp_r_);
-        shim_r = run_shim_allpass(1, 1, 0.65, shim_r);
+        shim_l = run_shim_allpass(0, 0, 0.68, lp_sl);
+        shim_l = run_shim_allpass(0, 1, 0.68, shim_l);
+        shim_r = run_shim_allpass(1, 0, 0.68, lp_sr);
+        shim_r = run_shim_allpass(1, 1, 0.68, shim_r);
 
         shim_ap_w_ = (shim_ap_w_ + 1u) & kShimApMask;
         shim_w_ = (shim_w_ + 1u) & shim_mask_;
@@ -645,8 +674,9 @@ class SpaceVerb {
           1.0,  1.0, -1.0,  1.0,  1.0, -1.0, -1.0, -1.0,
          -1.0,  1.0,  1.0, -1.0, -1.0, -1.0,  1.0,  1.0};
       // Strict constant-power (unitary) crossfade between unshifted and pitched feedback paths:
-      // dry_fb^2 + sh_fb^2 <= 1.0 ALWAYS -> mathematically impossible for Shimmer to run away!
-      const double sh_fb = shimmer_amt_ * 0.68 * shim_dyn;
+      // dry_fb^2 + sh_fb^2 <= 1.0 ALWAYS -> mathematically impossible for Shimmer to run away,
+      // while keeping dry_fb >= 0.94 so long 16s cathedral decays truly hold their tail!
+      const double sh_fb = shimmer_amt_ * 0.66 * shim_dyn;
       const double dry_fb = (sh_fb > 0.0) ? std::sqrt(std::max(0.25, 1.0 - sh_fb * sh_fb)) : 1.0;
       for (size_t c = 0; c < kFdnChannels; ++c) {
         const double in_sig = ((c & 1u) == 0u) ? in_ev : in_od;
@@ -663,20 +693,19 @@ class SpaceVerb {
       w_pd_ = (w_pd_ + 1u) & pd_mask_;
       w_fdn_ = (w_fdn_ + 1u) & fdn_mask_;
 
+      // 100% of the pitched shimmer blooms out of the diffused 16-ch FDN tank (zero raw grain bypass)
       double tail_l =
           ((u[0] + u[2] - u[4] + u[6] - u[8] + u[10] + u[12] - u[14]) +
            0.22 * (u[1] - u[5] + u[9] - u[13])) *
-              wet_out_scale_ +
-          1.45 * shimmer_amt_ * shim_dyn * shim_l;
+          wet_out_scale_;
       double tail_r =
           ((u[1] - u[3] + u[5] + u[7] - u[9] + u[11] - u[13] + u[15]) +
            0.22 * (u[0] - u[4] - u[8] + u[12])) *
-              wet_out_scale_ +
-          1.45 * shimmer_amt_ * shim_dyn * shim_r;
+          wet_out_scale_;
 
-      // Cloud mode (mode 2): post-FDN gentle stereo chorus scaled strictly by Mod (ch).
+      // Cloud mode (mode 6): post-FDN gentle stereo chorus scaled strictly by Mod (ch).
       // At Mod=0% this is 100% bypassed -> rock-solid pitch stability with zero tail detuning.
-      if (eff_mode == 2 && !cloud_buf_l_.empty()) {
+      if (eff_mode == 6 && !cloud_buf_l_.empty()) {
         cloud_buf_l_[cloud_w_] = tail_l + kAntiDenorm;
         cloud_buf_r_[cloud_w_] = tail_r + kAntiDenorm;
         if (ch > 0.005) {
@@ -702,8 +731,31 @@ class SpaceVerb {
         cloud_w_ = (cloud_w_ + 1u) & cloud_mask_;
       }
 
-      double wet_l = er_l + tail_l;
-      double wet_r = er_r + tail_r;
+      // Tail-only soft-knee ducker: ducks late reverb tail under playing while keeping Early Reflections intact
+      double tail_duck = 1.0;
+      if (duck_ && frz < 0.01) {
+        const double dry_pk = std::max(std::abs(raw_l), std::abs(raw_r));
+        const double dc = (dry_pk > duck_env_) ? duck_atk_c_ : duck_rel_c_;
+        duck_env_ += dc * (dry_pk - duck_env_);
+        const double env_db = 20.0 * std::log10(duck_env_ + 1.0e-7);
+        const double over_db = env_db - (-26.0);
+        constexpr double kHalfKnee = 5.0;
+        double duck_db = 0.0;
+        if (over_db > -kHalfKnee) {
+          if (over_db >= kHalfKnee) {
+            duck_db = over_db * 0.62;
+          } else {
+            const double uk = over_db + kHalfKnee;
+            duck_db = 0.62 * (uk * uk) / (4.0 * kHalfKnee);
+          }
+        }
+        tail_duck = db_to_linear(-std::min(11.0, duck_db));
+      } else {
+        duck_env_ = 0.0;
+      }
+
+      double wet_l = er_l + tail_l * tail_duck;
+      double wet_r = er_r + tail_r * tail_duck;
 
       if (eff_mode == 3) {
         wet_l = spring_res_l_.process(wet_l, spring_res_c_);
@@ -711,7 +763,7 @@ class SpaceVerb {
       }
       wet_l = wet_lp_l_.process(wet_hp_l_.process(wet_l, wet_hp_c_), wet_lp_c_);
       wet_r = wet_lp_r_.process(wet_hp_r_.process(wet_r, wet_hp_c_), wet_lp_c_);
-      if (eff_mode == 0 || eff_mode == 1) {
+      if (eff_mode == 0 || eff_mode == 1 || eff_mode == 2) {
         wet_l = wet_mud_l_.process(wet_l, wet_mud_c_);
         wet_r = wet_mud_r_.process(wet_r, wet_mud_c_);
       }
@@ -768,9 +820,11 @@ class SpaceVerb {
 
     if (block_params_moving && size_smoother_.settled(target_size) &&
         decay_smoother_.settled(decay_sec_) && predelay_smoother_.settled(predelay_ms_) &&
-        damp_smoother_.settled(target_damp) && character_smoother_.settled(target_char)) {
+        damp_smoother_.settled(target_damp) && character_smoother_.settled(target_char) &&
+        hi_cut_smoother_.settled(hi_cut_hz_)) {
       last_mode_ = eff_mode;
-      update_coeffs(target_size, decay_sec_, predelay_ms_, target_damp, target_char, eff_mode);
+      update_coeffs(target_size, decay_sec_, predelay_ms_, target_damp, target_char, hi_cut_hz_,
+                    eff_mode);
     }
   }
 
@@ -807,6 +861,8 @@ class SpaceVerb {
     shim_hp_r_ = 0.0;
     shim_lp_l_ = 0.0;
     shim_lp_r_ = 0.0;
+    shim_lp2_l_.reset();
+    shim_lp2_r_.reset();
     for (auto& ch : shim_ap_buf_) {
       for (auto& st : ch) {
         st.fill(0.0);
@@ -825,6 +881,7 @@ class SpaceVerb {
     er_lp_r_ = 0.0;
     shim_env_ = 0.0;
     shim_in_env_ = 0.0;
+    duck_env_ = 0.0;
     std::fill(cloud_buf_l_.begin(), cloud_buf_l_.end(), 0.0);
     std::fill(cloud_buf_r_.begin(), cloud_buf_r_.end(), 0.0);
     cloud_w_ = 0;
@@ -1207,7 +1264,7 @@ class SpaceVerb {
       const double lc_hz = low_cut_smoother_.next(low_cut_hz_);
       const double hc_hz = hi_cut_smoother_.next(hi_cut_hz_);
       if ((i & 15u) == 0u) {
-        update_coeffs(sz, dec, pd, dmp, character_pct_ * 0.01, 0);
+        update_coeffs(sz, dec, pd, dmp, character_pct_ * 0.01, hc_hz, 0);
         if (eq_moving) {
           update_wet_eq_coeffs(lc_hz, hc_hz);
         }
@@ -1221,6 +1278,30 @@ class SpaceVerb {
       wr = wr + dmp * (ir_lp_r_ - wr);
       wl = wet_lp_l_.process(wet_hp_l_.process(wl, wet_hp_c_), wet_lp_c_);
       wr = wet_lp_r_.process(wet_hp_r_.process(wr, wet_hp_c_), wet_lp_c_);
+
+      if (duck_) {
+        const double dry_pk = std::max(std::abs(static_cast<double>(ir_raw_l_[i])),
+                                       std::abs(static_cast<double>(ir_raw_r_[i])));
+        const double dc = (dry_pk > duck_env_) ? duck_atk_c_ : duck_rel_c_;
+        duck_env_ += dc * (dry_pk - duck_env_);
+        const double env_db = 20.0 * std::log10(duck_env_ + 1.0e-7);
+        const double over_db = env_db - (-26.0);
+        constexpr double kHalfKnee = 5.0;
+        double duck_db = 0.0;
+        if (over_db > -kHalfKnee) {
+          if (over_db >= kHalfKnee) {
+            duck_db = over_db * 0.62;
+          } else {
+            const double uk = over_db + kHalfKnee;
+            duck_db = 0.62 * (uk * uk) / (4.0 * kHalfKnee);
+          }
+        }
+        const double ir_duck = db_to_linear(-std::min(11.0, duck_db));
+        wl *= ir_duck;
+        wr *= ir_duck;
+      } else {
+        duck_env_ = 0.0;
+      }
 
       if (std::abs(wl) >= kSleepThreshold || std::abs(wr) >= kSleepThreshold) {
         chunk_quiet = false;
@@ -1347,6 +1428,7 @@ class SpaceVerb {
                      double pd_ms,
                      double damp_norm,
                      double char_norm,
+                     double hi_cut_hz,
                      int mode) noexcept {
     static constexpr std::array<size_t, kInputDiffStages> kApInL = {149, 239, 389, 563};
     static constexpr std::array<size_t, kInputDiffStages> kApInR = {167, 263, 419, 601};
@@ -1365,8 +1447,9 @@ class SpaceVerb {
     const double ch = std::clamp(char_norm, 0.0, 1.0);
     double size_scale = 1.0;
     double decay_scale = 1.0;
-    double mod_ms = 0.35;
-    double mod_speed = 0.75;
+    double mod_ms = 0.0;
+    double mod_speed = 0.45;
+    double rot_depth = 0.30;
     double damp_hi_hz = 10000.0;
     double damp_lo_hz = 2800.0;
     double lc_hz = 65.0;
@@ -1377,59 +1460,64 @@ class SpaceVerb {
     hp_cut_amt_ = 0.08;
     shimmer_amt_ = 0.0;
     spring_a_ = 0.65;
-    er_level_ = 0.48;
-    wet_out_scale_ = 0.60;
+    er_level_ = 0.32;
+    wet_out_scale_ = 0.48;
 
-    switch (std::clamp(mode, 0, 5)) {
-      case 0:  // Room: crisp, organic short studio room with prominent early reflections
+    switch (std::clamp(mode, 0, 6)) {
+      case 0:  // Room: crisp, organic short studio room with balanced early reflections
         size_scale = 0.70;
-        decay_scale = 0.78;
-        mod_ms = 0.42;
-        mod_speed = 0.78;
+        decay_scale = 0.88;
+        mod_ms = 0.0;
+        mod_speed = 0.36;
+        rot_depth = 0.28;
         diff_g1_ = 0.64;
         diff_g2_ = 0.56;
         loop_diff_g_ = 0.38;
         hp_cut_amt_ = 0.08;
-        damp_hi_hz = 9200.0;
-        damp_lo_hz = 2800.0;
-        er_level_ = 0.48;
-        wet_out_scale_ = 0.64;
+        damp_hi_hz = 9000.0;
+        damp_lo_hz = 2600.0;
+        er_level_ = 0.30;
+        wet_out_scale_ = 0.40;
         break;
-      case 1:  // Plate: dense, fast-onset bright studio silk plate (EMT 140 / Lexicon feel)
-        size_scale = 0.84;
-        decay_scale = 1.02;
-        mod_ms = 0.85;
-        mod_speed = 1.05;
-        diff_g1_ = 0.76;
-        diff_g2_ = 0.68;
-        loop_diff_g_ = 0.54;
-        hp_cut_amt_ = 0.22;
-        lc_hz = 140.0;
-        damp_hi_hz = 15500.0;
-        damp_lo_hz = 4800.0;
+      case 1:  // Plate: dense, fast-onset studio silk plate (EMT 140 / Lexicon feel)
+        size_scale = 0.86;
+        decay_scale = 1.00;
+        mod_ms = 0.0;
+        mod_speed = 0.50;
+        rot_depth = 0.42;
+        diff_g1_ = 0.74;
+        diff_g2_ = 0.66;
+        loop_diff_g_ = 0.52;
+        hp_cut_amt_ = 0.20;
+        lc_hz = 135.0;
+        damp_hi_hz = 12800.0;
+        damp_lo_hz = 3400.0;
         er_level_ = 0.14;
-        wet_out_scale_ = 0.64;
+        wet_out_scale_ = 0.45;
         break;
-      case 2:  // Cloud: BigSky Cloud / Neunaber Wet, pitch-stable at Mod=0%, lush chorus as Mod rises
-        size_scale = 1.56;
-        decay_scale = 1.75;
-        mod_ms = 0.85 * ch;  // 0.0 ms at Mod=0% -> rock-solid pitch stability; max 0.85 ms subtle in-loop drift
-        mod_speed = 0.36 + 0.22 * ch;
-        diff_g1_ = 0.78;
-        diff_g2_ = 0.72;
-        bloom_diff_g_ = 0.72;
-        loop_diff_g_ = 0.62;
+      case 2:  // Hall: classic warm, spacious concert/studio hall (natural open acoustic tail)
+        size_scale = 1.28;
+        decay_scale = 1.04;
+        mod_ms = 0.0;
+        mod_speed = 0.38;
+        rot_depth = 0.34;
+        diff_g1_ = 0.70;
+        diff_g2_ = 0.62;
+        bloom_diff_g_ = 0.0;
+        loop_diff_g_ = 0.48;
         hp_cut_amt_ = 0.10;
-        damp_hi_hz = 15000.0;
-        damp_lo_hz = 4600.0;
-        er_level_ = 0.04;
-        wet_out_scale_ = 0.80;
+        lc_hz = 75.0;
+        damp_hi_hz = 10500.0;
+        damp_lo_hz = 2600.0;
+        er_level_ = 0.18;
+        wet_out_scale_ = 0.50;
         break;
       case 3:  // Spring: Fender '63 / SurfyBear tank, bypassed input diffusers + dispersive chirp
-        size_scale = 0.56;
-        decay_scale = 0.82;
-        mod_ms = 0.02;
-        mod_speed = 0.40;
+        size_scale = 0.58;
+        decay_scale = 1.08;
+        mod_ms = 0.0;
+        mod_speed = 0.30;
+        rot_depth = 0.0;
         diff_g1_ = 0.0;
         diff_g2_ = 0.0;
         loop_diff_g_ = 0.0;
@@ -1437,40 +1525,59 @@ class SpaceVerb {
         hp_cut_amt_ = 0.34;
         lc_hz = 160.0;
         damp_hi_hz = 6200.0;
-        damp_lo_hz = 2600.0;
+        damp_lo_hz = 2400.0;
         er_level_ = 0.0;
-        wet_out_scale_ = 0.63;
+        wet_out_scale_ = 0.34;
         break;
-      case 4:  // Shimmer: Valhalla Shimmer inspired diffused +1 oct loop with Bright/Dark color & optical dynamics
-        size_scale = 1.80;
-        decay_scale = 1.85;
-        mod_ms = 0.55;  // Subtle, pitch-stable cathedral shimmer modulation
-        mod_speed = 0.42;
-        diff_g1_ = 0.72;
-        diff_g2_ = 0.68;
-        bloom_diff_g_ = 0.68;
-        loop_diff_g_ = 0.60;
-        hp_cut_amt_ = 0.12;
-        damp_hi_hz = shimmer_dark_ ? 4800.0 : 14500.0;
-        damp_lo_hz = shimmer_dark_ ? 1900.0 : 4800.0;
-        shimmer_amt_ = (ch > 0.0) ? (0.54 * std::pow(ch, 0.82)) : 0.0;  // 0% = pure cathedral; 55% = ~0.33
-        er_level_ = 0.03;
+      case 4:  // Shimmer: Valhalla Shimmer Bright inspired diffused +1 oct loop; Hi Cut smoothly morphs Bright -> Dark
+        size_scale = 1.72;
+        decay_scale = 1.15;
+        mod_ms = 0.0;
+        mod_speed = 0.34;
+        rot_depth = 0.48;
+        diff_g1_ = 0.74;
+        diff_g2_ = 0.70;
+        bloom_diff_g_ = 0.74;
+        loop_diff_g_ = 0.64;
+        hp_cut_amt_ = 0.14;
+        lc_hz = 115.0;
+        damp_hi_hz = 5600.0;
+        damp_lo_hz = 1900.0;
+        shimmer_amt_ = (ch > 0.0) ? (0.48 * std::pow(ch, 0.78)) : 0.0;  // 0% = pure cathedral; 55% = ~0.30
+        er_level_ = 0.01;
         wet_out_scale_ = 0.86;
         break;
-      default:  // Bloom: Golden-ratio (0.618) cascaded allpass Gaussian swell (ZERO volume ducking!)
-        size_scale = 1.68;
-        decay_scale = 1.72;
-        mod_ms = 0.18 + 0.50 * ch;  // Pitch-safe gentle motion
-        mod_speed = 0.38;
+      case 5:  // Bloom: Golden-ratio (0.618) cascaded allpass Gaussian swell (ZERO volume ducking)
+        size_scale = 1.56;
+        decay_scale = 1.12;
+        mod_ms = 0.0;
+        mod_speed = 0.30;
+        rot_depth = 0.30 + 0.28 * ch;
         diff_g1_ = 0.618 + 0.10 * ch;
         diff_g2_ = 0.618 + 0.08 * ch;
-        bloom_diff_g_ = (ch > 0.005) ? (0.42 + 0.24 * ch) : 0.0;  // Golden-ratio bell-curve build-up!
+        bloom_diff_g_ = (ch > 0.005) ? (0.42 + 0.24 * ch) : 0.0;  // Golden-ratio bell-curve build-up
         loop_diff_g_ = 0.618;
         hp_cut_amt_ = 0.10;
-        damp_hi_hz = 14800.0;
-        damp_lo_hz = 4400.0;
+        damp_hi_hz = 12400.0;
+        damp_lo_hz = 3400.0;
         er_level_ = 0.0;
-        wet_out_scale_ = 0.82;
+        wet_out_scale_ = 0.41;
+        break;
+      default:  // Cloud (mode 6): BigSky Cloud / Neunaber Wet, pitch-stable matrix motion + post-FDN chorus
+        size_scale = 1.50;
+        decay_scale = 1.12;
+        mod_ms = 0.0;
+        mod_speed = 0.28 + 0.18 * ch;
+        rot_depth = 0.32 + 0.34 * ch;
+        diff_g1_ = 0.76;
+        diff_g2_ = 0.70;
+        bloom_diff_g_ = 0.70;
+        loop_diff_g_ = 0.60;
+        hp_cut_amt_ = 0.10;
+        damp_hi_hz = 13200.0;
+        damp_lo_hz = 3600.0;
+        er_level_ = 0.03;
+        wet_out_scale_ = 0.60;
         break;
     }
 
@@ -1480,15 +1587,20 @@ class SpaceVerb {
     spring_m_ = std::clamp<size_t>(
         static_cast<size_t>(std::llround(sample_rate_ / spring_div)), 1u, kSpringBufSize - 2u);
     if (mode == 3) {
-      spring_res_c_ = BiquadCoeffs::make_peak(sample_rate_, 1280.0 + 360.0 * ch, 1.8, 1.8 + 2.8 * ch);
+      spring_res_c_ = BiquadCoeffs::make_peak(sample_rate_, 1260.0 + 340.0 * ch, 1.8, 1.4 + 2.2 * ch);
     }
-    const double shim_lp_hz = shimmer_dark_ ? 3400.0 : 8800.0;
+    // Hi Cut directly shapes the 2-pole Butterworth shimmer loop filter:
+    // Hi Cut 9-20 kHz -> silky Valhalla Shimmer Bright (<= 3.3 kHz in-loop ceiling, zero 4.5-10 kHz needles);
+    // Hi Cut 2.5-4.5 kHz -> lush vintage Dark Shimmer.
+    const double shim_lp_hz = std::clamp(hi_cut_hz * 0.36, 1200.0, 3300.0);
+    shim_lp2_c_ = BiquadCoeffs::make_lp2(sample_rate_, std::min(shim_lp_hz, sample_rate_ * 0.40));
     shim_lp_c_ = 1.0 - std::exp(-kTwoPi * std::min(shim_lp_hz, sample_rate_ * 0.42) / sample_rate_);
 
     for (size_t k = 0; k < kLfoPairs; ++k) {
       lfo_inc16_[k] = 16.0 * kTwoPi * (kLfoRates[k] * mod_speed) / sample_rate_;
     }
     mod_smp_ = (mod_ms * 0.001) * sample_rate_;
+    rot_depth_ = rot_depth;
 
     const double sr_scale = sample_rate_ / 48000.0;
     const double ap_scale = (0.72 + 0.56 * size_norm) * std::min(size_scale, 1.12) * sr_scale;
@@ -1545,11 +1657,23 @@ class SpaceVerb {
       er_tap_r_[k] = std::min(pd_max, pd_smp_r_ + std::max<size_t>(16u, off_r));
     }
 
-    // Mode-voiced internal loop damping (decoupled from post-wet Hi Cut filter so bright
-    // and ambient modes stay open and airy at default settings).
+    // Mode-voiced internal loop damping scaled proportionally per FDN delay line so all 16 lines
+    // share the same high-frequency decay rate in dB/sec (eliminates bright long-line ringing).
+    // Gently couples Hi Cut into in-loop damping so turning Hi Cut down naturally darkens decay over time.
     const double mode_lp_hz = damp_hi_hz * std::pow(damp_lo_hz / damp_hi_hz, damp_norm);
-    hc_c_ = 1.0 - std::exp(-kTwoPi * std::min(mode_lp_hz, sample_rate_ * 0.42) / sample_rate_);
-    damp_mix_ = 0.24 + 0.56 * damp_norm;
+    const double eff_lp_hz = std::min(mode_lp_hz, std::max(1400.0, hi_cut_hz * 0.95));
+    hc_c_ = 1.0 - std::exp(-kTwoPi * std::min(eff_lp_hz, sample_rate_ * 0.42) / sample_rate_);
+    damp_mix_ = 0.26 + 0.58 * damp_norm;
+    double dlen_sum = 0.0;
+    for (size_t k = 0; k < kFdnChannels; ++k) {
+      dlen_sum += dlen_[k];
+    }
+    const double dlen_avg = std::max(1.0, dlen_sum / static_cast<double>(kFdnChannels));
+    const double base_keep = std::clamp(1.0 - damp_mix_, 0.08, 1.0);
+    for (size_t k = 0; k < kFdnChannels; ++k) {
+      const double keep_c = std::pow(base_keep, dlen_[k] / dlen_avg);
+      damp_mix_ch_[k] = std::clamp(1.0 - keep_c, 0.0, 0.92);
+    }
 
     sleep_hold_ = static_cast<uint32_t>(
         std::max(std::floor(1.5 * sample_rate_), std::floor(std::min(6.0, dec_safe) * sample_rate_)));
@@ -1566,11 +1690,12 @@ class SpaceVerb {
   double hi_cut_hz_ = 9500.0;
   double character_pct_ = 55.0;
   bool use_ir_ = false;
-  int mode_ = 0;  // 0=Room, 1=Plate, 2=Cloud, 3=Spring, 4=Shimmer, 5=Bloom
+  int mode_ = 0;  // 0=Room, 1=Plate, 2=Hall, 3=Spring, 4=Shimmer, 5=Bloom, 6=Cloud
   int last_mode_ = 0;
   bool freeze_ = false;
   bool shimmer_dark_ = false;
   bool last_shimmer_dark_ = false;
+  bool duck_ = false;
 
   OnePoleSmoother enable_smoother_;
   OnePoleSmoother mix_smoother_;
@@ -1654,10 +1779,18 @@ class SpaceVerb {
   uint32_t lfo_cnt_ = 0;
   std::array<double, kLfoPairs> lfo_inc16_{};
   double mod_smp_ = 0.0;
+  double rot_depth_ = 0.0;
   std::array<double, kLfoPairs> m_sin_{};
   std::array<double, kLfoPairs> dm_sin_{};
   std::array<double, kLfoPairs> m_cos_{};
   std::array<double, kLfoPairs> dm_cos_{};
+  std::array<double, kLfoPairs> rot_c_{1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0};
+  std::array<double, kLfoPairs> drot_c_{};
+  std::array<double, kLfoPairs> rot_s_{};
+  std::array<double, kLfoPairs> drot_s_{};
+  double duck_atk_c_ = 0.003;
+  double duck_rel_c_ = 0.00013;
+  double duck_env_ = 0.0;
 
   double diff_g1_ = 0.62;
   double diff_g2_ = 0.54;
@@ -1671,6 +1804,7 @@ class SpaceVerb {
   double lc_1mc_ = 1.0;
   double hc_c_ = 0.5;
   double damp_mix_ = 0.5;
+  std::array<double, kFdnChannels> damp_mix_ch_{};
   std::array<double, kFdnChannels> hp_fdn_{};
   std::array<double, kFdnChannels> lp_fdn_{};
   double ir_lp_l_ = 0.0;
@@ -1679,6 +1813,7 @@ class SpaceVerb {
   BiquadCoeffs wet_lp_c_{};
   BiquadCoeffs wet_mud_c_{};
   BiquadCoeffs spring_res_c_{};
+  BiquadCoeffs shim_lp2_c_{};
   BiquadState wet_hp_l_{};
   BiquadState wet_hp_r_{};
   BiquadState wet_lp_l_{};
@@ -1687,6 +1822,8 @@ class SpaceVerb {
   BiquadState wet_mud_r_{};
   BiquadState spring_res_l_{};
   BiquadState spring_res_r_{};
+  BiquadState shim_lp2_l_{};
+  BiquadState shim_lp2_r_{};
 
   uint32_t sleep_cnt_ = 0;
   uint32_t sleep_hold_ = 72000;

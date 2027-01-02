@@ -548,7 +548,7 @@ bool test_factory_assets_and_presets() {
   CHECK(rt_amp::assets::factory_amp_count() == 21);
   CHECK(rt_amp::assets::factory_ir_count() == 15);
   CHECK(rt_amp::assets::factory_fuzz_count() == 3);
-  CHECK(rt_amp::assets::kMasterPresets.size() == 57);
+  CHECK(rt_amp::assets::kMasterPresets.size() == 55);
 
   const std::vector<float> di = make_guitar_di_signal(8192);
   std::vector<float> out_l(8192, 0.0f);
@@ -10924,10 +10924,10 @@ bool test_reverb_overhaul_phase_a() {
     return true;
   };
 
-  // a) All 6 DSP modes produce finite stereo audio with measurable differentiation
-  std::array<std::vector<float>, 6> l_bufs{}, r_bufs{};
-  std::array<double, 6> early_db{}, late_db{}, stereo_diff_db{};
-  for (int m = 0; m < 6; ++m) {
+  // a) All 7 DSP modes produce finite stereo audio with measurable differentiation
+  std::array<std::vector<float>, 7> l_bufs{}, r_bufs{};
+  std::array<double, 7> early_db{}, late_db{}, stereo_diff_db{};
+  for (int m = 0; m < 7; ++m) {
     CHECK(render_mode(m, 65.0, 2.2, 440.0, 2400, l_bufs[m], r_bufs[m]));
     early_db[m] = rms_db(l_bufs[m], 480, 2400);    // 10..50 ms
     late_db[m] = rms_db(l_bufs[m], 12000, 28800);  // 250..600 ms
@@ -10942,27 +10942,31 @@ bool test_reverb_overhaul_phase_a() {
     CHECK(late_db[m] > -65.0);
   }
 
-  // Shimmer (+1 oct @ 880 Hz & +5th @ 659.25 Hz) beats Room strongly in upper harmonics
+  // Shimmer (pure +1 oct @ 880 Hz, Valhalla Shimmer Bright style) beats Room strongly with zero +5th voice
   const double room_880 = goertzel_db(l_bufs[0], 12000, 24000, 880.0);
   const double shim_880 = goertzel_db(l_bufs[4], 12000, 24000, 880.0);
-  const double shim_5th = goertzel_db(l_bufs[4], 12000, 24000, 440.0 * 1.4983);
   const double room_5th = goertzel_db(l_bufs[0], 12000, 24000, 440.0 * 1.4983);
-  std::printf("    Reverb Shimmer: +1oct=%.1f dB (Room %.1f), +5th=%.1f dB (Room %.1f)\n",
-              shim_880, room_880, shim_5th, room_5th);
+  const double shim_5th = goertzel_db(l_bufs[4], 12000, 24000, 440.0 * 1.4983);
+  std::printf("    Reverb Shimmer: +1oct=%.1f dB (Room %.1f, delta %+.1f), +5th=%.1f dB (Room %.1f, delta %+.1f)\n",
+              shim_880, room_880, shim_880 - room_880, shim_5th, room_5th, shim_5th - room_5th);
   CHECK(shim_880 > room_880 + 6.0);
-  CHECK(shim_5th > room_5th + 3.0);
+  CHECK((shim_880 - room_880) > (shim_5th - room_5th) + 3.0);
+  CHECK(dsp::module_desc(dsp::ModuleType::kReverb).toggle_count == 3u);
+  CHECK(dsp::module_desc(dsp::ModuleType::kReverb).mode_count == 7u);
 
-  // Cloud has deeper/slower attack & richer tail relative to early burst than Room
+  // Hall (mode 2) is more open than Room (mode 0) and faster-onset than Cloud (mode 6)
   const double room_tail_ratio = late_db[0] - early_db[0];
-  const double cloud_tail_ratio = late_db[2] - early_db[2];
-  std::printf("    Reverb Cloud vs Room tail/early: Cloud=%.1f dB vs Room=%.1f dB (S/M=%.1f vs %.1f dB)\n",
-              cloud_tail_ratio, room_tail_ratio, stereo_diff_db[2], stereo_diff_db[0]);
-  CHECK(cloud_tail_ratio > room_tail_ratio + 3.0);
+  const double hall_tail_ratio = late_db[2] - early_db[2];
+  const double cloud_tail_ratio = late_db[6] - early_db[6];
+  std::printf("    Reverb tail/early: Room=%.1f dB, Hall=%.1f dB, Cloud=%.1f dB (S/M Cloud=%.1f vs Room=%.1f dB)\n",
+              room_tail_ratio, hall_tail_ratio, cloud_tail_ratio, stereo_diff_db[6], stereo_diff_db[0]);
+  CHECK(hall_tail_ratio > room_tail_ratio);
+  CHECK(cloud_tail_ratio > hall_tail_ratio + 3.0);
 
-  // Spring bypasses input diffusers -> crisp distinct dispersive transient energy vs Cloud
+  // Spring bypasses input diffusers -> crisp distinct dispersive transient energy vs Cloud (mode 6)
   std::vector<float> spr_l, spr_r, cld_l, cld_r;
   CHECK(render_mode(3, 85.0, 2.0, 1200.0, 64, spr_l, spr_r));
-  CHECK(render_mode(2, 85.0, 2.0, 1200.0, 64, cld_l, cld_r));
+  CHECK(render_mode(6, 85.0, 2.0, 1200.0, 64, cld_l, cld_r));
   const double spr_trans_db = rms_db(spr_l, 900, 4800);
   const double cld_trans_db = rms_db(cld_l, 900, 4800);
   std::printf("    Reverb Spring vs Cloud impulse energy [18-100ms]: Spring=%.1f dB vs Cloud=%.1f dB\n",
@@ -10975,20 +10979,19 @@ bool test_reverb_overhaul_phase_a() {
   std::printf("    Reverb Bloom swell: early=%.1f dB -> mid=%.1f dB\n", bloom_early, bloom_mid);
   CHECK(bloom_mid > bloom_early + 2.0);
 
-  // Shimmer Valhalla Dark mode rolls off shimmer highs vs Bright mode & stays bounded under hot input
+  // Shimmer Hi Cut smoothly morphs Valhalla Bright -> Dark & stays bounded under hot input
   {
-    auto render_shim = [&](bool dark, float amp, std::vector<float>& ol, std::vector<float>& or_) {
+    auto render_shim = [&](double hi_cut_hz, float amp, std::vector<float>& ol, std::vector<float>& or_) {
       dsp::SpaceVerb rv;
       rv.prepare(kSr);
       rv.set_enabled(true);
       rv.set_use_custom_ir(false);
       rv.set_mode(4);
-      rv.set_shimmer_dark(dark);
       rv.set_mix_pct(100.0);
       rv.set_decay_sec(4.5);
       rv.set_size_pct(75.0);
       rv.set_character_pct(85.0);
-      rv.set_hi_cut_hz(14000.0);
+      rv.set_hi_cut_hz(hi_cut_hz);
       rv.snap_targets();
       std::vector<float> in(kTotal, 0.0f);
       for (size_t i = 0; i < 6000; ++i) {
@@ -11000,22 +11003,22 @@ bool test_reverb_overhaul_phase_a() {
       rv.process(in.data(), in.data(), ol.data(), or_.data(), kTotal);
     };
     std::vector<float> bl, br, dl, dr;
-    render_shim(false, 0.9f, bl, br);
-    render_shim(true, 0.9f, dl, dr);
-    const double bright_hf = goertzel_db(bl, 12000, 24000, 5200.0);
-    const double dark_hf = goertzel_db(dl, 12000, 24000, 5200.0);
+    render_shim(14000.0, 0.9f, bl, br);
+    render_shim(3200.0, 0.9f, dl, dr);
+    const double bright_hf = goertzel_db(bl, 12000, 24000, 3000.0);
+    const double dark_hf = goertzel_db(dl, 12000, 24000, 3000.0);
     float pk_hot = 0.0f;
     for (float x : bl) {
       CHECK(std::isfinite(x));
       pk_hot = std::max(pk_hot, std::abs(x));
     }
-    std::printf("    Reverb Shimmer Bright vs Dark @5.2kHz: Bright=%.1f dB, Dark=%.1f dB | hot peak=%.3f\n",
+    std::printf("    Reverb Shimmer HiCut Bright vs Dark @3.0kHz: Bright=%.1f dB, Dark=%.1f dB | hot peak=%.3f\n",
                 bright_hf, dark_hf, pk_hot);
     CHECK(bright_hf > dark_hf + 3.0);
     CHECK(pk_hot < 1.8f);
   }
 
-  // b) Legacy migration: mode 7 -> seg=1, mode=0; mode 6 -> mode=5
+  // b) Legacy migration: mode 7 -> seg=1, mode=0; mode 6 stays mode=6 (Cloud)
   {
     dsp::ChainSlotState s7 = dsp::make_default_slot(dsp::ModuleType::kReverb, 1, 0, true);
     s7.mode = 7;
@@ -11027,7 +11030,7 @@ bool test_reverb_overhaul_phase_a() {
     s6.mode = 6;
     s6.seg = 0;
     dsp::migrate_legacy_reverb_slot(s6);
-    CHECK(s6.seg == 0 && s6.mode == 5);
+    CHECK(s6.seg == 0 && s6.mode == 6);
   }
 
   // c) seg == 1 (IR) routes through convolution IR even when mode == 0
@@ -11169,7 +11172,7 @@ bool test_delay_overhaul_phase_b() {
     CHECK(dig_db > ana_db + 6.0);
   }
 
-  // 5. Reverse (mode 4): produces finite reversed-envelope audio distinct from Digital
+  // 5. Reverse (mode 4): produces finite reversed-envelope audio AND stays strictly bounded at 95% feedback
   {
     const size_t n = 48000;
     std::vector<float> in(n, 0.0f), rev_l(n), rev_r(n);
@@ -11189,6 +11192,26 @@ bool test_delay_overhaul_phase_b() {
     d.process(in.data(), in.data(), rev_l.data(), rev_r.data(), static_cast<uint32_t>(n));
     CHECK(all_finite(rev_l) && all_finite(rev_r));
     CHECK(rms_db(rev_l, 8000, 32000) > -40.0);
+
+    // High-feedback (95%) stability regression: Reverse must decay and NEVER run away
+    const size_t n_hi = 384000;  // 8s
+    std::vector<float> hi_in(n_hi, 0.0f), hl(n_hi), hr(n_hi);
+    for (size_t i = 0; i < 24000; ++i) {
+      hi_in[i] = static_cast<float>(0.35 * std::sin(2.0 * rt_amp::dsp::kPi * 330.0 * static_cast<double>(i) / kSr));
+    }
+    d.reset();
+    d.set_time_ms(300.0);
+    d.set_feedback_pct(95.0);
+    d.snap_targets();
+    d.process(hi_in.data(), hi_in.data(), hl.data(), hr.data(), static_cast<uint32_t>(n_hi));
+    CHECK(all_finite(hl) && all_finite(hr));
+    float hi_pk = 0.0f;
+    for (float x : hl) hi_pk = std::max(hi_pk, std::abs(x));
+    const double early_r = rms_db(hl, 48000, 96000);
+    const double late_r = rms_db(hl, 288000, 384000);
+    std::printf("    Reverse FB=95%% stability: pk=%.3f, 1-2s=%.1f dB, 6-8s=%.1f dB\n", hi_pk, early_r, late_r);
+    CHECK(hi_pk < 1.5f);
+    CHECK(late_r < early_r - 1.5);
   }
 
   // 6. Global Duck toggle works identically on Digital (0) and Tape (1)
@@ -11302,7 +11325,7 @@ bool test_delay_overhaul_phase_b() {
       pk1_l = std::max(pk1_l, std::abs(ol[i]));
       pk1_r = std::max(pk1_r, std::abs(or_[i]));
     }
-    // Repeat 2 around sample 9700: Right carries echo at ~40% of Repeat 1
+    // Repeat 2 around sample 9700: Right carries balanced stereo Ping-Pong bounce (~56% of Repeat 1 at 40% FB)
     float pk2_r = 0.0f;
     for (size_t i = 9500; i < 9900; ++i) {
       pk2_r = std::max(pk2_r, std::abs(or_[i]));
@@ -11310,10 +11333,58 @@ bool test_delay_overhaul_phase_b() {
     CHECK(pk1_l > 0.25f);
     CHECK(pk1_r < 1.0e-5f);
     const double ratio = static_cast<double>(pk2_r) / static_cast<double>(pk1_l);
-    CHECK(ratio > 0.34 && ratio < 0.45);
+    CHECK(ratio > 0.48 && ratio < 0.64);
   }
 
-  std::printf("  [PASS] Phase B Delay Overhaul (5 distinct modes, Dual Tap grid lock, zero L/R flam, clean Ping-Pong, Analog darkness, calibrated Duck)\n");
+  // Dual Tap independent Time L / Time R (free ms AND independent Sync L/R divisions)
+  {
+    const size_t n = 36000;
+    std::vector<float> in(n, 0.0f), ol(n, 0.0f), or_(n, 0.0f);
+    in[100] = 0.8f;
+    rt_amp::dsp::StereoDelay d;
+    d.prepare(kSr);
+    d.set_enabled(true);
+    d.set_mode(3);
+    d.set_sync(0);
+    d.set_time_ms(120.0);    // 5760 smp -> peak at 5860
+    d.set_time_r_ms(210.0);  // 10080 smp -> peak at 10180
+    d.set_feedback_pct(25.0);
+    d.set_mix_pct(100.0);
+    d.set_mod_pct(0.0);
+    d.set_ping_pong(false);
+    d.set_low_cut_hz(20.0);
+    d.set_hi_cut_hz(20000.0);
+    d.snap_targets();
+    d.process(in.data(), in.data(), ol.data(), or_.data(), static_cast<uint32_t>(n));
+    size_t pk_l_idx = 0, pk_r_idx = 0;
+    float pk_l = 0.0f, pk_r = 0.0f;
+    for (size_t i = 200; i < 14000; ++i) {
+      if (std::abs(ol[i]) > pk_l) { pk_l = std::abs(ol[i]); pk_l_idx = i; }
+      if (std::abs(or_[i]) > pk_r) { pk_r = std::abs(or_[i]); pk_r_idx = i; }
+    }
+    CHECK(pk_l > 0.3f && pk_r > 0.3f);
+    CHECK(std::abs(static_cast<int>(pk_l_idx) - 5860) < 25);
+    CHECK(std::abs(static_cast<int>(pk_r_idx) - 10180) < 25);
+
+    // Sync L = 1/4 (id=5 -> 500ms @ 120 BPM = 24000 smp), Sync R = 1/8T (id=3 -> 166.7ms = 8000 smp)
+    d.reset();
+    d.set_host_bpm(120.0);
+    d.set_sync(5);
+    d.set_sync_r(3);
+    d.snap_targets();
+    d.process(in.data(), in.data(), ol.data(), or_.data(), static_cast<uint32_t>(n));
+    size_t spk_l = 0, spk_r = 0;
+    float sv_l = 0.0f, sv_r = 0.0f;
+    for (size_t i = 200; i < n; ++i) {
+      if (std::abs(ol[i]) > sv_l) { sv_l = std::abs(ol[i]); spk_l = i; }
+      if (std::abs(or_[i]) > sv_r) { sv_r = std::abs(or_[i]); spk_r = i; }
+    }
+    CHECK(sv_l > 0.3f && sv_r > 0.3f);
+    CHECK(std::abs(static_cast<int>(spk_l) - 24100) < 30);
+    CHECK(std::abs(static_cast<int>(spk_r) - 8100) < 30);
+  }
+
+  std::printf("  [PASS] Phase B Delay Overhaul (5 distinct modes, Dual Tap independent L/R time & sync, zero L/R flam, clean Ping-Pong, Analog darkness, calibrated Duck)\n");
   return true;
 }
 
@@ -11724,6 +11795,183 @@ bool test_cab_level_t3k_cache_and_folders() {
   return true;
 }
 
+bool test_cab_neutral_defaults_and_preset_dedup() {
+  using namespace rt_amp;
+  using namespace rt_amp::assets;
+  using namespace rt_amp::dsp;
+  namespace fs = std::filesystem;
+
+  // 1) Cab defaults must be neutral: Low Cut = 20 Hz (Off), Hi Cut = 20 kHz (Off), Room = 0%
+  const auto& cab_desc = module_desc(ModuleType::kCab);
+  CHECK(std::abs(cab_desc.params[slot_param::kCabLowCutHz].default_val - 20.0) < 1e-6);
+  CHECK(std::abs(cab_desc.params[slot_param::kCabHiCutHz].default_val - 20000.0) < 1e-6);
+  CHECK(std::abs(cab_desc.params[slot_param::kCabRoom].default_val - 0.0) < 1e-6);
+
+  bool saw_lc = false, saw_hc = false, saw_rm = false;
+  for (size_t i = 0; i < kParamCount; ++i) {
+    if (kParamDescs[i].id == kParamCabLowCutHz) {
+      CHECK(std::abs(kParamDescs[i].default_val - 20.0) < 1e-6);
+      saw_lc = true;
+    } else if (kParamDescs[i].id == kParamCabHiCutHz) {
+      CHECK(std::abs(kParamDescs[i].default_val - 20000.0) < 1e-6);
+      saw_hc = true;
+    } else if (kParamDescs[i].id == kParamCabRoom) {
+      CHECK(std::abs(kParamDescs[i].default_val - 0.0) < 1e-6);
+      saw_rm = true;
+    }
+  }
+  CHECK(saw_lc && saw_hc && saw_rm);
+
+  // 2) PresetManager deduplication & persistent community_rig_id tracking
+  std::error_code ec;
+  const fs::path base =
+      fs::temp_directory_path(ec) / "rt_amp_test_preset_dedup_sandbox";
+  fs::remove_all(base, ec);
+  fs::create_directories(base, ec);
+
+  {
+    PresetManager pm;
+    pm.set_root_dir_override(base);
+
+    nlohmann::json state_a = {
+        {"version", 3},
+        {"params", {{"21", 62.0}, {"42", 20.0}, {"43", 20000.0}, {"48", 0.0}}},
+        {"active_preset_name", "Colin 5150"},
+        {"preset_meta", {{"community_rig_id", "rig_colin_5150"}}},
+    };
+    std::string id_a, err;
+    CHECK(pm.save_user_preset("Distortion", "Colin 5150", "high", state_a, id_a, err, false));
+    CHECK(!id_a.empty());
+
+    // Fresh PresetManager instance (simulating app restart) must recover community_rig_id
+    PresetManager pm2;
+    pm2.set_root_dir_override(base);
+    const auto saved_ids = pm2.saved_community_rig_ids();
+    CHECK(saved_ids.size() == 1u && saved_ids[0] == "rig_colin_5150");
+
+    // Same community_rig_id matches immediately
+    const auto* match_by_id = pm2.find_identical_user_preset(nlohmann::json::object(), "rig_colin_5150");
+    CHECK(match_by_id != nullptr && match_by_id->id == id_a);
+
+    // Same tone content with different volatile metadata (and no community_rig_id) also matches
+    nlohmann::json state_same_content = {
+        {"version", 3},
+        {"params", {{"21", 62.0}, {"42", 20.0}, {"43", 20000.0}, {"48", 0.0}}},
+        {"active_preset_name", "Colin 5150 Reimport"},
+        {"preset_dirty", true},
+    };
+    const auto* match_by_content = pm2.find_identical_user_preset(state_same_content);
+    CHECK(match_by_content != nullptr && match_by_content->id == id_a);
+
+    // Different tone parameter must NOT match
+    nlohmann::json state_diff = state_same_content;
+    state_diff["params"]["21"] = 75.0;
+    CHECK(pm2.find_identical_user_preset(state_diff) == nullptr);
+  }
+
+  fs::remove_all(base, ec);
+  std::printf("  [PASS] Cab neutral defaults (Low/Hi Cut Off, Room 0%%) & PresetManager deduplication\n");
+  return true;
+}
+
+bool test_spaceverb_septima_upgrades() {
+  std::printf("[Test] SpaceVerb upgrades: Tail-only Ducker, Orthogonal Matrix Rotation, Proportional Damping...\n");
+  constexpr double kSr = 48000.0;
+  constexpr uint32_t kN = 48000;  // 1.0 s
+
+  // 1. Tail-only Ducker: loud guitar tone ducks wet tail during playing, then blooms on silence
+  auto run_verb = [&](bool duck) {
+    rt_amp::dsp::SpaceVerb v;
+    v.prepare(kSr);
+    v.set_enabled(true);
+    v.set_mode(1);  // Plate
+    v.set_mix_pct(100.0);
+    v.set_decay_sec(4.0);
+    v.set_size_pct(65.0);
+    v.set_damp_pct(40.0);
+    v.set_duck(duck);
+    v.snap_targets();
+
+    std::vector<float> in_l(kN * 2, 0.0f), in_r(kN * 2, 0.0f);
+    std::vector<float> out_l(kN * 2, 0.0f), out_r(kN * 2, 0.0f);
+    // First 0.8s: sustained loud playing (-10 dBFS); next 1.2s: silence to let tail bloom
+    for (uint32_t i = 0; i < 38400; ++i) {
+      const float s = 0.32f * std::sin(2.0f * 3.14159265f * 330.0f * static_cast<float>(i) / static_cast<float>(kSr));
+      in_l[i] = s;
+      in_r[i] = s;
+    }
+    v.process(in_l.data(), in_r.data(), out_l.data(), out_r.data(), kN * 2);
+
+    auto rms_range = [&](uint32_t a, uint32_t b) {
+      double acc = 0.0;
+      for (uint32_t i = a; i < b; ++i) {
+        acc += 0.5 * (static_cast<double>(out_l[i]) * out_l[i] +
+                      static_cast<double>(out_r[i]) * out_r[i]);
+      }
+      return std::sqrt(acc / std::max(1u, b - a));
+    };
+    return std::pair<double, double>{rms_range(12000, 36000), rms_range(52000, 76000)};
+  };
+
+  const auto [play_noduck, tail_noduck] = run_verb(false);
+  const auto [play_duck, tail_duck] = run_verb(true);
+  const double play_db = 20.0 * std::log10((play_duck + 1e-9) / (play_noduck + 1e-9));
+  const double tail_db = 20.0 * std::log10((tail_duck + 1e-9) / (tail_noduck + 1e-9));
+  std::printf("    SpaceVerb Duck: during_play=%.1f dB, after_release=%.1f dB\n", play_db, tail_db);
+  if (!(play_db < -4.5 && play_db > -12.5)) {
+    std::printf("  [FAIL] SpaceVerb Duck attenuation during playing out of range: %.2f dB\n", play_db);
+    return false;
+  }
+  if (!(tail_db > -1.5)) {
+    std::printf("  [FAIL] SpaceVerb Duck did not release cleanly after playing stopped: %.2f dB\n", tail_db);
+    return false;
+  }
+
+  // 2. Orthogonal Givens Matrix Rotation + Proportional Damping: Freeze stays bounded & steady across 4s
+  {
+    rt_amp::dsp::SpaceVerb v;
+    v.prepare(kSr);
+    v.set_enabled(true);
+    v.set_mode(6);  // Cloud
+    v.set_mix_pct(100.0);
+    v.set_decay_sec(3.0);
+    v.set_character_pct(80.0);
+    v.snap_targets();
+
+    std::vector<float> in_l(4800, 0.0f), in_r(4800, 0.0f), out_l(4800, 0.0f), out_r(4800, 0.0f);
+    for (uint32_t i = 0; i < 4800; ++i) {
+      const float s = 0.25f * std::sin(2.0f * 3.14159265f * 440.0f * static_cast<float>(i) / static_cast<float>(kSr));
+      in_l[i] = s;
+      in_r[i] = s;
+    }
+    v.process(in_l.data(), in_r.data(), out_l.data(), out_r.data(), 4800);
+    v.set_freeze(true);
+
+    std::vector<float> z_l(kN * 4, 0.0f), z_r(kN * 4, 0.0f), f_l(kN * 4, 0.0f), f_r(kN * 4, 0.0f);
+    v.process(z_l.data(), z_r.data(), f_l.data(), f_r.data(), kN * 4);
+    double pk = 0.0;
+    double e1 = 0.0, e2 = 0.0;
+    for (uint32_t i = 0; i < kN * 4; ++i) {
+      if (!std::isfinite(f_l[i]) || !std::isfinite(f_r[i])) {
+        std::printf("  [FAIL] SpaceVerb Freeze non-finite sample at %u\n", i);
+        return false;
+      }
+      pk = std::max(pk, static_cast<double>(std::max(std::abs(f_l[i]), std::abs(f_r[i]))));
+      if (i >= kN && i < kN * 2) e1 += f_l[i] * f_l[i] + f_r[i] * f_r[i];
+      if (i >= kN * 3 && i < kN * 4) e2 += f_l[i] * f_l[i] + f_r[i] * f_r[i];
+    }
+    const double drift_db = 10.0 * std::log10((e2 + 1e-12) / (e1 + 1e-12));
+    std::printf("    SpaceVerb Matrix-Rot Freeze: peak=%.3f, 2s-drift=%.2f dB\n", pk, drift_db);
+    if (!(pk < 2.0 && std::abs(drift_db) < 1.5)) {
+      std::printf("  [FAIL] SpaceVerb Matrix-Rot Freeze energy drift too large: pk=%.3f, drift=%.2f dB\n", pk, drift_db);
+      return false;
+    }
+  }
+
+  std::printf("  [PASS] SpaceVerb Tail-only Ducker, Orthogonal Matrix Rotation & Proportional Damping\n");
+  return true;
+}
+
 int main() {
   std::setvbuf(stdout, nullptr, _IONBF, 0);
   std::setvbuf(stderr, nullptr, _IONBF, 0);
@@ -11796,6 +12044,8 @@ int main() {
   if (!test_r4_tuner_feedback_midi_regressions()) return 1;
   if (!test_rotary_phase_c()) return 1;
   if (!test_cab_level_t3k_cache_and_folders()) return 1;
+  if (!test_cab_neutral_defaults_and_preset_dedup()) return 1;
+  if (!test_spaceverb_septima_upgrades()) return 1;
 
   std::printf("ALL V2 C++ DSP, ASSET & GUI CONTRACT TESTS PASSED!\n");
   return 0;

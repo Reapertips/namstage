@@ -15,6 +15,7 @@ struct PresetEntry {
   std::string folder;
   std::string tag;
   std::string subtitle;
+  std::string community_rig_id;
   bool is_factory = false;
   bool is_favorite = false;
   int factory_index = -1;
@@ -36,6 +37,10 @@ class PresetManager {
 
   const PresetEntry* find_by_id(const std::string& id) const;
   const PresetEntry* find_by_name_and_folder(const std::string& name, const std::string& folder) const;
+  const PresetEntry* find_by_community_rig_id(const std::string& rig_id) const;
+  const PresetEntry* find_identical_user_preset(const nlohmann::json& state_json,
+                                                const std::string& community_rig_id = {}) const;
+  std::vector<std::string> saved_community_rig_ids() const;
 
   bool is_favorite(const std::string& id) const;
   bool toggle_favorite(const std::string& id);

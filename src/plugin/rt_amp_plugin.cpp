@@ -227,10 +227,7 @@ const char* comp_model_label(int idx) noexcept {
 }
 
 const char* reverb_mode_label(int idx) noexcept {
-  if (idx >= 6) {
-    return assets::kReverbModeNames[5];
-  }
-  const size_t i = static_cast<size_t>(std::clamp(idx, 0, 5));
+  const size_t i = static_cast<size_t>(std::clamp(idx, 0, 6));
   return assets::kReverbModeNames[i];
 }
 
@@ -283,6 +280,7 @@ class RtAmpPlugin final : public ui::UiHostBridge {
     delay_preset_id_ = p0.delay_preset_id;
     reverb_preset_id_ = p0.reverb_preset_id;
     sync_preset_indices_locked();
+    sync_comm_saved_ids_from_presets();
 
     loaded_amp_idx_ = assets::kDefaultAmpIndex;
     loaded_cab_a_idx_ = assets::kDefaultCabAIndex;
@@ -2598,7 +2596,7 @@ class RtAmpPlugin final : public ui::UiHostBridge {
     const auto& desc = dsp::module_desc(s.type);
     const int max_m = (s.type == dsp::ModuleType::kDrive) ? 8
                       : ((s.type == dsp::ModuleType::kFuzz) ? 7
-                         : (s.type == dsp::ModuleType::kReverb ? 5
+                         : (s.type == dsp::ModuleType::kReverb ? 6
                             : std::max(0, static_cast<int>(desc.mode_count) - 1)));
     if (s.type == dsp::ModuleType::kReverb && mode >= 7) {
       s.seg = 1;
@@ -2924,6 +2922,7 @@ class RtAmpPlugin final : public ui::UiHostBridge {
     if (!trashed_via_gui && !preset_manager_.delete_user_preset(preset_id, out_error)) {
       return false;
     }
+    sync_comm_saved_ids_from_presets();
     midi_map_.clear_preset(preset_id);
     if (was_active) {
       std::string next_id;
@@ -3280,8 +3279,9 @@ class RtAmpPlugin final : public ui::UiHostBridge {
 
     set_param_atomic(kParamCabEnable, 1.0);
     set_param_atomic(kParamCabBlend, 35.0);
-    set_param_atomic(kParamCabLowCutHz, 80.0);
-    set_param_atomic(kParamCabHiCutHz, 13000.0);
+    set_param_atomic(kParamCabLowCutHz, 20.0);
+    set_param_atomic(kParamCabHiCutHz, 20000.0);
+    set_param_atomic(kParamCabRoom, 0.0);
     set_param_atomic(kParamCabPhaseB, 0.0);
     set_param_atomic(kParamCabAIr, static_cast<double>(cab_i));
     set_param_atomic(kParamCabBIr, static_cast<double>(cab_i));
@@ -3426,6 +3426,7 @@ class RtAmpPlugin final : public ui::UiHostBridge {
       }
       if (presets_changed) {
         sync_preset_indices_locked();
+        sync_comm_saved_ids_from_presets();
       refresh_missing_asset_paths_locked();
       }
     }
@@ -7013,9 +7014,20 @@ class RtAmpPlugin final : public ui::UiHostBridge {
                          std::vector<std::string>& out_missing_plugins,
                          std::string& out_preset_name,
                          std::string& out_error) override {
+    return import_rig_bundle_impl(bundle_path, {}, out_missing_plugins, out_preset_name, out_error,
+                                  nullptr);
+  }
+
+  bool import_rig_bundle_impl(const std::string& bundle_path,
+                              const std::string& community_rig_id,
+                              std::vector<std::string>& out_missing_plugins,
+                              std::string& out_preset_name,
+                              std::string& out_error,
+                              bool* out_already_existed) {
     out_missing_plugins.clear();
     out_preset_name.clear();
     out_error.clear();
+    if (out_already_existed) *out_already_existed = false;
     if (bundle_path.empty()) {
       out_error = "Bundle path is empty.";
       return false;
@@ -7032,23 +7044,43 @@ class RtAmpPlugin final : public ui::UiHostBridge {
       return false;
     }
 
-    const std::string target_folder =
+    std::string target_folder =
         res.preset_json.value("active_preset_folder", std::string("Clean"));
     const std::string pname_base =
         res.preset_name.empty() ? std::filesystem::path(bundle_path).stem().string()
                                 : res.preset_name;
-    const std::string pname = preset_manager_.unique_preset_name(target_folder, pname_base);
-    const std::string ptag = res.preset_json.value("active_preset_tag", std::string{});
+    std::string pname;
     std::string new_id;
-    std::string save_err;
-    if (!preset_manager_.save_user_preset(target_folder, pname, ptag, res.preset_json, new_id,
-                                          save_err, /*allow_overwrite=*/false)) {
-      new_id.clear();
-    } else {
+    const auto* existing =
+        preset_manager_.find_identical_user_preset(res.preset_json, community_rig_id);
+    if (existing != nullptr) {
+      if (out_already_existed) *out_already_existed = true;
+      new_id = existing->id;
+      pname = existing->name;
+      target_folder = existing->folder;
       res.preset_json["active_preset_id"] = new_id;
       res.preset_json["active_preset_folder"] = target_folder;
       res.preset_json["active_preset_name"] = pname;
       res.preset_json["preset_dirty"] = false;
+    } else {
+      pname = preset_manager_.unique_preset_name(target_folder, pname_base);
+      const std::string ptag = res.preset_json.value("active_preset_tag", std::string{});
+      if (!community_rig_id.empty()) {
+        if (!res.preset_json.contains("preset_meta") || !res.preset_json["preset_meta"].is_object()) {
+          res.preset_json["preset_meta"] = nlohmann::json::object();
+        }
+        res.preset_json["preset_meta"]["community_rig_id"] = community_rig_id;
+      }
+      std::string save_err;
+      if (!preset_manager_.save_user_preset(target_folder, pname, ptag, res.preset_json, new_id,
+                                            save_err, /*allow_overwrite=*/false)) {
+        new_id.clear();
+      } else {
+        res.preset_json["active_preset_id"] = new_id;
+        res.preset_json["active_preset_folder"] = target_folder;
+        res.preset_json["active_preset_name"] = pname;
+        res.preset_json["preset_dirty"] = false;
+      }
     }
 
     if (!apply_state_json(res.preset_json, /*respect_locks=*/false, /*from_preset_load=*/true,
@@ -13217,10 +13249,16 @@ class RtAmpPlugin final : public ui::UiHostBridge {
     s.asset_idx_b = obj.value("asset_idx_b", s.asset_idx_b);
     const auto& desc = dsp::module_desc(t);
     bool eq_had_chug = false;
+    bool delay_had_time_r = false;
+    bool delay_had_sync_r = false;
     if (obj.contains("params") && obj["params"].is_object()) {
       const auto& po = obj["params"];
       if (t == dsp::ModuleType::kEq && po.contains("chug") && po["chug"].is_number()) {
         eq_had_chug = true;
+      }
+      if (t == dsp::ModuleType::kDelay) {
+        delay_had_time_r = po.contains("timeR") && po["timeR"].is_number();
+        delay_had_sync_r = po.contains("syncDivR") && po["syncDivR"].is_number();
       }
       for (uint8_t i = 0; i < desc.total_param_count && i < dsp::kMaxSlotParams; ++i) {
         if (po.contains(desc.params[i].key) && po[desc.params[i].key].is_number()) {
@@ -13231,6 +13269,21 @@ class RtAmpPlugin final : public ui::UiHostBridge {
         }
       }
     }
+    if (t == dsp::ModuleType::kDelay) {
+      if (!delay_had_time_r) {
+        s.params[dsp::slot_param::kDelayTimeRMs] =
+            std::clamp(s.params[dsp::slot_param::kDelayTimeMs] * 0.75, 40.0, 2000.0);
+      }
+      if (!delay_had_sync_r) {
+        const int sv = static_cast<int>(std::floor(s.params[dsp::slot_param::kDelaySyncDiv] + 0.5));
+        int partner = 4;  // Default partner: 1/8D
+        if (sv == 4) partner = 2;       // 1/8D -> 1/8
+        else if (sv == 6) partner = 5;  // 1/4D -> 1/4
+        else if (sv == 9) partner = 1;  // 1/16D -> 1/16
+        else if (sv == 12) partner = 7; // 1/2D -> 1/2
+        s.params[dsp::slot_param::kDelaySyncDivR] = static_cast<double>(partner);
+      }
+    }
     if (t == dsp::ModuleType::kEq && !eq_had_chug && s.seg > 0) {
       s.params[dsp::slot_param::kEqChugAmount] = (s.seg >= 2) ? 55.0 : 30.0;
       s.seg = 0;
@@ -13238,15 +13291,10 @@ class RtAmpPlugin final : public ui::UiHostBridge {
     bool cab_had_b_toggle = false;
     if (obj.contains("toggles") && obj["toggles"].is_array()) {
       const auto& tarr = obj["toggles"];
-      if (t == dsp::ModuleType::kReverb && tarr.size() >= 3) {
-        if (tarr[0].is_boolean()) s.toggles[0] = tarr[0].get<bool>();
-        if (tarr[2].is_boolean()) s.toggles[1] = tarr[2].get<bool>();
-      } else {
-        for (size_t i = 0; i < tarr.size() && i < dsp::kMaxSlotToggles; ++i) {
-          if (tarr[i].is_boolean()) {
-            s.toggles[i] = tarr[i].get<bool>();
-            if (t == dsp::ModuleType::kCab && i == 2) cab_had_b_toggle = true;
-          }
+      for (size_t i = 0; i < tarr.size() && i < dsp::kMaxSlotToggles; ++i) {
+        if (tarr[i].is_boolean()) {
+          s.toggles[i] = tarr[i].get<bool>();
+          if (t == dsp::ModuleType::kCab && i == 2) cab_had_b_toggle = true;
         }
       }
     }
@@ -13577,11 +13625,9 @@ class RtAmpPlugin final : public ui::UiHostBridge {
         if (ss.mode == 7) {
           ss.seg = 1;
           ss.mode = 0;
-        } else if (ss.mode == 6) {
-          ss.mode = 5;
         }
         ss.seg = std::clamp(ss.seg, 0, 1);
-        ss.mode = std::clamp(ss.mode, 0, 5);
+        ss.mode = std::clamp(ss.mode, 0, 6);
       }
       ss.asset_idx = js.value("asset_idx", 0);
       ss.asset_idx_b = js.value("asset_idx_b", 0);
@@ -13591,13 +13637,8 @@ class RtAmpPlugin final : public ui::UiHostBridge {
       ss.color_idx = static_cast<uint8_t>(std::clamp(js.value("color_idx", 0), 0, 6));
       if (js.contains("toggles") && js["toggles"].is_array()) {
         const auto& tarr = js["toggles"];
-        if (ss.type == static_cast<uint8_t>(dsp::ModuleType::kReverb) && tarr.size() >= 3) {
-          if (tarr[0].is_boolean()) ss.toggles[0] = tarr[0].get<bool>();
-          if (tarr[2].is_boolean()) ss.toggles[1] = tarr[2].get<bool>();
-        } else {
-          for (size_t ti = 0; ti < tarr.size() && ti < dsp::kMaxSlotToggles; ++ti) {
-            if (tarr[ti].is_boolean()) ss.toggles[ti] = tarr[ti].get<bool>();
-          }
+        for (size_t ti = 0; ti < tarr.size() && ti < dsp::kMaxSlotToggles; ++ti) {
+          if (tarr[ti].is_boolean()) ss.toggles[ti] = tarr[ti].get<bool>();
         }
       }
       if (js.contains("params") && js["params"].is_array()) {
@@ -13606,6 +13647,21 @@ class RtAmpPlugin final : public ui::UiHostBridge {
             const double v = js["params"][pi].get<double>();
             if (std::isfinite(v)) ss.params[pi] = v;
           }
+        }
+      }
+      if (ss.type == static_cast<uint8_t>(dsp::ModuleType::kDelay)) {
+        if (ss.params[dsp::slot_param::kDelayTimeRMs] < 40.0) {
+          ss.params[dsp::slot_param::kDelayTimeRMs] =
+              std::clamp(ss.params[dsp::slot_param::kDelayTimeMs] * 0.75, 40.0, 2000.0);
+        }
+        if (ss.params[dsp::slot_param::kDelaySyncDivR] < 1.0) {
+          const int sv = static_cast<int>(std::floor(ss.params[dsp::slot_param::kDelaySyncDiv] + 0.5));
+          int partner = 4;
+          if (sv == 4) partner = 2;
+          else if (sv == 6) partner = 5;
+          else if (sv == 9) partner = 1;
+          else if (sv == 12) partner = 7;
+          ss.params[dsp::slot_param::kDelaySyncDivR] = static_cast<double>(partner);
         }
       }
       out_slots.push_back(std::move(ss));
@@ -15958,6 +16014,12 @@ class RtAmpPlugin final : public ui::UiHostBridge {
     return user_asset_library_.root_dir() / "community_cache" / "avatars";
   }
 
+  void sync_comm_saved_ids_from_presets() {
+    auto saved = preset_manager_.saved_community_rig_ids();
+    std::lock_guard<std::mutex> lk(comm_mutex_);
+    comm_saved_ids_ = std::move(saved);
+  }
+
   void clear_community_audition_state() {
     std::lock_guard<std::mutex> lk(comm_mutex_);
     comm_auditioning_ = false;
@@ -16464,22 +16526,26 @@ class RtAmpPlugin final : public ui::UiHostBridge {
       std::vector<std::string> missing;
       std::string pname;
       std::string err;
-      const bool ok = import_rig_bundle(pending->bundle_path, missing, pname, err);
+      bool already_existed = false;
+      const bool ok = import_rig_bundle_impl(pending->bundle_path, pending->rig.id, missing, pname,
+                                             err, &already_existed);
       std::filesystem::remove(pending->bundle_path, ec);
       {
         std::lock_guard<std::mutex> lk(comm_mutex_);
         if (ok) {
-          if (std::find(comm_saved_ids_.begin(), comm_saved_ids_.end(), pending->rig.id) ==
-              comm_saved_ids_.end()) {
+          if (!pending->rig.id.empty() &&
+              std::find(comm_saved_ids_.begin(), comm_saved_ids_.end(), pending->rig.id) ==
+                  comm_saved_ids_.end()) {
             comm_saved_ids_.push_back(pending->rig.id);
           }
-          comm_toast_ = "Imported private rig \xC2\xB7 " +
+          comm_toast_ = (already_existed ? "Already in Presets \xC2\xB7 "
+                                         : "Imported private rig \xC2\xB7 ") +
                         (pname.empty() ? pending->rig.title : pname);
         } else {
           comm_error_ = err.empty() ? "Could not import private rig bundle" : err;
         }
       }
-      if (ok && !pending->rig.id.empty()) {
+      if (ok && !already_existed && !pending->rig.id.empty()) {
         const std::string rid = pending->rig.id;
         uint64_t auth_gen = 0;
         {
@@ -16654,19 +16720,36 @@ class RtAmpPlugin final : public ui::UiHostBridge {
         saving_live_audition =
             comm_auditioning_ && !rig.id.empty() && comm_audition_rig_id_ == rig.id;
       }
-      const nlohmann::json save_json =
+      nlohmann::json save_json =
           saving_live_audition ? serialize_state_to_json() : resolved_json;
       const std::string folder = assets::CommunityClient::category_to_folder(rig.category);
-      const std::string unique_title = preset_manager_.unique_preset_name(folder, rig.title);
       std::string new_id;
-      std::string err;
-      if (!preset_manager_.save_user_preset(folder, unique_title, {}, save_json, new_id, err,
-                                            /*allow_overwrite=*/false)) {
-        std::lock_guard<std::mutex> lk(comm_mutex_);
-        comm_error_ = err.empty() ? "Could not save preset." : err;
-        comm_toast_ = comm_error_;
-        request_ui_redraw();
-        return;
+      std::string saved_name;
+      std::string saved_folder = folder;
+      bool already_existed = false;
+      if (const auto* existing = preset_manager_.find_identical_user_preset(save_json, rig.id)) {
+        already_existed = true;
+        new_id = existing->id;
+        saved_name = existing->name;
+        saved_folder = existing->folder;
+      } else {
+        if (!rig.id.empty()) {
+          if (!save_json.contains("preset_meta") || !save_json["preset_meta"].is_object()) {
+            save_json["preset_meta"] = nlohmann::json::object();
+          }
+          save_json["preset_meta"]["community_rig_id"] = rig.id;
+        }
+        const std::string unique_title = preset_manager_.unique_preset_name(folder, rig.title);
+        std::string err;
+        if (!preset_manager_.save_user_preset(folder, unique_title, {}, save_json, new_id, err,
+                                              /*allow_overwrite=*/false)) {
+          std::lock_guard<std::mutex> lk(comm_mutex_);
+          comm_error_ = err.empty() ? "Could not save preset." : err;
+          comm_toast_ = comm_error_;
+          request_ui_redraw();
+          return;
+        }
+        saved_name = unique_title;
       }
       if (!saving_live_audition &&
           !apply_state_json(save_json, /*respect_locks=*/true, /*from_preset_load=*/true,
@@ -16685,8 +16768,8 @@ class RtAmpPlugin final : public ui::UiHostBridge {
           active_preset_folder_ = entry->folder;
           active_preset_tag_ = entry->tag;
         } else {
-          active_preset_name_ = unique_title;
-          active_preset_folder_ = folder;
+          active_preset_name_ = saved_name;
+          active_preset_folder_ = saved_folder;
         }
         preset_dirty_.store(false, std::memory_order_relaxed);
         sync_preset_indices_locked();
@@ -16704,13 +16787,16 @@ class RtAmpPlugin final : public ui::UiHostBridge {
         comm_audition_title_.clear();
         comm_audition_author_.clear();
         comm_audition_category_.clear();
-        if (std::find(comm_saved_ids_.begin(), comm_saved_ids_.end(), rig.id) ==
-            comm_saved_ids_.end()) {
+        if (!rig.id.empty() &&
+            std::find(comm_saved_ids_.begin(), comm_saved_ids_.end(), rig.id) ==
+                comm_saved_ids_.end()) {
           comm_saved_ids_.push_back(rig.id);
         }
-        comm_toast_ = "Saved to " + folder;
+        comm_toast_ = already_existed ? ("Already in Presets \xC2\xB7 " + saved_name)
+                                      : ("Saved to " + saved_folder);
         auth_gen = comm_auth_gen_;
       }
+      if (!already_existed) {
       spawn_t3k_worker(106, [this, rid = rig.id, auth_gen](
                                 const std::shared_ptr<std::atomic<bool>>& cancel) {
         std::string token;
@@ -16727,6 +16813,7 @@ class RtAmpPlugin final : public ui::UiHostBridge {
         }
         request_ui_redraw();
       });
+      }
       request_ui_redraw();
       return;
     }

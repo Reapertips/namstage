@@ -10,12 +10,63 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <memory>
 
 namespace {
 
 constexpr uint32_t kDefaultWinW = 1040;
 constexpr uint32_t kDefaultWinH = 624;
+NSString* const kDevFactoryModeDefaultsKey = @"NamStageDeveloperFactoryMode";
+
+static BOOL is_developer_bundle() {
+  id val = [[[NSBundle mainBundle] infoDictionary] objectForKey:@"NamStageDeveloperMode"];
+  return ([val respondsToSelector:@selector(boolValue)] && [val boolValue]);
+}
+
+static NSString* developer_sandbox_root() {
+  return [NSHomeDirectory()
+      stringByAppendingPathComponent:@"Library/Application Support/Reapertips/NamStage Developer"];
+}
+
+static NSString* developer_presets_dir() {
+  return [developer_sandbox_root() stringByAppendingPathComponent:@"Presets"];
+}
+
+static NSString* developer_assets_dir() {
+  return [developer_sandbox_root() stringByAppendingPathComponent:@"Assets"];
+}
+
+static void seed_developer_audio_config_if_needed() {
+  NSFileManager* fm = [NSFileManager defaultManager];
+  NSString* assetsDir = developer_assets_dir();
+  [fm createDirectoryAtPath:assetsDir withIntermediateDirectories:YES attributes:nil error:nil];
+  [fm createDirectoryAtPath:developer_presets_dir()
+      withIntermediateDirectories:YES
+                       attributes:nil
+                            error:nil];
+
+  NSString* dstCfg = [assetsDir stringByAppendingPathComponent:@"standalone_audio.json"];
+  if ([fm fileExistsAtPath:dstCfg]) return;
+
+  NSString* srcCfg = [NSHomeDirectory()
+      stringByAppendingPathComponent:
+          @"Library/Application Support/Reapertips/NamStage/standalone_audio.json"];
+  NSData* data = [NSData dataWithContentsOfFile:srcCfg];
+  if (!data) return;
+  id parsed = [NSJSONSerialization JSONObjectWithData:data
+                                              options:NSJSONReadingMutableContainers
+                                                error:nil];
+  if ([parsed isKindOfClass:[NSMutableDictionary class]]) {
+    [(NSMutableDictionary*)parsed setObject:@"" forKey:@"last_preset_id"];
+    NSData* outData = [NSJSONSerialization dataWithJSONObject:parsed
+                                                      options:NSJSONWritingPrettyPrinted
+                                                        error:nil];
+    if (outData) {
+      [outData writeToFile:dstCfg atomically:YES];
+    }
+  }
+}
 
 static void CLAP_ABI host_request_restart(const clap_host_t*) {}
 static void CLAP_ABI host_request_process(const clap_host_t*) {}
@@ -42,6 +93,10 @@ clap_host_t gStandaloneClapHost = {
 @property(nonatomic, assign) const clap_plugin_t* plugin;
 @property(nonatomic, assign) const clap_plugin_gui_t* gui;
 @property(nonatomic, assign) BOOL syncingResize;
+@property(nonatomic, assign) BOOL developerBuild;
+@property(nonatomic, assign) BOOL factoryModeEnabled;
+@property(nonatomic, assign) BOOL skipSessionSaveOnTerminate;
+@property(nonatomic, strong) NSMenuItem* factoryModeMenuItem;
 @property(nonatomic, copy) NSString* pendingDeepLinkSlug;
 - (void)resizeWindowToWidth:(uint32_t)w height:(uint32_t)h;
 @end
@@ -57,18 +112,85 @@ static void on_standalone_plugin_resize(void* ctx, uint32_t w, uint32_t h) {
   std::unique_ptr<rt_amp::standalone::MacAudioMidiEngine> _engine;
 }
 
+- (void)relaunchSelf {
+  NSString* bundlePath = [[NSBundle mainBundle] bundlePath];
+  if (bundlePath.length > 0) {
+    [NSTask launchedTaskWithLaunchPath:@"/usr/bin/open" arguments:@[@"-n", bundlePath]];
+  }
+  [NSApp terminate:nil];
+}
+
+- (void)toggleDeveloperFactoryMode:(id)sender {
+  (void)sender;
+  const BOOL nextMode = !_factoryModeEnabled;
+  NSAlert* alert = [[NSAlert alloc] init];
+  alert.messageText = nextMode ? @"Switch to Factory Mode?" : @"Switch to Normal Mode?";
+  alert.informativeText =
+      nextMode
+          ? @"NamStage Developer will relaunch in a clean Day-1 Factory sandbox (no personal presets or assets)."
+          : @"NamStage Developer will relaunch using your regular NamStage presets and user assets.";
+  [alert addButtonWithTitle:@"Switch & Relaunch"];
+  [alert addButtonWithTitle:@"Cancel"];
+  if ([alert runModal] != NSAlertFirstButtonReturn) return;
+
+  [[NSUserDefaults standardUserDefaults] setBool:nextMode forKey:kDevFactoryModeDefaultsKey];
+  [[NSUserDefaults standardUserDefaults] synchronize];
+  [self relaunchSelf];
+}
+
+- (void)revealFactoryEditsFolder:(id)sender {
+  (void)sender;
+  NSString* dir = developer_presets_dir();
+  [[NSFileManager defaultManager] createDirectoryAtPath:dir
+                            withIntermediateDirectories:YES
+                                             attributes:nil
+                                                  error:nil];
+  [[NSWorkspace sharedWorkspace] openURL:[NSURL fileURLWithPath:dir]];
+}
+
+- (void)resetFactorySandbox:(id)sender {
+  (void)sender;
+  NSAlert* alert = [[NSAlert alloc] init];
+  alert.messageText = @"Reset Factory Sandbox?";
+  alert.informativeText =
+      @"Moves all edited presets and hidden factory overrides in NamStage Developer to Trash and relaunches with stock factory presets.";
+  alert.alertStyle = NSAlertStyleWarning;
+  [alert addButtonWithTitle:@"Reset & Relaunch"];
+  [alert addButtonWithTitle:@"Cancel"];
+  if ([alert runModal] != NSAlertFirstButtonReturn) return;
+
+  NSFileManager* fm = [NSFileManager defaultManager];
+  NSString* presetsDir = developer_presets_dir();
+  if ([fm fileExistsAtPath:presetsDir]) {
+    [fm trashItemAtURL:[NSURL fileURLWithPath:presetsDir] resultingItemURL:nil error:nil];
+  }
+  NSString* sessionFile =
+      [developer_assets_dir() stringByAppendingPathComponent:@"standalone_session.json"];
+  if ([fm fileExistsAtPath:sessionFile]) {
+    [fm trashItemAtURL:[NSURL fileURLWithPath:sessionFile] resultingItemURL:nil error:nil];
+  }
+  [fm createDirectoryAtPath:presetsDir withIntermediateDirectories:YES attributes:nil error:nil];
+  _skipSessionSaveOnTerminate = YES;
+  [self relaunchSelf];
+}
+
 - (void)setupMenuBar {
   NSMenu* mainMenu = [[NSMenu alloc] init];
+  NSString* appName = _developerBuild ? @"NamStage Developer" : @"NamStage";
 
   NSMenuItem* appItem = [[NSMenuItem alloc] init];
-  NSMenu* appMenu = [[NSMenu alloc] initWithTitle:@"NamStage"];
-  [appMenu addItemWithTitle:@"About NamStage"
+  NSMenu* appMenu = [[NSMenu alloc] initWithTitle:appName];
+  [appMenu addItemWithTitle:[NSString stringWithFormat:@"About %@", appName]
                      action:@selector(orderFrontStandardAboutPanel:)
               keyEquivalent:@""];
   [appMenu addItem:[NSMenuItem separatorItem]];
-  [appMenu addItemWithTitle:@"Hide NamStage" action:@selector(hide:) keyEquivalent:@"h"];
+  [appMenu addItemWithTitle:[NSString stringWithFormat:@"Hide %@", appName]
+                     action:@selector(hide:)
+              keyEquivalent:@"h"];
   [appMenu addItem:[NSMenuItem separatorItem]];
-  [appMenu addItemWithTitle:@"Quit NamStage" action:@selector(terminate:) keyEquivalent:@"q"];
+  [appMenu addItemWithTitle:[NSString stringWithFormat:@"Quit %@", appName]
+                     action:@selector(terminate:)
+              keyEquivalent:@"q"];
   [appItem setSubmenu:appMenu];
   [mainMenu addItem:appItem];
 
@@ -80,6 +202,38 @@ static void on_standalone_plugin_resize(void* ctx, uint32_t w, uint32_t h) {
   [editMenu addItemWithTitle:@"Select All" action:@selector(selectAll:) keyEquivalent:@"a"];
   [editItem setSubmenu:editMenu];
   [mainMenu addItem:editItem];
+
+  if (_developerBuild) {
+    NSMenuItem* devItem = [[NSMenuItem alloc] init];
+    NSMenu* devMenu = [[NSMenu alloc] initWithTitle:@"Developer"];
+    NSMenuItem* fmItem = [[NSMenuItem alloc]
+        initWithTitle:@"Factory Mode (Clean Day-1 Presets)"
+               action:@selector(toggleDeveloperFactoryMode:)
+        keyEquivalent:@"f"];
+    [fmItem setKeyEquivalentModifierMask:NSEventModifierFlagCommand | NSEventModifierFlagOption];
+    [fmItem setTarget:self];
+    [fmItem setState:_factoryModeEnabled ? NSControlStateValueOn : NSControlStateValueOff];
+    _factoryModeMenuItem = fmItem;
+    [devMenu addItem:fmItem];
+
+    [devMenu addItem:[NSMenuItem separatorItem]];
+    NSMenuItem* revealItem = [[NSMenuItem alloc]
+        initWithTitle:@"Reveal Factory Edits Folder"
+               action:@selector(revealFactoryEditsFolder:)
+        keyEquivalent:@""];
+    [revealItem setTarget:self];
+    [devMenu addItem:revealItem];
+
+    NSMenuItem* resetItem = [[NSMenuItem alloc]
+        initWithTitle:@"Reset Factory Sandbox..."
+               action:@selector(resetFactorySandbox:)
+        keyEquivalent:@""];
+    [resetItem setTarget:self];
+    [devMenu addItem:resetItem];
+
+    [devItem setSubmenu:devMenu];
+    [mainMenu addItem:devItem];
+  }
 
   NSMenuItem* winItem = [[NSMenuItem alloc] init];
   NSMenu* winMenu = [[NSMenu alloc] initWithTitle:@"Window"];
@@ -115,6 +269,21 @@ static void on_standalone_plugin_resize(void* ctx, uint32_t w, uint32_t h) {
 
 - (void)applicationDidFinishLaunching:(NSNotification*)notification {
   (void)notification;
+  _developerBuild = is_developer_bundle();
+  if (_developerBuild) {
+    NSUserDefaults* defs = [NSUserDefaults standardUserDefaults];
+    if ([defs objectForKey:kDevFactoryModeDefaultsKey] == nil) {
+      [defs setBool:YES forKey:kDevFactoryModeDefaultsKey];
+      [defs synchronize];
+    }
+    _factoryModeEnabled = [defs boolForKey:kDevFactoryModeDefaultsKey];
+    if (_factoryModeEnabled) {
+      seed_developer_audio_config_if_needed();
+      setenv("RT_AMP_PRESETS_DIR", [developer_presets_dir() UTF8String], 1);
+      setenv("RT_AMP_USER_ASSETS_DIR", [developer_assets_dir() UTF8String], 1);
+    }
+  }
+
   [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
   if (NSString* iconPath = [[NSBundle mainBundle] pathForResource:@"AppIcon" ofType:@"icns"]) {
     if (NSImage* icon = [[NSImage alloc] initWithContentsOfFile:iconPath]) {
@@ -161,7 +330,12 @@ static void on_standalone_plugin_resize(void* ctx, uint32_t w, uint32_t h) {
                                         styleMask:mask
                                           backing:NSBackingStoreBuffered
                                             defer:NO];
-  [_window setTitle:@"NamStage"];
+  if (_developerBuild) {
+    [_window setTitle:_factoryModeEnabled ? @"NamStage Developer [Factory Mode]"
+                                          : @"NamStage Developer [Normal Mode]"];
+  } else {
+    [_window setTitle:@"NamStage"];
+  }
   [_window setBackgroundColor:[NSColor colorWithSRGBRed:0x1F / 255.0
                                                   green:0x1E / 255.0
                                                    blue:0x1D / 255.0
@@ -171,7 +345,8 @@ static void on_standalone_plugin_resize(void* ctx, uint32_t w, uint32_t h) {
   [_window setContentMaxSize:NSMakeSize(3840.0, 2160.0)];
   [_window setDelegate:self];
   [_window center];
-  [_window setFrameAutosaveName:@"NamStageMainWindow"];
+  [_window setFrameAutosaveName:_developerBuild ? @"NamStageDeveloperMainWindow"
+                                                : @"NamStageMainWindow"];
 
   if (_gui) {
     clap_window_t cw{};
@@ -286,24 +461,24 @@ static void on_standalone_plugin_resize(void* ctx, uint32_t w, uint32_t h) {
 
 - (void)windowWillClose:(NSNotification*)notification {
   (void)notification;
-  if (_plugin) {
+  if (_plugin && !_skipSessionSaveOnTerminate) {
     rt_amp::standalone::save_standalone_session(_plugin);
   }
 }
 
 - (void)applicationWillResignActive:(NSNotification*)notification {
   (void)notification;
-  if (_plugin) {
+  if (_plugin && !_skipSessionSaveOnTerminate) {
     rt_amp::standalone::save_standalone_session(_plugin);
   }
 }
 
 - (void)applicationWillTerminate:(NSNotification*)notification {
   (void)notification;
-  if (_plugin) {
+  if (_plugin && !_skipSessionSaveOnTerminate) {
     rt_amp::standalone::save_standalone_session(_plugin);
   }
-  if (_plugin && _engine) {
+  if (_plugin && _engine && !_skipSessionSaveOnTerminate) {
     if (auto* bridge = rt_amp::get_ui_bridge(_plugin)) {
       rt_amp::ui::UiSnapshot snap{};
       bridge->read_snapshot(snap);

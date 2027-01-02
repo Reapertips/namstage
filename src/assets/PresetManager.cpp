@@ -373,6 +373,10 @@ void PresetManager::rescan() {
                 e.subtitle = m["subtitle"].get<std::string>();
                 meta_had_subtitle = true;
               }
+              if (m.contains("community_rig_id") && m["community_rig_id"].is_string() &&
+                  !m["community_rig_id"].get<std::string>().empty()) {
+                e.community_rig_id = m["community_rig_id"].get<std::string>();
+              }
             }
             if (!meta_had_name && j.contains("active_preset_name") &&
                 j["active_preset_name"].is_string() &&
@@ -439,6 +443,80 @@ const PresetEntry* PresetManager::find_by_name_and_folder(const std::string& nam
                                                           const std::string& folder) const {
   for (const auto& e : entries_) {
     if (e.name == name && e.folder == folder) {
+      return &e;
+    }
+  }
+  return nullptr;
+}
+
+namespace {
+
+nlohmann::json normalize_preset_state_for_dedup(const nlohmann::json& raw) {
+  if (!raw.is_object()) return raw;
+  nlohmann::json out = raw;
+  static constexpr const char* kVolatileKeys[] = {
+      "preset_meta",
+      "active_preset_id",
+      "active_preset_name",
+      "active_preset_folder",
+      "active_preset_tag",
+      "preset_dirty",
+      "ab_slot",
+      "ab_b_state",
+      "ab_b_populated",
+      "ui_zoom",
+      "window_w",
+      "window_h",
+      "looper",
+      "metronome",
+      "saved_at",
+      "exported_at",
+  };
+  for (const char* k : kVolatileKeys) {
+    out.erase(k);
+  }
+  return out;
+}
+
+}  // namespace
+
+const PresetEntry* PresetManager::find_by_community_rig_id(const std::string& rig_id) const {
+  if (rig_id.empty()) return nullptr;
+  for (const auto& e : entries_) {
+    if (!e.is_factory && !e.community_rig_id.empty() && e.community_rig_id == rig_id) {
+      return &e;
+    }
+  }
+  return nullptr;
+}
+
+std::vector<std::string> PresetManager::saved_community_rig_ids() const {
+  std::vector<std::string> ids;
+  for (const auto& e : entries_) {
+    if (!e.is_factory && !e.community_rig_id.empty()) {
+      if (std::find(ids.begin(), ids.end(), e.community_rig_id) == ids.end()) {
+        ids.push_back(e.community_rig_id);
+      }
+    }
+  }
+  return ids;
+}
+
+const PresetEntry* PresetManager::find_identical_user_preset(
+    const nlohmann::json& state_json, const std::string& community_rig_id) const {
+  if (!community_rig_id.empty()) {
+    if (const PresetEntry* by_rig = find_by_community_rig_id(community_rig_id)) {
+      return by_rig;
+    }
+  }
+  const nlohmann::json target = normalize_preset_state_for_dedup(state_json);
+  if (!target.is_object() || target.empty()) return nullptr;
+  for (const auto& e : entries_) {
+    if (e.is_factory || e.file_path.empty()) continue;
+    nlohmann::json existing;
+    std::string err;
+    if (!load_user_preset_json(e.id, existing, err)) continue;
+    if (normalize_preset_state_for_dedup(existing) == target) {
       return &e;
     }
   }
@@ -681,9 +759,15 @@ bool PresetManager::save_user_preset(const std::string& folder, const std::strin
       {"folder", clean_folder},
       {"tag", resolved_tag},
   };
-  if (state_json.contains("preset_meta") && state_json["preset_meta"].is_object() &&
-      state_json["preset_meta"].contains("overrides_factory_id")) {
-    meta["overrides_factory_id"] = state_json["preset_meta"]["overrides_factory_id"];
+  if (state_json.contains("preset_meta") && state_json["preset_meta"].is_object()) {
+    const auto& src_meta = state_json["preset_meta"];
+    if (src_meta.contains("overrides_factory_id")) {
+      meta["overrides_factory_id"] = src_meta["overrides_factory_id"];
+    }
+    if (src_meta.contains("community_rig_id") && src_meta["community_rig_id"].is_string() &&
+        !src_meta["community_rig_id"].get<std::string>().empty()) {
+      meta["community_rig_id"] = src_meta["community_rig_id"];
+    }
   }
   payload["preset_meta"] = std::move(meta);
 
